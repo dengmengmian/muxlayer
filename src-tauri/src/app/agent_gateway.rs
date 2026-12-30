@@ -2515,6 +2515,14 @@ pub(crate) async fn set_agent_enabled(
     let descriptor = registry
         .set_enabled(agent_id, enabled)
         .map_err(registry_app_error)?;
+    if enabled {
+        let _ = registry.refresh_discovery().await;
+    }
+    let descriptor = registry
+        .list()
+        .into_iter()
+        .find(|d| d.id == descriptor.id)
+        .unwrap_or(descriptor);
     sync_service_registry(db_dir).await?;
     Ok(descriptor)
 }

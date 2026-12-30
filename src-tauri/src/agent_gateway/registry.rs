@@ -1623,7 +1623,6 @@ impl RegistryRuntime {
                     ("structured_output", true),
                     ("native_session", true),
                     ("background_execution", true),
-                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Effective);
                 }
@@ -1633,6 +1632,7 @@ impl RegistryRuntime {
                 };
                 set("resume", load, state);
                 set("continue", load, state);
+                set("follow_up", load, state);
             }
             AdapterKind::DeclarativeCli => {
                 let jsonl = def
@@ -1667,7 +1667,7 @@ impl RegistryRuntime {
                         hints.is_some_and(|h| h.permission_request),
                     ),
                     ("workspace_write", write),
-                    ("follow_up", true),
+                    ("follow_up", resume),
                 ] {
                     set(name, value, CapabilityState::Declared);
                 }

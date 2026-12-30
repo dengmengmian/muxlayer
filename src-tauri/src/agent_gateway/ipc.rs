@@ -720,7 +720,8 @@ async fn dispatch(
             let task_id = request.params["task_id"]
                 .as_str()
                 .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
-            let task = service.cancel(task_id).await?;
+            let caller = caller_auth(&request.params)?;
+            let task = service.cancel_with_caller(task_id, caller).await?;
             Ok(serde_json::to_value(task).expect("TaskRecord is serializable"))
         }
         "agent_tasks" => {
@@ -840,7 +841,22 @@ async fn dispatch(
             let registry = service.registry().ok_or_else(|| {
                 AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
             })?;
-            let descriptor = registry.set_enabled(agent, request.method == "agent_enable")?;
+            let enabled = request.method == "agent_enable";
+            let descriptor = registry.set_enabled(agent, enabled)?;
+            // Discovery is refused while an agent is untrusted, so enabling a
+            // freshly imported manifest must re-probe before it can run.
+            if enabled {
+                let _ = registry.refresh_discovery().await;
+            }
+            let canonical = registry
+                .canonical_id(agent)
+                .ok()
+                .unwrap_or_else(|| descriptor.id.clone());
+            let descriptor = registry
+                .list()
+                .into_iter()
+                .find(|d| d.id == canonical)
+                .unwrap_or(descriptor);
             Ok(json!({ "descriptor": descriptor }))
         }
         "agent_catalog_import" => {

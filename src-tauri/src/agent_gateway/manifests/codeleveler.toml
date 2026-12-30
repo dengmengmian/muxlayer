@@ -37,7 +37,7 @@ cancel_signal = "sigint"
 model = ["--model", "{{model}}"]
 
 [run.args_by_permission]
-read_only = ["--collaboration", "plan", "--permission", "request-approval"]
+read_only = ["--collaboration", "plan", "--permission", "request-approval", "--approval-channel", "jsonl"]
 workspace_write = ["--collaboration", "chat", "--permission", "request-approval", "--approval-channel", "jsonl"]
 
 [resume]

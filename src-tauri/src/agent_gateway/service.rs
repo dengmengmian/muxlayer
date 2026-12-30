@@ -333,6 +333,20 @@ fn resolve_caller_state(
     }))
 }
 
+fn caller_can_control(state: &State, caller: &CallerContext, target_task_id: &str) -> bool {
+    let mut current = Some(target_task_id.to_string());
+    while let Some(task_id) = current {
+        if task_id == caller.task_id {
+            return true;
+        }
+        current = state
+            .tasks
+            .get(&task_id)
+            .and_then(|task| task.parent_task_id.clone());
+    }
+    false
+}
+
 impl AgentService {
     /// Must be used inside a Tokio runtime. Register only factories whose executable
     /// discovery succeeded; authentication and source validation happen on connect.
@@ -818,6 +832,28 @@ impl AgentService {
             .map_err(|e| AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}")))?;
         if !requested_cwd.is_dir() {
             return Err(error(ErrorCode::InvalidRequest, "cwd must be a directory"));
+        }
+        if let Some(caller) = &caller {
+            let caller_cwd = {
+                let state = self.inner.state.lock().unwrap();
+                state
+                    .sessions
+                    .get(&caller.session_id)
+                    .map(|session| session.record.cwd.clone())
+            };
+            if let Some(caller_cwd) = caller_cwd {
+                let root = std::fs::canonicalize(&caller_cwd).unwrap_or(caller_cwd);
+                if !requested_cwd.starts_with(&root) {
+                    return Err(error(
+                        ErrorCode::WorkspaceDenied,
+                        format!(
+                            "delegated cwd {} is outside the caller task workspace {}",
+                            requested_cwd.display(),
+                            root.display()
+                        ),
+                    ));
+                }
+            }
         }
         let task_id = id();
         // ---- 预算、血缘、递归与并发上限 ----
@@ -1642,6 +1678,24 @@ impl AgentService {
     /// Sending an interrupt only sets cancel_requested. The adapter's terminal
     /// event remains authoritative, including completion racing with cancellation.
     pub async fn cancel(&self, task_id: &str) -> Result<TaskRecord, AgentError> {
+        self.cancel_with_caller(task_id, None).await
+    }
+
+    pub async fn cancel_with_caller(
+        &self,
+        task_id: &str,
+        caller_auth: Option<CallerAuth>,
+    ) -> Result<TaskRecord, AgentError> {
+        let caller = self.resolve_caller(caller_auth.as_ref())?;
+        if let Some(caller) = &caller {
+            let state = self.inner.state.lock().unwrap();
+            if !caller_can_control(&state, caller, task_id) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "caller task scoped token can only cancel its own task or descendants",
+                ));
+            }
+        }
         let interrupts = {
             let mut state = self.inner.state.lock().unwrap();
             let root_task = state
@@ -1862,7 +1916,16 @@ impl AgentService {
     ) -> Result<SteerResponse, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_request_id(request.request_id.as_deref())?;
-        let _caller = self.resolve_caller(caller_auth.as_ref())?;
+        let caller = self.resolve_caller(caller_auth.as_ref())?;
+        if let Some(caller) = &caller {
+            let state = self.inner.state.lock().unwrap();
+            if !caller_can_control(&state, caller, &request.task_id) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "caller task scoped token can only steer its own task or descendants",
+                ));
+            }
+        }
         let (task, adapter_turn, caps_steer) = {
             let state = self.inner.state.lock().unwrap();
             let task = state

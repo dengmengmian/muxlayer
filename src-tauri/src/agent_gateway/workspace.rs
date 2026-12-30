@@ -520,12 +520,34 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
     let head_commit = git_stdout(cwd, &["rev-parse", "HEAD"])
         .ok()
         .map(|s| s.trim().to_string());
-    let name_status = git_stdout(cwd, &["diff", "--name-status", "-z", "-M", &base])
-        .map(|raw| parse_name_status_z(&raw))
-        .unwrap_or_default();
-    let numstat = git_stdout(cwd, &["diff", "--numstat", "-z", "-M", &base])
-        .map(|raw| parse_numstat_z(&raw))
-        .unwrap_or_default();
+    let name_status = git_stdout(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "-M",
+            &base,
+        ],
+    )
+    .map(|raw| parse_name_status_z(&raw))
+    .unwrap_or_default();
+    let numstat = git_stdout(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--numstat",
+            "-z",
+            "-M",
+            &base,
+        ],
+    )
+    .map(|raw| parse_numstat_z(&raw))
+    .unwrap_or_default();
     let status = git_status_map(cwd).unwrap_or_default();
     let untracked_now: BTreeSet<String> = status
         .iter()
@@ -591,7 +613,7 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
 
     let mut diff = String::new();
     if !include_for_diff.is_empty() {
-        let mut args: Vec<&str> = vec!["diff", "-M", &base, "--"];
+        let mut args: Vec<&str> = vec!["diff", "--no-ext-diff", "--no-textconv", "-M", &base, "--"];
         // 限制单次参数规模，路径过多的极端情况只展示前 100 个。
         for path in include_for_diff.iter().take(100) {
             args.push(path.as_str());
@@ -850,14 +872,23 @@ pub fn write_macos_sandbox_profile(
     let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
     profile.push_str("(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\"))\n");
     for root in &roots {
-        let root = root.to_string_lossy();
-        if root == "/" {
+        let root_text = root.to_string_lossy();
+        if root_text == "/" {
             continue;
         }
-        profile.push_str(&format!(
-            "(allow file-write* (subpath \"{}\"))\n",
-            sb_quote(&root)
-        ));
+        let is_file =
+            root.is_file() || root_text.ends_with(".json") || root_text.ends_with(".toml");
+        if is_file {
+            profile.push_str(&format!(
+                "(allow file-write* (literal \"{}\"))\n",
+                sb_quote(&root_text)
+            ));
+        } else {
+            profile.push_str(&format!(
+                "(allow file-write* (subpath \"{}\"))\n",
+                sb_quote(&root_text)
+            ));
+        }
     }
     // Agent 沙箱内部/包装器使用的临时标记与目录。
     profile.push_str("(allow file-write* (subpath \"/private/tmp/claude-501\"))\n");
@@ -912,7 +943,27 @@ pub fn default_agent_state_roots(agent_id: &str) -> Vec<PathBuf> {
         let home = PathBuf::from(home);
         roots.push(home.join("Library").join("Caches"));
         match agent_id {
-            "claude-code" => roots.push(home.join(".claude")),
+            "claude-code" => {
+                // Only Claude's runtime state dirs are writable; settings.json,
+                // skills/, plugins/ and .env are user configuration and must not
+                // be modifiable by a workspace_write task.
+                for sub in [
+                    "projects",
+                    "sessions",
+                    "session-env",
+                    "shell-snapshots",
+                    "statsig",
+                    "telemetry",
+                    "debug",
+                    "plans",
+                    "backups",
+                    "todos",
+                    "rm-guard",
+                ] {
+                    roots.push(home.join(".claude").join(sub));
+                }
+                roots.push(home.join(".claude.json"));
+            }
             "codex" => {
                 roots.push(
                     std::env::var("CODEX_HOME")
@@ -921,6 +972,9 @@ pub fn default_agent_state_roots(agent_id: &str) -> Vec<PathBuf> {
                 );
             }
             "pi" => {
+                // Pi creates lock entries next to its credential/model config
+                // files, so its agent config directory must stay writable
+                // (disclosed limitation: workspace_write Pi can modify ~/.pi/agent).
                 roots.push(
                     std::env::var("PI_CODING_AGENT_DIR")
                         .map(PathBuf::from)
