@@ -34,6 +34,7 @@ export function SmartCleanupPage() {
   const selected = useCleanupR3((s) => s.smartSelected);
   const loadSmartView = useCleanupR3((s) => s.loadSmartView);
   const startSmartScan = useCleanupR3((s) => s.startSmartScan);
+  const cancelSmartScan = useCleanupR3((s) => s.cancelSmartScan);
   const toggleSmart = useCleanupR3((s) => s.toggleSmart);
   const selectCategory = useCleanupR3((s) => s.selectSmartCategory);
   const selectRecommended = useCleanupR3((s) => s.selectSmartRecommended);
@@ -339,6 +340,11 @@ export function SmartCleanupPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            {scanning && (
+              <Button kind="default" onClick={() => void cancelSmartScan()}>
+                {t("cleanup.scan_cancel")}
+              </Button>
+            )}
             <Button
               kind="primary"
               busy={scanning}
@@ -352,13 +358,14 @@ export function SmartCleanupPage() {
 
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") || planError.message}
+              {t(`cleanup.error.${planError.code}`, "") ||
+                localizeBackendText(planError.message, locale)}
             </Notice>
           </div>
         )}

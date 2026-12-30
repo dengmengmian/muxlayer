@@ -190,6 +190,12 @@ pub fn start_disk_scan(
             "清理执行中，请等待完成后再开始扫描",
         ));
     }
+    if shared.scope_refresh.is_running() {
+        return Err(AppError::new(
+            "REFRESH_IN_PROGRESS",
+            "扫描快照刷新正在进行中，请稍候",
+        ));
+    }
     let scope = scope_api::request_scope(scope_json.as_deref(), root.as_deref())?;
     let resolved = scope_api::resolve_for_shared(shared, &scope)?;
     if resolved.roots.is_empty() {

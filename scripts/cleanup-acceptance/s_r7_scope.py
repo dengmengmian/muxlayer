@@ -319,6 +319,8 @@ def run_01():
     )
     e.assert_test_isolation()
     prod_before = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
+    # Remove only previous acceptance-build artifacts so the profile really starts fresh.
+    r.clean_test_artifacts(r.REAL_HOME)
     r.launch(HOME)
     r.ensure_focus()
 
@@ -449,6 +451,7 @@ def run_01():
     sc.check(
         "partial permission is reported honestly (not complete) with denied group",
         ("部分结果" in txt or "Partial results" in txt)
+        and not ("完整扫描" in txt or "Complete scan" in txt)
         and ("普通权限不足" in txt or "Permission denied" in txt)
         and ("权限受限说明" in txt or "Permission diagnostics" in txt),
         txt[:300],
@@ -547,7 +550,8 @@ def run_01():
     )
     sc.check(
         "large scan marks protected/excluded content and does not pre-select",
-        "已选 0 项" in txt or "0 items" in txt,
+        ("已选 0 项" in txt or "0 items" in txt)
+        and ("受保护" in txt or "Protected" in txt or "排除" in txt or "Excluded" in txt),
         txt[:200],
     )
     e.shot("R7-SCOPE-01", "large-scan-reused", note="Large files scan reusing disk snapshot", expected="Snapshot reused badge + fixture rows", actual="")
@@ -645,15 +649,27 @@ def run_01():
     )
     click_button_exact("完成", wait=0.6)
     rows = e.db_query("select original_path, quarantine_path, state, title, bytes from cleanup_quarantine order by created_at desc limit 1")
-    sc.check("quarantine journal recorded completed move", len(rows) == 1 and rows[0][2] == "quarantined", str(rows)[:200])
+    sc.check(
+        "quarantine journal recorded completed move of selected non-keep copy",
+        len(rows) == 1
+        and rows[0][2] == "quarantined"
+        and Path(rows[0][0]).name == "renamed.dat"
+        and Path(rows[0][1]).exists()
+        and int(rows[0][4] or 0) > 0,
+        str(rows)[:200],
+    )
     if rows:
         orig = Path(rows[0][0])
         qpath = Path(rows[0][1])
-        alive = [p for p in [root / "dup1/original.dat", root / "dup2/renamed.dat", root / "dup3/copy.dat"] if p.exists()]
+        alive = sorted(str(p.relative_to(root)) for p in [root / "dup1/original.dat", root / "dup2/renamed.dat", root / "dup3/copy.dat"] if p.exists())
         sc.check(
-            "one duplicate moved to quarantine; two copies remain (last-copy protected)",
-            (not orig.exists()) and qpath.exists() and len(alive) == 2,
-            f"orig_exists={orig.exists()} q_exists={qpath.exists()} alive={len(alive)}",
+            "one duplicate moved to quarantine; the two other copies remain byte-intact",
+            (not orig.exists())
+            and orig == root / "dup2/renamed.dat"
+            and qpath.exists()
+            and alive == ["dup1/original.dat", "dup3/copy.dat"]
+            and (root / "dup1/original.dat").read_bytes() == (root / "dup3/copy.dat").read_bytes(),
+            f"orig_exists={orig.exists()} q_exists={qpath.exists()} alive={alive}",
         )
         # Restore through the quarantine page
         goto_quarantine()

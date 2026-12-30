@@ -75,6 +75,56 @@ describe("cleanup formatting", () => {
     expect(localizeBackendText("unknown text", "en")).toBe("unknown text");
   });
 
+  it("localizes R7 Smart/Apps/Scope templates without mixed-language output", () => {
+    expect(
+      localizeBackendText("Google Chrome 正在运行，缓存已阻止清理", "en")
+    ).toBe("Google Chrome is running; cache cleanup blocked");
+    expect(
+      localizeBackendText(
+        "Google Chrome · 仅磁盘/代码缓存，浏览器配置与用户数据不在此范围",
+        "en"
+      )
+    ).toBe(
+      "Google Chrome · disk/code cache only; browser profiles and user data are out of scope"
+    );
+    expect(localizeBackendText("早于保留期的历史日志", "en")).toBe(
+      "Logs older than the retention window"
+    );
+    expect(
+      localizeBackendText("系统级应用数据（需要管理员权限，跳过）", "en")
+    ).toBe("System-level app data (needs admin rights; skipped)");
+    expect(
+      localizeBackendText("部分目录无权限访问，刷新已中止并保留原有快照", "en")
+    ).toBe(
+      "Some folders are unreadable; refresh aborted and the previous snapshot was kept"
+    );
+    expect(
+      localizeBackendText(
+        "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描",
+        "en"
+      )
+    ).toBe(
+      "Scan results expired (another module changed files or protection rules); rescan"
+    );
+    expect(localizeBackendText("检测到 foo，保留整个缓存目录", "en")).toBe(
+      "Detected foo; entire cache directory kept"
+    );
+    expect(
+      localizeBackendText(
+        "文件已移入隔离区，但隔离记录状态写入失败，待对账确认：x",
+        "en"
+      )
+    ).toBe(
+      "File moved to quarantine, but the quarantine record could not be updated (reconcile after restart): x"
+    );
+    // Unknown mixed sentence must not be partially substituted.
+    const mixed = "文件已恢复到原路径，但未知错误：x";
+    expect(localizeBackendText(mixed, "en")).toBe(mixed);
+    expect(localizeBackendText("检测到 foo，保留整个缓存目录", "zh")).toBe(
+      "检测到 foo，保留整个缓存目录"
+    );
+  });
+
   it("localizes R2.2 build-unit cleanup reasons and kind labels", () => {
     expect(
       localizeBackendText(

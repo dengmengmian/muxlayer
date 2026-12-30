@@ -222,6 +222,17 @@ pub fn smart_status(shared: &CleanupShared) -> Result<JobView, AppError> {
     smart_job(shared)
 }
 
+pub fn cancel_smart_scan(shared: &CleanupShared) -> Result<bool, AppError> {
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    Ok(slot_guard
+        .as_ref()
+        .map(|cache| cache.slot.request_cancel())
+        .unwrap_or(false))
+}
+
 pub fn smart_view(shared: &CleanupShared) -> Result<SmartView, AppError> {
     let generation = shared.generation();
     let scope = parse_scope(shared);

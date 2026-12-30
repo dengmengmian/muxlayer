@@ -5,7 +5,7 @@ import subprocess
 import time
 from pathlib import Path
 
-TOOL = Path(__file__).with_name("r23ui")
+TOOL = Path(__file__).with_name("r3ui")
 
 
 def run(*args, timeout=30):

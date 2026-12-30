@@ -209,10 +209,12 @@ def run_02():
     settings_after = wait_settings_open(set(settings_before), timeout=12)
     newly_launched = [p for p in settings_after if p not in settings_before]
     settings_running = bool(settings_after)
+    front_now = u.front()
+    settings_front = "System Settings" in front_now or "系统设置" in front_now
     sc.check(
-        "login items settings button opens System Settings without admin prompt",
-        settings_was_running or settings_running,
-        f"before={settings_before} after={settings_after} front={u.front()}",
+        "login items settings button opens/activates System Settings without admin prompt",
+        bool(newly_launched) or settings_front,
+        f"before={settings_before} after={settings_after} new={newly_launched} front={front_now}",
     )
     if not settings_was_running and newly_launched:
         # Close only the System Settings instance this test launched.
@@ -231,6 +233,12 @@ def run_02():
             "test-launched System Settings closed without touching pre-existing settings",
             not system_settings_pids(),
             f"remaining={system_settings_pids()}",
+        )
+    elif not settings_was_running:
+        sc.check(
+            "test-launched System Settings process was created and can be closed",
+            False,
+            f"before={settings_before} after={settings_after} front={front_now}",
         )
     ok_focus, focus_diag = restore_muxlayer_focus(sc, "after-settings")
     sc.check(

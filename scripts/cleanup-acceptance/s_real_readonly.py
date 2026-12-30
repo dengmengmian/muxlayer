@@ -41,13 +41,17 @@ def sfltool_running():
 def run_01():
     sc = e.Scenario("REAL-01", "Environment A: real macOS HOME read-only scans (apps, smart, disk, large, dupes, startup) with isolated app data")
     sc.check("acceptance build uses isolated test data dir id (never production)", e.DATA_DIR_ID != "com.mengmian.agentgate" and "cleanup-r7-acceptance" in e.DATA_DIR_ID and REAL_DATA.resolve() != PROD_DATA.resolve(), str(REAL_DATA))
-    prod_before = r.tree_sentinel(r.prod_paths(REAL_HOME))
+    prod_paths = r.prod_paths(REAL_HOME) + [
+        REAL_HOME / "Library/LaunchAgents",
+        REAL_HOME / "Library/LaunchDaemons",
+    ]
+    prod_before = r.tree_sentinel(prod_paths)
     r.clean_test_artifacts(REAL_HOME)
     existed_before = REAL_DATA.exists()
     pid = r.launch(home=REAL_HOME)
     ready = pid > 0
     sc.check("isolated real-HOME app launches with unique data dir id", ready and not existed_before and REAL_DATA.exists(), f"ready={ready} data_dir={REAL_DATA.exists()} existed_before={existed_before}")
-    post_launch = r.tree_sentinel(r.prod_paths(REAL_HOME))
+    post_launch = r.tree_sentinel(prod_paths)
     changes = r.diff_sentinel(prod_before, post_launch)
     sc.check("production app data/webkit/caches sentinel unchanged after launch", not changes, str(changes[:3]))
     e.nav_cleanup(); time.sleep(0.8)
@@ -81,7 +85,11 @@ def run_01():
     sm = e.texts_main()
     jsm = " ".join(sm)
     selected = R4.smart_selected_count()
-    sc.check("real smart scan completes without modifying anything", ("推荐清理" in jsm or "未发现可清理的智能清理项" in jsm) and selected is not None or "未发现可清理的智能清理项" in jsm, f"selected={selected} texts={(' | '.join(sm[:18]))[:220]}")
+    if "未发现可清理的智能清理项" in jsm:
+        smart_ok = selected in (None, 0)
+    else:
+        smart_ok = "推荐清理" in jsm and selected is not None and selected >= 0
+    sc.check("real smart scan completes without modifying anything", smart_ok, f"selected={selected} texts={(' | '.join(sm[:18]))[:220]}")
     rec_i = next((i for i, v in enumerate(sm) if "推荐清理" in v), -1)
     manual_i = next((i for i, v in enumerate(sm) if "可手动确认" in v and i > rec_i), len(sm))
     rec_txt = " ".join(sm[rec_i:manual_i]) if rec_i >= 0 else ""
@@ -135,7 +143,7 @@ def run_01():
     hist = real_db_query("select count(*) from cleanup_history")[0][0]
     qcount = real_db_query("select count(*) from cleanup_quarantine")[0][0]
     sc.check("real environment: zero cleanup history and zero quarantine entries", hist == 0 and qcount == 0, f"history={hist} quarantine={qcount}")
-    post = r.tree_sentinel(r.prod_paths(REAL_HOME))
+    post = r.tree_sentinel(prod_paths)
     changes_all = r.diff_sentinel(prod_before, post)
     sc.check("production app data, webkit storage, caches and preferences unchanged during read-only acceptance", not changes_all, str(changes_all[:3]))
     sc.check("isolated real-HOME quarantine directory remains empty", not (REAL_DATA / "cleanup/quarantine").exists() or not any((REAL_DATA / "cleanup/quarantine").rglob("*")), "")

@@ -103,11 +103,25 @@ def run_01():
     # open first history detail (click a row / view details button)
     det = next((x for x in e.dump() if x["role"] == "AXButton" and "查看详情" in ((x.get("title") or "") + (x.get("desc") or ""))), None)
     if det is None:
-        row = next((x for x in e.dump() if x["role"] == "AXRow" or ("智能清理" in (x.get("value") or "") and x["role"] == "AXStaticText")), None)
-    if det:
+        try:
+            det = e.wait(
+                lambda: next((x for x in e.dump() if x["role"] == "AXButton" and "查看详情" in ((x.get("title") or "") + (x.get("desc") or ""))), None),
+                timeout=8,
+                interval=0.3,
+                desc="history view details button",
+            )
+        except TimeoutError:
+            det = None
+    if det is None:
+        sc.check("history detail opens with item details", False, "view details button not found")
+    else:
         h.click_el(det, 0.8)
+        try:
+            e.wait(lambda: "历史详情" in h.ax_blob(), timeout=8, interval=0.25, desc="history detail dialog")
+        except TimeoutError:
+            pass
         dblob = h.ax_blob()
-        sc.check("history detail opens with item details", "历史详情" in dblob and ("对象数量" in dblob or "完成" in dblob), "")
+        sc.check("history detail opens with item details", "历史详情" in dblob and ("对象数量" in dblob or "完成" in dblob), dblob[:200])
         e.shot("Q-01", "history-detail", note="History detail panel showing items and bytes", expected="Detail panel", actual="")
         close = next((x for x in e.dump() if x["role"] == "AXButton" and ((x.get("title") or "") in ("关闭", "Close") or "close" in (x.get("desc") or "").lower())), None)
         if close:

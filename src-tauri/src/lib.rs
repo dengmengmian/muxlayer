@@ -560,6 +560,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_app_icon,
             commands::cleanup_smart_scan_start,
             commands::cleanup_smart_scan_status,
+            commands::cleanup_smart_scan_cancel,
             commands::cleanup_smart_view,
             commands::cleanup_smart_plan_create,
             commands::cleanup_smart_trash_info,

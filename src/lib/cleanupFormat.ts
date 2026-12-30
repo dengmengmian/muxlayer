@@ -578,12 +578,6 @@ export function localizeBackendText(text: string, locale: string): string {
       "Integration unknown (git merge-base failed)",
     "存在 .yarn 目录；不触碰版本控制的缓存/PnP 文件":
       "A .yarn directory exists; version-controlled cache/PnP files are never touched",
-    "发现 {}": "Found {}",
-    "包含未知子目录 {}": "Contains unknown subdirectory {}",
-    "包含非字节码文件 {}": "Contains non-bytecode file {}",
-    "项目级已知缓存目录 {}": "Known project cache directory {}",
-    "检测到 {}，保留整个缓存目录":
-      "Detected {} — the whole cache directory is kept",
     "保留；不直接清空 ~/.cargo，不删除 Cargo 配置、凭据或工具链":
       "Kept; ~/.cargo is never cleared wholesale, and Cargo config, credentials or toolchains are not deleted",
     "工具重新构建时自动生成缓存；源代码与 dist/build 不在此范围":
@@ -669,10 +663,6 @@ export function localizeBackendText(text: string, locale: string): string {
       "Contains third-party and private modules; re-download required after cleanup — automatic cleanup disabled",
     "删除后需重新创建虚拟环境并安装依赖；恢复可能依赖网络":
       "After deletion, recreate the virtual environment and reinstall dependencies; recovery may need network access",
-    "路径已被排除（{}）": "Path excluded ({})",
-    "无法验证目录结构：{}": "Cannot verify directory layout: {}",
-    "包含受保护内容：{hit}": "Contains protected content: {hit}",
-    "包含受保护内容：{reason}": "Contains protected content: {reason}",
     "需要重新安装依赖；可能访问网络并受离线/私有源影响":
       "Dependencies must be reinstalled; may need network access and can be affected by offline/private registries",
     "Conda 环境，不在虚拟环境清理范围":
@@ -699,7 +689,6 @@ export function localizeBackendText(text: string, locale: string): string {
       "Yarn Berry in-project cache may be version-controlled — never deleted automatically",
     "Yarn PnP 项目不自动清理 node_modules":
       "Yarn PnP projects do not auto-clean node_modules",
-    "无法读取 {}": "Cannot read {}",
     无法确认虚拟环境: "Cannot confirm virtual environment",
     "下一次 Cargo 构建将重新编译依赖与构建脚本（耗时取决于依赖规模）":
       "The next Cargo build recompiles dependencies and build scripts (time depends on dependency size)",
@@ -785,17 +774,12 @@ export function localizeBackendText(text: string, locale: string): string {
       "Suspected integrated (content evidence only) — manual review required, cannot auto-remove",
     "工作树已移除且分支存在，但分支指向已被外部修改；请复核":
       "Worktree removed and branch exists, but its tip was changed externally — review",
-    "命中保护规则：{reason}": "Matches protection rule: {reason}",
-    "主仓库命中保护规则：{reason}":
-      "Main repository matches protection rule: {reason}",
     "路径位于外部卷/网络挂载，禁止 prune":
       "Path is on an external volume/network mount — prune disabled",
     "路径位于外部卷/网络挂载，可能只是暂时不可用，禁止 prune":
       "Path is on an external volume/network mount that may be temporarily unavailable — prune disabled",
     "位于外部卷/网络挂载，可能只是暂时不可用":
       "On an external volume/network mount that may be temporarily unavailable",
-    "git worktree prune 失败：{msg}": "git worktree prune failed: {msg}",
-    "git worktree remove 失败：{msg}": "git worktree remove failed: {msg}",
     "MuxLayer 已知活跃任务正在使用该工作树":
       "A known active MuxLayer task is using this worktree",
     "prune 命令被取消，结果需重新检查":
@@ -807,6 +791,120 @@ export function localizeBackendText(text: string, locale: string): string {
     "清理已取消，此工作树未处理":
       "Cleanup cancelled — this worktree was not processed",
     复核路径与计划不一致: "Recheck path differs from the plan",
+
+    // R7 final i18n audit: Smart / Apps / Leftovers / Scope / Disk templates.
+    "Homebrew 缓存，清理后需要时会在下次安装时重新下载":
+      "Homebrew cache; re-downloaded on the next install when needed",
+    "MuxLayer 自身数据受保护": "MuxLayer's own data is protected",
+    "安装包属于用户资产：默认不选，需逐项确认；ZIP 等其他归档不识别为安装包":
+      "Installers are user assets: unselected by default and require per-item confirmation; ZIP and other archives are not treated as installers",
+    "属于当前用户的临时目录；是否仍被其他进程引用无法确认":
+      "User temp directory; whether another process still references it cannot be confirmed",
+    "崩溃与诊断报告，若正在排查问题建议保留":
+      "Crash and diagnostic reports; keep if troubleshooting",
+    "应用正在运行，无法安全清理其缓存":
+      "App is running; its cache cannot be safely cleaned",
+    废纸篓不是可访问的目录: "Trash is not an accessible directory",
+    无法建立目标快照: "Cannot create target snapshot",
+    "无法确认应用是否正在运行，默认不勾选":
+      "Cannot confirm whether the app is running; not selected by default",
+    "无法确认浏览器是否正在运行，默认不勾选":
+      "Cannot confirm whether the browser is running; not selected by default",
+    无法读取目标: "Cannot read target",
+    早于保留期的历史日志: "Logs older than the retention window",
+    "浏览器正在运行，请先完全退出浏览器":
+      "Browser is running; quit it completely first",
+    符号链接或特殊文件已跳过: "Symlink or special file skipped",
+    "超过过期阈值的临时目录；默认不选，逐项确认":
+      "Temp directory older than the threshold; unselected by default and requires per-item confirmation",
+    "跳过共享临时目录 /tmp 或无效的临时目录范围":
+      "Skipping shared temp directory /tmp or invalid temp scope",
+    "仅名称相似，未找到归属证据（建议保留）":
+      "Name similarity only; no ownership evidence (keep recommended)",
+    "可能来自已卸载、被移动或位于未挂载卷的应用，请确认后再处理":
+      "May belong to an uninstalled, moved or unmounted app; confirm before cleaning",
+    "容器元数据确认归属该 Bundle ID，但未找到对应应用":
+      "Container metadata confirms this Bundle ID, but no matching app was found",
+    容器元数据缺少标识: "Container metadata has no identifier",
+    宿主应用不存在: "Host app does not exist",
+    "应用正在运行：请先退出应用后再清理相关文件":
+      "App is running: quit it before cleaning related files",
+    "应用缺少有效的 Bundle ID，无法精确识别关联文件":
+      "App has no valid Bundle ID; related files cannot be identified precisely",
+    "敏感应用（密码/凭据类）：相关数据不会自动勾选":
+      "Sensitive app (passwords/credentials): related data is not auto-selected",
+    "无法确认其他已安装应用是否声明该 App Group":
+      "Cannot confirm whether other installed apps declare this App Group",
+    未能读取容器元数据: "Could not read container metadata",
+    "移出 plist 不会停止已加载的后台服务；系统级条目需要管理员权限，仅只读展示":
+      "Removing the plist does not stop a loaded background service; system-level entries need admin rights and are read-only",
+    "移出 plist 不会停止已加载的后台服务；需用户自行退出登录或处理服务":
+      "Removing the plist does not stop a loaded background service; sign out or manage the service manually",
+    符号链接不跟随: "Symlinks are not followed",
+    "系统级偏好设置（需要管理员权限，跳过）":
+      "System-level preferences (needs admin rights; skipped)",
+    "系统级启动配置（只读展示，需要管理员权限）":
+      "System-level launch configuration (read-only; needs admin rights)",
+    "系统级应用数据（需要管理员权限，跳过）":
+      "System-level app data (needs admin rights; skipped)",
+    "系统级缓存（需要管理员权限，跳过）":
+      "System-level cache (needs admin rights; skipped)",
+    非常规文件: "Non-regular file",
+    所选目录不存在或不可访问:
+      "Selected directory does not exist or is inaccessible",
+    个人目录不存在或不可访问:
+      "Home directory does not exist or is inaccessible",
+    多目录: "Multiple folders",
+    挂载点不单独刷新: "Mount points cannot be refreshed individually",
+    没有可扫描的根目录: "No scannable root directory",
+    节点不存在: "Node does not exist",
+    节点已失效: "Node has expired",
+    重新扫描失败: "Rescan failed",
+    扫描目录不存在或不可访问:
+      "Scan directory does not exist or is inaccessible",
+    扫描失败: "Scan failed",
+    扫描范围参数无效: "Invalid scan scope parameters",
+    扫描快照状态不可用: "Snapshot state unavailable",
+    "部分目录无权限访问，刷新已中止并保留原有快照":
+      "Some folders are unreadable; refresh aborted and the previous snapshot was kept",
+    "部分目录读取失败，刷新已中止并保留原有快照":
+      "Failed to read some folders; refresh aborted and the previous snapshot was kept",
+    "发现无法可靠表示的路径，刷新已中止并保留原有快照":
+      "A path that cannot be represented reliably was found; refresh aborted and the previous snapshot was kept",
+    "刷新后记录数将超过快照存储上限，请重新扫描":
+      "Refreshed record count would exceed the snapshot storage limit; rescan",
+    "快照不完整，无法增量刷新，请重新扫描":
+      "Snapshot is incomplete; incremental refresh unavailable — rescan",
+    "扫描根目录不可用或已变化，请重新扫描":
+      "Scan root unavailable or changed; rescan",
+    "扫描快照已变化，请重新扫描": "Snapshot changed; rescan",
+    刷新目录不在已授权范围: "Refresh directory is outside the authorized scope",
+    刷新目标目录不存在或不可访问:
+      "Refresh target directory does not exist or is inaccessible",
+    "扫描结果已过期（其他模块已改动文件或保护规则变化），请重新扫描":
+      "Scan results expired (another module changed files or protection rules); rescan",
+    "扫描结果已过期，请重新扫描": "Scan results expired; rescan",
+    "扫描结果已过期，请重新扫描后再生成计划":
+      "Scan results expired; rescan before generating a plan",
+    "扫描结果不可用，请重新扫描": "Scan results unavailable; rescan",
+    "扫描结果已变化，请重新扫描后生成计划":
+      "Scan results changed; rescan before generating a plan",
+    "应用不存在，请刷新应用列表": "App no longer exists; refresh the app list",
+    "应用列表已过期，请刷新应用列表并重新扫描关联文件":
+      "App list expired; refresh it and rescan associated files",
+    "应用列表已过期，请刷新应用列表并重新扫描残留":
+      "App list expired; refresh it and rescan leftovers",
+    "关联文件扫描结果已过期，请重新扫描后再生成计划":
+      "Associated-file scan expired; rescan before generating a plan",
+    该保护规则已存在: "This protection rule already exists",
+    "清理计划已过期，请重新扫描并生成计划":
+      "Cleanup plan expired; rescan and generate a new plan",
+    清理计划不存在或已失效: "Cleanup plan does not exist or is no longer valid",
+    隔离记录写入失败: "Failed to record quarantine entry",
+    操作失败: "Operation failed",
+    清理操作失败: "Cleanup operation failed",
+    清理功能返回了无法解析的数据:
+      "Cleanup returned data that could not be parsed",
   };
   if (s in exact) return exact[s];
   const rules: [RegExp, string][] = [
@@ -1045,7 +1143,78 @@ export function localizeBackendText(text: string, locale: string): string {
       /^工作树已不在 Git 注册中，请重新扫描$/,
       "Worktree is no longer registered in Git; rescan",
     ],
+    [/^(.+) 正在运行，缓存已阻止清理$/, "$1 is running; cache cleanup blocked"],
+    [
+      /^(.+) · 仅磁盘\/代码缓存，浏览器配置与用户数据不在此范围$/,
+      "$1 · disk/code cache only; browser profiles and user data are out of scope",
+    ],
+    [
+      /^其他已安装应用也声明该 App Group：(.+)$/,
+      "Other installed apps also claim this App Group: $1",
+    ],
+    [
+      /^存在其他同 Bundle ID 副本（(.+)），数据可能共享$/,
+      "Another copy with the same Bundle ID exists ($1); data may be shared",
+    ],
+    [
+      /^容器元数据标识为 (.+)，与目录名不一致$/,
+      "Container metadata identifies $1, which does not match the directory name",
+    ],
+    [/^容器目录不可访问：(.+)$/, "Container directory is inaccessible: $1"],
+    [/^宿主应用不存在：(.+)$/, "Host app does not exist: $1"],
+    [/^无法解析启动配置：(.+)$/, "Cannot parse launch configuration: $1"],
+    [/^未找到对应应用：(.+)$/, "No matching app found: $1"],
+    [/^程序路径不存在：(.+)$/, "Program path does not exist: $1"],
+    [/^跳过符号链接应用：(.+)$/, "Skipping symlink app: $1"],
+    [/^单次最多选择 (\d+) 个目录$/, "Select at most $1 folders at once"],
+    [
+      /^SNAPSHOT_PARTIAL: (.+)$/,
+      "SNAPSHOT_PARTIAL: snapshot incomplete; incremental refresh unavailable",
+    ],
+    [
+      /^检测到 (.+)，保留整个缓存目录$/,
+      "Detected $1; entire cache directory kept",
+    ],
+    [/^无法读取 (.+)$/, "Cannot read $1"],
+    [/^git worktree prune 失败：(.+)$/, "git worktree prune failed: $1"],
+    [/^git worktree remove 失败：(.+)$/, "git worktree remove failed: $1"],
+    [/^已恢复：(.+) → (.+)$/, "Restored: $1 → $2"],
+    [/^历史明细写入失败：(.+)$/, "Failed to write cleanup history details: $1"],
+    [
+      /^历史明细状态写入失败：(.+)$/,
+      "Failed to update cleanup history detail status: $1",
+    ],
+    [
+      /^文件已移入隔离区，但隔离记录状态写入失败，待对账确认：(.+)$/,
+      "File moved to quarantine, but the quarantine record could not be updated (reconcile after restart): $1",
+    ],
+    [
+      /^内容已删除，但隔离记录状态写入失败，待对账确认：(.+)$/,
+      "Content deleted, but the quarantine record could not be updated (reconcile after restart): $1",
+    ],
+    [
+      /^文件已恢复到原路径，但隔离记录状态写入失败，待对账确认：(.+)$/,
+      "File restored, but the quarantine record could not be updated (reconcile after restart): $1",
+    ],
+    [
+      /^文件已恢复到原路径，但恢复历史写入失败：(.+)$/,
+      "File restored, but cleanup history could not be written: $1",
+    ],
+    [
+      /^废纸篓已清空（永久释放 (.+) 字节），但清理历史写入失败：(.+)$/,
+      "Trash emptied (permanently freed $1 bytes), but cleanup history could not be written: $2",
+    ],
+    [
+      /^清空废纸篓：永久删除 (.+)，跳过 (\d+) 项，失败 (\d+) 项$/,
+      "Empty Trash: permanently deleted $1, skipped $2 items, failed $3 items",
+    ],
+    [/^(.+)；状态写入失败：(.+)$/, "$1; failed to write status: $2"],
+    [
+      /^删除计划已过期，请重新生成计划$/,
+      "Cleanup plan expired; regenerate the plan",
+    ],
   ];
+
   const extraRules: [RegExp, string][] = [
     [/^卸载 (.+)$/, "Uninstall $1"],
     [/^清理 (.+) 的相关文件$/, "Clean related files of $1"],
@@ -1217,11 +1386,17 @@ export function localizeBackendText(text: string, locale: string): string {
       break;
     }
   }
-  // Translate embedded reason tokens (e.g. the captured reason after a prefix rule).
-  const tokens = Object.entries(exact)
-    .filter(([zh]) => zh.length > 2 && s.includes(zh))
-    .sort((a, b) => b[0].length - a[0].length);
-  for (const [zh, en] of tokens) s = s.split(zh).join(en);
+  // Translate embedded exact reason tokens (e.g. the captured reason after a
+  // prefix rule) only when every CJK segment is a known token; otherwise keep
+  // the original string rather than emitting a mixed Chinese/English sentence.
+  if (/[\u4e00-\u9fff]/.test(s)) {
+    const tokens = Object.entries(exact)
+      .filter(([zh]) => zh.length > 2 && s.includes(zh))
+      .sort((a, b) => b[0].length - a[0].length);
+    let candidate = s;
+    for (const [zh, en] of tokens) candidate = candidate.split(zh).join(en);
+    if (!/[\u4e00-\u9fff]/.test(candidate)) s = candidate;
+  }
   // English singular forms for count-prefixed reasons.
   s = s
     .replace(/^1 uncommitted changes$/, "1 uncommitted change")

@@ -137,7 +137,12 @@ export function LeftoversPage() {
             {item.path}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-secondary">
-            <span>{t(associatedReasonKey(item.reason), item.reason)}</span>
+            <span>
+              {t(
+                associatedReasonKey(item.reason),
+                localizeBackendText(item.reason, locale)
+              )}
+            </span>
             {item.mtimeMs && (
               <span>{formatDateTime(item.mtimeMs, locale)}</span>
             )}
@@ -198,7 +203,7 @@ export function LeftoversPage() {
 
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
         {stale && (
@@ -218,7 +223,8 @@ export function LeftoversPage() {
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") || planError.message}
+              {t(`cleanup.error.${planError.code}`, "") ||
+                localizeBackendText(planError.message, locale)}
             </Notice>
           </div>
         )}

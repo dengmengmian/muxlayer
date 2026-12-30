@@ -36,6 +36,7 @@ export function DuplicatesPage() {
   const loading = useCleanupDisk((s) => s.dupesLoading);
   const error = useCleanupDisk((s) => s.dupesError);
   const scanning = useCleanupDisk((s) => s.dupesScanning);
+  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
   const query = useCleanupDisk((s) => s.dupesQuery);
   const offset = useCleanupDisk((s) => s.dupesOffset);
   const keepMap = useCleanupDisk((s) => s.dupesKeep);
@@ -370,13 +371,13 @@ export function DuplicatesPage() {
                 const detail = localizeBackendText(planError.message, locale);
                 if (!title) return detail;
                 if (!detail || detail === title) return title;
-                return `${title}：${detail}`;
+                return `${title}: ${detail}`;
               })()}
             </Notice>
           </div>
         )}
 
-        <ScanScopeSelector disabled={scanning} />
+        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
 
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
           <span className="text-xs font-semibold text-text-secondary">
@@ -732,7 +733,11 @@ export function DuplicatesPage() {
             <p className="max-w-[520px] text-xs text-text-secondary">
               {t("cleanup.dupes.introDesc")}
             </p>
-            <Button kind="primary" disabled={!scopeReady} onClick={doScan}>
+            <Button
+              kind="primary"
+              disabled={!scopeReady || scopeRefreshing}
+              onClick={doScan}
+            >
               {t("cleanup.dupes.scan")}
             </Button>
           </div>

@@ -79,6 +79,14 @@ def main_text():
     return " ".join(e.texts_main())
 
 
+def page_body(txt):
+    out = txt
+    for lang in MODULES.values():
+        for v in lang.values():
+            out = out.replace(v, " ")
+    return " ".join(out.split())
+
+
 def db_quick_check():
     con = __import__("sqlite3").connect(
         f"file:{e.db_path()}?mode=ro", uri=True, timeout=5
@@ -121,20 +129,31 @@ def run_01():
     ready_ms = (time.time() - t0) * 1000.0
     r.ensure_focus()
     try:
-        sc.check("M1: app cold start reaches usable window", pid > 0 and ready_ms > 0, f"ready_ms={ready_ms:.0f}")
+        sc.check("M1: app cold start reaches usable window within 15s", pid > 0 and 0 < ready_ms <= 15000, f"ready_ms={ready_ms:.0f}")
         visited = []
+        bodies = []
         errors = []
         for label in [MODULES["zh"][k] for k in ("线路", "供应商", "请求", "会话", "Agent 互调", "扩展", "网络", "客户端", "设置")]:
             sidebar_click(label)
             txt = main_text()
-            visited.append((label, len(txt)))
-            if not txt.strip() or any(k in txt for k in ("加载失败", "出错了", "Application error", "Uncaught")):
+            body = page_body(txt)
+            visited.append((label, len(body)))
+            bodies.append(body)
+            if len(body) < 20 or any(k in txt for k in ("加载失败", "出错了", "Application error", "Uncaught")):
                 errors.append((label, txt[:120]))
-        sc.check("M2: all non-Cleanup sidebar modules render without error banners", len(visited) == 9 and all(n > 10 for _, n in visited) and not errors, f"visited={visited} errors={errors[:2]}")
+        sc.check(
+            "M2: all non-Cleanup sidebar modules render distinct non-empty page content without error banners",
+            len(visited) == 9 and len(set(bodies)) == 9 and all(n >= 20 for _, n in visited) and not errors,
+            f"visited={visited} distinct={len(set(bodies))} errors={errors[:2]}",
+        )
         # Network center explicit content smoke
         sidebar_click(MODULES["zh"]["网络"])
         net_txt = main_text()
-        sc.check("M3: Network center page renders module content after navigation", len(net_txt) > 20 and not any(k in net_txt for k in ("Application error", "Uncaught")), net_txt[:160])
+        sc.check(
+            "M3: Network center page renders module title and content after navigation",
+            ("网络中心" in net_txt and len(page_body(net_txt)) >= 20) and not any(k in net_txt for k in ("Application error", "Uncaught")),
+            net_txt[:160],
+        )
         # Global settings: theme/locale change applies app-wide and Cleanup follows
         UI.set_theme_lang("en", "dark")
         time.sleep(0.6)
@@ -144,7 +163,11 @@ def run_01():
         sc.check("M4: global settings theme/locale switch applies to Cleanup Center (English)", "Cleanup overview" in cleanup_en or "Cleanup Overview" in cleanup_en, " | ".join(e.texts_main()[:12])[:160])
         sidebar_click(MODULES["en"]["network"])
         net_en = main_text()
-        sc.check("M5: network center remains usable after global locale/theme switch", len(net_en) > 20 and not any(k in net_en for k in ("Application error", "Uncaught")), net_en[:140])
+        sc.check(
+            "M5: network center remains usable with English title after global locale/theme switch",
+            "Network Center" in net_en and len(page_body(net_en)) >= 20 and not any(k in net_en for k in ("Application error", "Uncaught")),
+            net_en[:140],
+        )
         # Cleanup IPC health (overview + disk scope selector) and DB integrity
         sidebar_click(MODULES["en"]["cleanup"])
         e.wait(lambda: "Overview" in " ".join(e.texts_main()) or "Cleanup overview" in " ".join(e.texts_main()), timeout=15, interval=0.3, desc="cleanup overview")
@@ -168,7 +191,7 @@ def run_01():
         UI.set_theme_lang("zh", "light")
         sidebar_click(MODULES["zh"]["清理中心"])
         e.wait(lambda: "清理概览" in " ".join(e.texts_main()), timeout=15, interval=0.3, desc="cleanup zh overview")
-        sc.check("M10: app responsive and locale restore works after cross-module navigation", "清理概览" in main_text() or "Disk space" in main_text(), main_text()[:140])
+        sc.check("M10: app responsive and locale restore works after cross-module navigation", "清理概览" in main_text(), main_text()[:140])
         sc.note("cross_module", {"ready_ms": round(ready_ms, 1), "visited": visited, "nets": [len(net_txt), len(net_en)]})
     finally:
         try:

@@ -3874,6 +3874,10 @@ export const cleanup: MessageTable = {
     "增量刷新后，总量统计保留基准扫描口径；已记录文件数按增量更新。",
     "After an incremental refresh, aggregate totals stay on the baseline scan basis; recorded-file counts are updated incrementally.",
   ],
+  "cleanup.coverage.reason.snapshot_record_limit_truncated": [
+    "快照文件记录达到存储上限，快照不完整",
+    "Snapshot file-record limit reached; snapshot incomplete",
+  ],
   "cleanup.coverage.reason.scan_cancelled": ["扫描已取消", "Scan cancelled"],
   "cleanup.coverage.reason.permission_partial": [
     "部分目录权限不足",

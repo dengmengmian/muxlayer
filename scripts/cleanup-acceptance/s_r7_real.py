@@ -198,14 +198,20 @@ def run_01():
     sc.note("disk_coverage", cov)
     sc.note("disk_wall_ms", round(disk_wall_ms, 1))
     sc.check(
-        "disk coverage reports real file/dir counts and allocated size",
-        parse_num(cov["files"]) and parse_num(cov["files"]) > 1000 and parse_num(cov["dirs"]) and parse_num(cov["dirs"]) > 100,
+        "disk coverage reports real file/dir counts and allocated/logical sizes",
+        parse_num(cov["files"]) is not None
+        and parse_num(cov["files"]) > 1000
+        and parse_num(cov["dirs"]) is not None
+        and parse_num(cov["dirs"]) > 100
+        and parse_num(cov["allocated"]) is not None
+        and parse_num(cov["logical"]) is not None,
         str(cov)[:220],
     )
+    denied_n = parse_num(cov["permission_denied"])
     sc.check(
         "permission/partial diagnostics are reported honestly when access is limited",
-        (parse_num(cov["permission_denied"]) or 0) == 0 or partial,
-        f"denied={cov['permission_denied']} partial={partial}",
+        denied_n is not None and denied_n >= 0 and (denied_n == 0 or (partial and bool(cov["partial_reason"]))),
+        f"denied={cov['permission_denied']} partial={partial} reason={cov['partial_reason']}",
     )
 
     # ---------- large files default Entire Mac (snapshot reuse if compatible) ----------
@@ -213,7 +219,7 @@ def run_01():
     e.wait(lambda: "扫描范围" in S.main_texts(), timeout=10, desc="large page")
     sc.check(
         "large files page retains Entire Mac default on real profile",
-        S.popup_value("扫描范围") in ("整个 Mac", "Entire Mac") or S.popup_value("扫描范围") in ("指定目录", "Custom folders"),
+        S.popup_value("扫描范围") in ("整个 Mac", "Entire Mac"),
         S.popup_value("扫描范围"),
     )
     # ensure Entire Mac (clean profile persists default) - do not change if already
@@ -291,7 +297,7 @@ def run_01():
     )
     sc.check(
         "duplicate analysis exposes staged progress phases",
-        len(phases_seen) >= 1,
+        len(phases_seen) >= 2 and len(set(phases_seen)) >= 2,
         f"phases={phases_seen}",
     )
     e.shot(
@@ -365,6 +371,11 @@ def run_01():
     wk_vals = [s[2] for s in samples]
     peak_main = max(main_vals + [0.0])
     peak_wk = max(wk_vals + [0.0])
+    sc.check(
+        "memory sampler captured real non-zero main-process samples",
+        len(samples) > 0 and len(main_vals) > 0 and peak_main > 0,
+        f"samples={len(samples)} main_samples={len(main_vals)} peak={peak_main:.1f}",
+    )
     sc.check("real full-disk scan main-process peak RSS <= 800 MiB", peak_main <= 800, f"peak={peak_main:.1f} MiB")
     sc.check(
         "real full-disk main + newly spawned WebKit peak <= 1400 MiB",

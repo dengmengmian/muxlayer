@@ -32,6 +32,7 @@ export function LargeFilesPage() {
   const loading = useCleanupDisk((s) => s.largeLoading);
   const error = useCleanupDisk((s) => s.largeError);
   const scanning = useCleanupDisk((s) => s.largeScanning);
+  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
   const query = useCleanupDisk((s) => s.largeQuery);
   const selected = useCleanupDisk((s) => s.largeSelected);
   const selectedBytes = useCleanupDisk((s) => s.largeSelectedBytes);
@@ -307,7 +308,7 @@ export function LargeFilesPage() {
             <Button
               kind="primary"
               busy={scanning}
-              disabled={!scopeReady}
+              disabled={!scopeReady || scopeRefreshing}
               onClick={() => doScan()}
             >
               <RefreshCw className="size-3.5" />
@@ -331,13 +332,13 @@ export function LargeFilesPage() {
                 const detail = localizeBackendText(planError.message, locale);
                 if (!title) return detail;
                 if (!detail || detail === title) return title;
-                return `${title}：${detail}`;
+                return `${title}: ${detail}`;
               })()}
             </Notice>
           </div>
         )}
 
-        <ScanScopeSelector disabled={scanning} />
+        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
 
         <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
           <span className="text-xs font-semibold text-text-secondary">

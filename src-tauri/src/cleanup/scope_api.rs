@@ -86,7 +86,11 @@ fn valid_existing_dir(value: &str) -> bool {
 /// settings in memory. Valid user entries are preserved; isolated test builds
 /// keep their lab paths untouched.
 pub fn sanitize_settings(settings: &mut CleanupSettings) {
-    if is_test_build() {
+    sanitize_settings_for(settings, is_test_build());
+}
+
+fn sanitize_settings_for(settings: &mut CleanupSettings, test_build: bool) {
+    if test_build {
         return;
     }
     settings.dev_roots.retain(|r| valid_existing_dir(r));
@@ -122,7 +126,14 @@ pub fn sanitize_settings(settings: &mut CleanupSettings) {
 pub fn sanitize_rules(
     rules: Vec<muxlayer_cleanup::types::ProtectionRule>,
 ) -> Vec<muxlayer_cleanup::types::ProtectionRule> {
-    if is_test_build() {
+    sanitize_rules_for(rules, is_test_build())
+}
+
+fn sanitize_rules_for(
+    rules: Vec<muxlayer_cleanup::types::ProtectionRule>,
+    test_build: bool,
+) -> Vec<muxlayer_cleanup::types::ProtectionRule> {
+    if test_build {
         return rules;
     }
     rules
@@ -234,6 +245,28 @@ pub fn scope_set(
     scope_json: &str,
 ) -> Result<ScopeInfoView, AppError> {
     let shared = &manager.shared;
+    if shared.scope_refresh.is_running() {
+        return Err(AppError::new(
+            "REFRESH_IN_PROGRESS",
+            "扫描快照刷新正在进行中，请稍候",
+        ));
+    }
+    if shared.op_running.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_PLAN_ALREADY_STARTED",
+            "清理执行中，请等待完成后再修改扫描范围",
+        ));
+    }
+    if let Ok(guard) = shared.disk.lock() {
+        if let Some(cache) = guard.as_ref() {
+            if cache.slot.is_running() || cache.refreshing.load(Ordering::SeqCst) {
+                return Err(AppError::new(
+                    "CLEANUP_SCAN_IN_PROGRESS",
+                    "扫描进行中，请等待完成或取消后再修改扫描范围",
+                ));
+            }
+        }
+    }
     let scope = parse_scope(scope_json)?;
     let resolved = resolve_for_shared(shared, &scope)?;
     let view = normalize_scope(scope, &resolved, false);
@@ -581,5 +614,66 @@ pub fn reusable_snapshot(
     match valid {
         Ok(()) => Ok(Some(cur)),
         Err(reason) => Err(reason),
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    #[test]
+    fn production_sanitize_removes_test_lab_and_missing_roots_in_all_builds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real-project");
+        std::fs::create_dir_all(&real).unwrap();
+        let real_s = real.to_string_lossy().into_owned();
+        let mut settings = CleanupSettings::default();
+        settings.dev_roots = vec![
+            "/private/tmp/muxlayer-cleanup-r3-final-abc/lab/scan/tree".into(),
+            "/definitely/missing/path".into(),
+            real_s.clone(),
+        ];
+        settings.app_extra_dirs = vec![
+            "/tmp/muxlayer-cleanup-center-r2-3-x/lab/roots/root-a".into(),
+            real_s.clone(),
+        ];
+        settings.scan_scope_json = format!(
+            r#"{{"kind":"directories","volumes":[],"directories":["/private/tmp/muxlayer-cleanup-r3-final-x/lab/scan","{real_s}"],"exclusions":[]}}"#
+        );
+        sanitize_settings_for(&mut settings, false);
+        assert_eq!(settings.dev_roots, vec![real_s.clone()]);
+        assert_eq!(settings.app_extra_dirs, vec![real_s.clone()]);
+        let v: serde_json::Value =
+            serde_json::from_str(&settings.scan_scope_json).expect("scope json kept");
+        let dirs = v["directories"].as_array().unwrap();
+        assert_eq!(dirs.len(), 1);
+        assert_eq!(dirs[0].as_str().unwrap(), real_s);
+
+        // Isolated test builds keep lab paths untouched.
+        let mut test_settings = settings.clone();
+        test_settings.dev_roots.push(
+            "/private/tmp/muxlayer-cleanup-r3-final-abc/lab/scan/tree".into(),
+        );
+        sanitize_settings_for(&mut test_settings, true);
+        assert_eq!(test_settings.dev_roots.len(), 2);
+
+        let rules = vec![
+            muxlayer_cleanup::types::ProtectionRule {
+                id: "1".into(),
+                kind: "exclude".into(),
+                value: "/private/tmp/muxlayer-cleanup-r3-final-x/lab/scan".into(),
+                note: None,
+            },
+            muxlayer_cleanup::types::ProtectionRule {
+                id: "2".into(),
+                kind: "exclude".into(),
+                value: real_s,
+                note: None,
+            },
+        ];
+        let cleaned = sanitize_rules_for(rules.clone(), false);
+        assert_eq!(cleaned.len(), 1);
+        assert_eq!(cleaned[0].id, "2");
+        assert_eq!(sanitize_rules_for(rules, true).len(), 2);
     }
 }

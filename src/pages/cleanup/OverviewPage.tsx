@@ -93,7 +93,7 @@ export function OverviewPage() {
 
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
 

@@ -192,12 +192,16 @@ export function SettingsPage() {
 
         {settingsError && (
           <div className="mt-3">
-            <Notice tone="bad">{settingsError}</Notice>
+            <Notice tone="bad">
+              {localizeBackendText(settingsError, locale)}
+            </Notice>
           </div>
         )}
         {localError && (
           <div className="mt-3">
-            <Notice tone="bad">{localError}</Notice>
+            <Notice tone="bad">
+              {localizeBackendText(localError, locale)}
+            </Notice>
           </div>
         )}
 

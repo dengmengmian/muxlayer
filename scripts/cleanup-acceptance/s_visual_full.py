@@ -21,6 +21,20 @@ import r23_lib as RL  # noqa: E402
 
 HOME = e.LAB / "lab/home"
 PREFIX = "w0.0.0.0.0.1."
+TITLES = {
+    "zh": {
+        "overview": "清理概览", "smart": "智能清理", "dev": "开发清理",
+        "appList": "软件卸载", "leftovers": "应用残留", "startup": "启动项",
+        "disk": "磁盘占用", "large": "大文件", "dupes": "重复文件",
+        "history": "清理历史", "quarantine": "隔离区", "settings": "清理中心设置",
+    },
+    "en": {
+        "overview": "Cleanup overview", "smart": "Smart cleanup", "dev": "Developer Cleanup",
+        "appList": "Applications", "leftovers": "App leftovers", "startup": "Startup items",
+        "disk": "Disk usage", "large": "Large files", "dupes": "Duplicate files",
+        "history": "Cleanup history", "quarantine": "Quarantine", "settings": "Cleanup Center settings",
+    },
+}
 PAGES = [
     "overview",
     "smart",
@@ -47,17 +61,31 @@ def untranslated(allowed_extra=()):
         if not any("\u4e00" <= ch <= "\u9fff" for ch in v):
             continue
         s = v.strip()
+        if s.startswith("· "):
+            s = s[2:].strip()
         if s in ("中文", "中文（简体）"):
             continue
         if any(k in s for k in allowed_extra):
             continue
-        if "/private/tmp" in s or ("/" in s and len(s) > 40):
+        # Strip filesystem paths (dynamic data) before checking remaining UI copy.
+        s_clean = re.sub(r"/(?:private/)?tmp/[^\s,，；;·)]+", " ", s)
+        s_clean = re.sub(r"/Users/[^\s,，；;·)]+", " ", s_clean)
+        if not any("\u4e00" <= ch <= "\u9fff" for ch in s_clean):
             continue
-        # Dynamic data values (real app names) are allowed; UI labels are not.
-        if s.startswith("Host app:") or s.startswith("宿主应用：") or s.startswith("· "):
+        # Dynamic app name after the localized English prefix is allowed.
+        if s_clean.startswith("Host app:"):
             continue
-        out.append(s[:120])
+        out.append(s[:140])
     return out
+
+
+def luma(path):
+    from PIL import Image
+
+    im = Image.open(path).convert("L")
+    im.thumbnail((96, 96))
+    px = list(im.getdata())
+    return sum(px) / max(1, len(px))
 
 
 def click_tab(title_substr):
@@ -105,6 +133,16 @@ def run_01():
     _git(["commit", "-q", "-m", "init"], repo)
     wt = sample / "gitrepo-wt"
     _git(["worktree", "add", "-q", "-b", "feature-ui", str(wt), "main"], repo)
+    # Isolated smart-cleanup fixtures so expanded Details notes render in English.
+    smart_fx = [
+        HOME / "Library/Caches/Homebrew/visual-smart-fixture.bin",
+        HOME / "Library/Logs/DiagnosticReports/visual-smart-fixture.ips",
+        HOME / "Downloads/visual-smart-fixture.dmg",
+    ]
+    for fp in smart_fx:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(b"visual-smart-fixture")
+        os.utime(fp, (time.time() - 90 * 86400, time.time() - 90 * 86400))
     r.stop()
     r.clean_test_artifacts(HOME)
     r.clean_test_artifacts(r.REAL_HOME)
@@ -122,10 +160,16 @@ def run_01():
         UI.set_theme_lang("zh", "light")
         seen_zh = []
         page_overflows = []
+        title_missing = []
+        light_shot = None
         for p in PAGES:
             UI.goto_page(p, "zh")
             seen_zh.append((p, e.texts_main()))
-            e.shot(f"R7-VISUAL-{mode.upper()}", f"light-zh-{p}", note=f"Light zh {p}", expected="Clean layout, zh labels", actual="")
+            if not any(TITLES["zh"][p] in v for v in e.texts_main()):
+                title_missing.append((p, TITLES["zh"][p]))
+            shot_path = e.shot(f"R7-VISUAL-{mode.upper()}", f"light-zh-{p}", note=f"Light zh {p}", expected=f"Visible page title {TITLES['zh'][p]}", actual="")
+            if p == "overview":
+                light_shot = shot_path
             ov = UI.main_overflow(UI.win_rect())
             if ov:
                 page_overflows.append((p, ov[:2]))
@@ -140,7 +184,11 @@ def run_01():
         ov_gc = UI.main_overflow(UI.win_rect())
         if ov_gc:
             page_overflows.append(("dev-global", ov_gc[:2]))
-        sc.check("L1: all 12 Cleanup pages + dev Worktree/Global tabs render in Light zh", all(t for _, t in seen_zh) and len(seen_zh) == 12, str([p for p, _ in seen_zh]))
+        sc.check(
+            "L1: all 12 Cleanup pages render in Light zh with their localized page titles",
+            all(t for _, t in seen_zh) and len(seen_zh) == 12 and not title_missing,
+            f"pages={len(seen_zh)} missing={title_missing}",
+        )
         sc.check("L2: no horizontal control overflow across Light zh pages at 1280x800", not page_overflows, str(page_overflows[:3]))
         raw_keys = sorted({k for _, t in seen_zh for k in has_raw_key(" ".join(t))})
         sc.check("L3: no raw i18n keys rendered in zh pages", not raw_keys, str(raw_keys[:5]))
@@ -148,25 +196,38 @@ def run_01():
         # ---------- Dark zh: all pages ----------
         UI.set_theme_lang("zh", "dark")
         dark_ok = True
+        dark_missing = []
+        dark_shot = None
         for p in PAGES:
             UI.goto_page(p, "zh")
-            if not e.texts_main():
-                dark_ok = False
-            e.shot(f"R7-VISUAL-{mode.upper()}", f"dark-zh-{p}", note=f"Dark zh {p}", expected="Dark theme layout", actual="")
-        sc.check("D1: all pages render in Dark zh and screenshots captured", dark_ok, "")
+            if not any(TITLES["zh"][p] in v for v in e.texts_main()):
+                dark_missing.append((p, TITLES["zh"][p]))
+            shot_path = e.shot(f"R7-VISUAL-{mode.upper()}", f"dark-zh-{p}", note=f"Dark zh {p}", expected="Dark theme layout", actual="")
+            if p == "overview":
+                dark_shot = shot_path
+        luma_light = luma(light_shot) if light_shot else 255
+        luma_dark = luma(dark_shot) if dark_shot else 255
+        sc.check(
+            "D1: all pages render in Dark zh with page titles and dark theme visibly darker than light",
+            dark_ok and not dark_missing and luma_dark + 40 < luma_light,
+            f"missing={dark_missing} luma_light={luma_light:.1f} luma_dark={luma_dark:.1f}",
+        )
 
         # ---------- Dark English: all pages, untranslated leak audit ----------
         UI.set_theme_lang("en", "dark")
         leaks = []
         raw_en = []
         en_texts = {}
+        en_missing = []
         for p in PAGES:
             UI.goto_page(p, "en")
             txt = " ".join(e.texts_main())
             en_texts[p] = txt
+            if TITLES["en"][p] not in txt:
+                en_missing.append((p, TITLES["en"][p]))
             leaks.extend([(p, c) for c in untranslated()[:8]])
             raw_en.extend([(p, k) for k in has_raw_key(txt)])
-            e.shot(f"R7-VISUAL-{mode.upper()}", f"dark-en-{p}", note=f"Dark English {p}", expected="English labels", actual="")
+            e.shot(f"R7-VISUAL-{mode.upper()}", f"dark-en-{p}", note=f"Dark English {p}", expected=f"English page title {TITLES['en'][p]}", actual="")
         # Worktree long English warning must render fully (not truncated)
         UI.goto_page("dev", "en")
         click_tab("Worktree")
@@ -189,11 +250,12 @@ def run_01():
         wt_blob = h.ax_blob()
         long_en = "High-risk: deletes the whole worktree directory. Ignored files must be cleaned or kept; no dirty/untracked/unmerged content is allowed. Branches and commits are preserved."
         sc.check(
-            "E1: all pages render in Dark English with English overview active",
+            "E1: all pages render in Dark English with localized English page titles and Chinese overview hidden",
             all(en_texts.get(p, "").strip() for p in PAGES)
-            and ("Cleanup overview" in en_texts.get("overview", "") or "Cleanup Overview" in en_texts.get("overview", ""))
+            and not en_missing
+            and "Cleanup overview" in en_texts.get("overview", "")
             and "清理概览" not in en_texts.get("overview", ""),
-            " | ".join(e.texts_main()[:10])[:160],
+            f"missing={en_missing} | " + " | ".join(e.texts_main()[:10])[:160],
         )
         wt_norm = " ".join(wt_blob.split())
         # macOS AX truncates long static-text values with an ellipsis; verify the
@@ -205,7 +267,59 @@ def run_01():
             and "Branches and commits are" in wt_norm,
             f"len_blob={len(wt_blob)}",
         )
-        sc.check("E3: no untranslated Chinese data-UI leaks in English Cleanup pages", not leaks, str(leaks[:8]))
+        # Expand Smart cleanup details in English so backend notes are audited too.
+        UI.goto_page("smart", "en")
+        try:
+            btn = next(
+                (
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and x["path"].startswith(PREFIX)
+                    and (x.get("title") or "") in ("Start scan", "Rescan", "Scan")
+                    and x.get("enabled", True)
+                ),
+                None,
+            )
+            if btn is not None:
+                h.click_el(btn, 0.3)
+                e.wait(
+                    lambda: any(
+                        k in " ".join(e.texts_main())
+                        for k in ("No smart cleanup candidates", "Recommended (preselected)", "Needs confirmation (not preselected)", "Protected / unavailable")
+                    )
+                    and "Scanning…" not in " ".join(e.texts_main()),
+                    timeout=90,
+                    interval=0.3,
+                    desc="english smart scan result",
+                )
+                details = [
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and x["path"].startswith(PREFIX)
+                    and (x.get("title") or "") == "Details"
+                ]
+                for db_el in details[:8]:
+                    h.click_el(db_el, 0.25)
+                    time.sleep(0.2)
+                leaks.extend([("smart-details", c) for c in untranslated()[:8]])
+                raw_en.extend(
+                    ("smart-details", k)
+                    for k in has_raw_key(" ".join(e.texts_main()))
+                )
+                e.shot(
+                    f"R7-VISUAL-{mode.upper()}",
+                    "dark-en-smart-details",
+                    note="Dark English Smart cleanup expanded details",
+                    expected="Localized details and notes",
+                    actual=f"details={len(details)}",
+                )
+            else:
+                leaks.append(("smart-details", "scan button not found"))
+        except Exception as exc:  # noqa: BLE001
+            leaks.append(("smart-details", f"scan/details failed: {exc}"))
+        sc.check("E3: no untranslated Chinese data-UI leaks in English Cleanup pages (including expanded Smart details)", not leaks, str(leaks[:8]))
         sc.check("E4: no raw i18n keys rendered in English pages", not raw_en, str(raw_en[:5]))
 
         # ---------- Light English: key pages ----------
@@ -266,6 +380,11 @@ def run_01():
         except Exception:  # noqa: BLE001
             pass
         shutil.rmtree(sample, ignore_errors=True)
+        for fp in smart_fx:
+            try:
+                fp.unlink(missing_ok=True)
+            except Exception:  # noqa: BLE001
+                pass
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
     sc.check("production app data untouched during visual acceptance", not r.diff_sentinel(prod_before, prod_after), str(r.diff_sentinel(prod_before, prod_after)[:3]))
     return sc.finish()

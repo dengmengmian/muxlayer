@@ -178,6 +178,7 @@ export function DiskAnalysisPage() {
                 <Button
                   kind="default"
                   busy={diskRefreshing || nodeLoading}
+                  disabled={scopeRefreshing}
                   onClick={() => void doRefresh()}
                 >
                   <RotateCw className="size-3.5" />
@@ -208,6 +209,7 @@ export function DiskAnalysisPage() {
                 <Button
                   kind="primary"
                   busy={scanning}
+                  disabled={scopeRefreshing}
                   onClick={() => void beginScan()}
                 >
                   <RefreshCw className="size-3.5" />
@@ -219,7 +221,7 @@ export function DiskAnalysisPage() {
               <Button
                 kind="primary"
                 busy={scanning}
-                disabled={!scanReady}
+                disabled={!scanReady || scopeRefreshing}
                 onClick={() => void beginScan()}
               >
                 <FolderSearch className="size-3.5" />
@@ -263,7 +265,7 @@ export function DiskAnalysisPage() {
           </div>
         )}
 
-        <ScanScopeSelector disabled={scanning} />
+        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
 
         {scanning && (
           <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
@@ -485,7 +487,7 @@ export function DiskAnalysisPage() {
                         )}
                         title={c.path}
                       >
-                        {c.name}
+                        {localizeBackendText(c.name, locale)}
                       </button>
                     </span>
                   ))}
@@ -497,7 +499,7 @@ export function DiskAnalysisPage() {
                       className="truncate text-[13px] font-semibold"
                       title={currentNode.path}
                     >
-                      {currentNode.name}
+                      {localizeBackendText(currentNode.name, locale)}
                     </div>
                     <div className="text-[11px] text-text-secondary tabular-nums">
                       {t("cleanup.disk.nodeSummary", {
@@ -533,12 +535,14 @@ export function DiskAnalysisPage() {
                       </option>
                       <option value="name">{t("cleanup.disk.sortName")}</option>
                     </select>
-                    <Button
-                      kind="ghost"
-                      onClick={() => reveal(currentNode.path)}
-                    >
-                      {t("cleanup.disk.revealCurrent")}
-                    </Button>
+                    {currentNode.path && (
+                      <Button
+                        kind="ghost"
+                        onClick={() => reveal(currentNode.path)}
+                      >
+                        {t("cleanup.disk.revealCurrent")}
+                      </Button>
+                    )}
                     {!currentNode.isRoot && (
                       <Button kind="ghost" onClick={goBack}>
                         {t("cleanup.disk.goUp")}

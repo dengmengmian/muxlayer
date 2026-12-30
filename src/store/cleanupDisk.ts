@@ -164,11 +164,39 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     set({ scopeLoading: true, scopeError: null });
     try {
       const info = await cleanupR3Api.scopeSet(scope);
+      const prev = get();
       set({
         scanScope: info.scope,
         scopeInfo: info,
         scopeLoaded: true,
         scopeLoading: false,
+        // Scope changed: loaded disk tree/large/dupes results belong to the
+        // previous scope and must not stay usable as if they matched.
+        disk: null,
+        diskNode: null,
+        diskSelectedPath: null,
+        diskError: null,
+        diskNodeError: null,
+        scopeRefreshResult: null,
+        scopeRefreshError: null,
+        large: prev.large
+          ? {
+              ...prev.large,
+              stale: true,
+              job: { ...prev.large.job, stale: true },
+            }
+          : null,
+        dupes: prev.dupes
+          ? {
+              ...prev.dupes,
+              stale: true,
+              job: { ...prev.dupes.job, stale: true },
+            }
+          : null,
+        largeSelected: new Set<string>(),
+        largeSelectedSizes: new Map<string, number>(),
+        largeSelectedBytes: 0,
+        dupesSelected: new Set<string>(),
       });
       return true;
     } catch (e) {
@@ -222,6 +250,8 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       diskScanning: true,
       diskNode: null,
       diskSelectedPath: null,
+      scopeRefreshResult: null,
+      scopeRefreshError: null,
     });
     try {
       await cleanupR3Api.diskScanStart(root, JSON.stringify(chosen));

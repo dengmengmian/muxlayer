@@ -170,6 +170,13 @@ def run_01():
         t_scan = time.time()
         q.scan_disk_path(big, timeout=240)
         big_scan_s = time.time() - t_scan
+        base_checked = metric_value("已检查文件")
+        base_recorded = metric_value("快照记录文件")
+        sc.check(
+            "B0: big dataset baseline shows 240001 checked and 1 recorded file",
+            base_checked == "240001" and base_recorded == "1",
+            f"checked={base_checked} recorded={base_recorded}",
+        )
         # Touch every directory so the refresh must enumerate all 240k entries.
         for di in range(dirs):
             (big / f"d{di:03d}" / "marker.tmp").write_bytes(b"m")
@@ -208,7 +215,15 @@ def run_01():
         delta_rss = peak_rss - base_rss
         sc.check("B1: large-directory incremental refresh cancel control observed and pressed", pressed, f"pressed={pressed} scan={big_scan_s:.1f}s")
         sc.check("B2: refresh cancellation settles promptly with explicit cancelled notice", settled and cancel_ms is not None and cancel_ms <= 3000, f"cancel={cancel_ms if cancel_ms is None else round(cancel_ms, 1)}ms settled={settled}")
-        sc.check("B3: cancelled refresh keeps previous snapshot readable (no partial commit/version bump)", metric_value("已检查文件") is not None and "版本 3" not in texts() and "版本 2" not in texts(), f"checked={metric_value('已检查文件')} notice={[v for v in e.texts_main() if '快照' in v][:3]}")
+        bt = texts()
+        sc.check(
+            "B3: cancelled refresh keeps previous snapshot readable (baseline counts unchanged, no commit notice)",
+            metric_value("已检查文件") == base_checked
+            and metric_value("快照记录文件") == base_recorded
+            and "刷新已取消，已保留原有快照" in bt
+            and not any("快照已增量刷新" in v for v in e.texts_main()),
+            f"checked={metric_value('已检查文件')}/{base_checked} recorded={metric_value('快照记录文件')}/{base_recorded} notice={[v for v in e.texts_main() if '刷新' in v][:3]}",
+        )
         sc.check("B4: large-directory refresh main-process RSS growth bounded (<= 300 MiB)", delta_rss <= 300, f"base={base_rss} peak={peak_rss} delta={delta_rss} samples={len(samples)}")
         # Retry after cancel succeeds and commits.
         start_button("增量刷新快照")

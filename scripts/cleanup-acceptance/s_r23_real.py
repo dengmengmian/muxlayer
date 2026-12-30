@@ -232,12 +232,16 @@ def run_01():
         errors = snap.get("errors") or {}
         sc.check(
             "E2E-18: real dev scan completes read-only with streaming/scanning feedback observed",
-            "发现的项目" in final_txt and len(projects) >= 50 and scan_s > 0.5,
+            "发现的项目" in final_txt and len(projects) >= 300 and scan_s > 0.5 and streaming_seen,
             f"projects={len(projects)} assets={len(assets)} scan={scan_s:.1f}s streaming_seen={streaming_seen}",
         )
         sc.check(
             "E2E-18: real projects and cleanable candidates discovered with honest metadata/error reporting",
-            len(projects) >= 50 and len(assets) >= 1 and cleanable > 0 and isinstance(errors.get("permissionDenied"), int),
+            len(projects) >= 300
+            and len(assets) >= 1
+            and cleanable > 0
+            and all(isinstance(errors.get(k), int) and errors.get(k) >= 0 for k in ("permissionDenied", "metadataFailed", "notFound", "other"))
+            and errors.get("metadataFailed", 0) < len(projects),
             f"projects={len(projects)} assets={len(assets)} cleanable={cleanable} errors={ {k: errors.get(k) for k in ('permissionDenied','metadataFailed','notFound','other')} }",
         )
         # Ensure read-only: nothing selected, no cleanup history, no quarantine entries.

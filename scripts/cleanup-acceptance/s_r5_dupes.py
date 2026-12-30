@@ -145,7 +145,7 @@ def run_01():
     txt = e.texts_main()
     j = " ".join(txt)
     blob = h.ax_blob()
-    sc.check("duplicate scan finds 3 groups / 7 files / 1 hardlink group", "重复组" in j and "3" in txt and "7 个文件" in j and "硬链接组" in j and "1" in txt, " | ".join(txt[10:30])[:240])
+    sc.check("duplicate scan finds 3 groups / 7 files / 1 hardlink group", "重复组" in j and "7 个文件" in j and "硬链接组" in j and summary()[0].startswith("3 组 · 7 份"), " | ".join(txt[10:30])[:240])
     sc.check("scope note explains skipped categories", "扫描覆盖报告" in j and ("已跳过项目" in j or "系统保护项" in j), "")
     for name in ["alpha.bin", "beta-copy.bin", "gamma.bin", "notes.txt", "notes-renamed.txt", "docA.pdf", "docB.pdf"]:
         sc.check(f"confirmed duplicate listed: {name}", name in blob, "")
@@ -235,8 +235,9 @@ def run_01():
     time.sleep(0.8)
     rb = h.restore_button_for(f"{DUPES}/folderB/notes-renamed.txt")
     sc.check("restore button for duplicate copy present", rb is not None, rb["path"] if rb else "")
-    if rb:
-        h.click_el(rb, 1.0)
+    if rb is None:
+        raise RuntimeError("restore button for duplicate copy missing")
+    h.click_el(rb, 1.0)
     e.wait(lambda: notes_copy.exists(), timeout=20, interval=0.4, desc="notes copy restored")
     sc.check("restored duplicate copy byte-identical to keep", h.sha256_path(notes_copy) == notes_hash, "")
     goto_dupes()
@@ -307,7 +308,7 @@ def run_02():
     sc.check("keep copy f0000.bin preserved intact", keep_f.exists() and keep_f.read_bytes() == payload, "")
     remaining = [p for p in CANCEL_DIR.iterdir() if p.is_file()]
     moved = total_copies - len(remaining)
-    sc.check("cancellation stops partway with both moved and remaining copies", 0 <= moved < total_copies - 1 and len(remaining) > 1, f"moved={moved} remaining={len(remaining)}")
+    sc.check("cancellation stops partway with both moved and remaining copies", 0 < moved < total_copies - 1 and len(remaining) > 1, f"moved={moved} remaining={len(remaining)}")
     h.close_dialog_done()
     e.shot("R5-DUP-02", "dupes-cancel-result", note="Duplicate cleanup cancelled with 1500-copy group", expected="Cancelled/partial status, keep copy intact", actual=f"moved={moved} remaining={len(remaining)}")
     hrow = e.db_query("select kind,status,items_completed,items_failed from cleanup_history order by started_at desc limit 1")

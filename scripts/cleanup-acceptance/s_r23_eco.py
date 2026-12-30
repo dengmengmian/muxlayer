@@ -86,6 +86,7 @@ def run_01(sc):
     L.goto_dev()
     L.add_root_manual(L.RA)
     L.wait_scan_done(240)
+    cargo_before = L.tree_sig(L.CARGO_HOME)
 
     # ---------- E2E-12 global Go cache cleanup via official command + rebuild ----------
     gocache = L.GC / "go-build"
@@ -117,12 +118,28 @@ def run_01(sc):
     txt = L.texts()
     blob = h.ax_blob()
     sc.check("E2E-14: global caches summary and safety/readonly notes shown", "缓存总占用" in txt and ("官方命令" in blob or "结构快照清理" in blob), " | ".join(v for v in e.texts_main() if "缓存" in v)[:200])
-    sc.check("E2E-14: read-only caches (cargo/npm/go-mod) are disclosed as non-cleanable", ("仅只读" in blob or "只读" in blob) and ("工具未安装" in blob or "可用" in blob), "")
+    sc.check("E2E-14: read-only caches (cargo/npm/go-mod) are disclosed as non-cleanable", ("仅只读" in blob or "只读" in blob) and ("工具未安装" in blob or "官方命令" in blob or "结构快照" in blob), "")
     ro_cb = next((x for x in e.dump() if x["role"] == "AXCheckBox" and x["path"].startswith(L.PREFIX) and not x.get("enabled", True) and any(k in ((x.get("title") or "") + (x.get("desc") or "")) for k in ("Cargo", "npm", "Go Module", "Yarn"))), None)
     sc.check("E2E-14: read-only global cache checkbox disabled (cannot be selected for cleanup)", ro_cb is not None, ro_cb["raw"][:120] if ro_cb else "none")
-    # only isolated caches changed: cargo-home untouched
-    cargo_sig = L.tree_sig(L.CARGO_HOME)
-    sc.check("E2E-14: cargo-home registry/git untouched by global cleanup", (L.CARGO_HOME / "registry").exists() and (L.CARGO_HOME / "git").exists(), cargo_sig[:12])
+    # pip official purge in isolated PIP_CACHE_DIR
+    pip_dir = L.GC / "pip"
+    before_pip = dir_size(pip_dir)
+    pip_cb = find_cache_checkbox("pip")
+    sc.check("E2E-14: isolated pip cache detected and selectable via official command", pip_cb is not None and pip_cb.get("enabled", True), pip_cb["raw"][:120] if pip_cb else "missing")
+    if pip_cb is not None and pip_cb.get("enabled", True):
+        h.click_el(pip_cb, 0.5)
+        L.click_button_exact("生成全局缓存计划", wait=0.3)
+        L.wait_plan_dialog()
+        L.confirm_plan()
+        prt = L.wait_result(120)
+        prj = " ".join(prt)
+        sc.check("E2E-14: pip official cache purge completes", "全部完成" in norm(prj) or "已完成" in norm(prj), prj[:160])
+        L.close_dialog()
+        after_pip = dir_size(pip_dir)
+        sc.check("E2E-14: isolated pip cache shrank via official purge", after_pip < before_pip, f"{before_pip} -> {after_pip}")
+    # only isolated caches changed: cargo-home untouched across global cleanup
+    cargo_after = L.tree_sig(L.CARGO_HOME)
+    sc.check("E2E-14: cargo-home registry/git byte-identical before/after global cleanup", cargo_after == cargo_before and (L.CARGO_HOME / "registry").exists() and (L.CARGO_HOME / "git").exists(), f"{cargo_before[:12]} == {cargo_after[:12]}")
 
     # ---------- E2E-11 Node project cleanup + offline restore + test ----------
     node = L.RA / "node-web"

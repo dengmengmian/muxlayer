@@ -106,6 +106,7 @@ export const cleanupR3Api = {
   // Smart cleanup
   smartScanStart: () => callJson<JobView>("cleanup_smart_scan_start"),
   smartScanStatus: () => callJson<JobView>("cleanup_smart_scan_status"),
+  smartScanCancel: () => call<boolean>("cleanup_smart_scan_cancel"),
   smartView: () => callJson<SmartView>("cleanup_smart_view"),
   smartPlanCreate: (itemIds: string[]) =>
     callJson<FilePlanView>("cleanup_smart_plan_create", { itemIds }),

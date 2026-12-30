@@ -3399,6 +3399,14 @@ async cleanupSmartScanStatus() : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async cleanupSmartScanCancel() : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_smart_scan_cancel") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cleanupSmartView() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_smart_view") };

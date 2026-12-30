@@ -223,8 +223,14 @@ def make_scope_fixture(root: Path):
     write(root / "dup1/original.dat", dup)
     write(root / "dup2/renamed.dat", dup)
     write(root / "dup3/copy.dat", dup)
-    write(root / "diff1/same-size.bin", pat(900_000, 11))
-    write(root / "diff2/same-size.bin", pat(900_000, 12))
+    # Same size >=1 MiB and identical head/tail/mid-sampling regions, differing
+    # only inside the middle: quick fingerprint matches, full SHA-256 must not.
+    same_a = bytearray(pat(1_100_000, 11))
+    same_b = bytearray(same_a)
+    for i in range(10_000, 10_128):
+        same_b[i] ^= 0xFF
+    write(root / "diff1/same-size.bin", bytes(same_a))
+    write(root / "diff2/same-size.bin", bytes(same_b))
     # nested / hidden / package internals
     write(root / "node_modules/pkg/large.js", pat(1_200_000, 21))
     write(root / "App.app/Contents/data.bin", pat(1_200_000, 22))

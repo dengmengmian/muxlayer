@@ -38,11 +38,42 @@ def run_02(sc):
     sc.check("E2E-02: manual path adds dev root and completes real scan", str(L.RA) in L.dev_roots() and pc >= 15, f"roots={L.dev_roots()} projects={pc}")
     sc.check("E2E-02: root files untouched by read-only discovery", L.tree_sig(L.RA) == sig_before, "")
     e.shot("R23-STATE", "E2E-02-root-scan", note="Dev root added via manual path; real projects discovered", expected="Roots saved, projects listed", actual=f"projects={pc}")
-    # duplicate root rejected/deduped
-    L.add_root_manual(L.RA)
-    time.sleep(0.8)
+    # duplicate root: actually drive the manual input UI with the same path.
+    if not L._manual_input():
+        btn = e.wait(
+            lambda: next(
+                (x for x in L.main_buttons() if (x.get("title") or "") == "手动输入路径" and x.get("enabled", True)),
+                None,
+            ),
+            timeout=8,
+            desc="manual path button for duplicate test",
+        )
+        h.click_el(btn, 0.4)
+    dfld = e.wait(L._manual_input, timeout=8, interval=0.2, desc="duplicate path field")
+    h.click_el(dfld, 0.15)
+    e.clear_focused_text()
+    e.fill_focused(str(L.RA))
+    time.sleep(0.3)
+    add_btn = next((x for x in L.main_buttons() if (x.get("title") or "") == "添加"), None)
+    dup_btn_disabled = add_btn is not None and not add_btn.get("enabled", True)
+    if add_btn is not None and not dup_btn_disabled:
+        h.click_el(add_btn, 0.5)
+        time.sleep(1.0)
+    # close the inline input if still open (do not leave stale form state)
+    if L._manual_input():
+        try:
+            cancel_inline = next((x for x in L.main_buttons() if "取消" in (x.get("title") or "")), None)
+            if cancel_inline:
+                h.click_el(cancel_inline, 0.3)
+        except Exception:  # noqa: BLE001
+            pass
     L.wait_scan_done(240)
-    sc.check("E2E-02: duplicate root is deduplicated", len(L.dev_roots()) == 1 and L.snapshot_counts()[0] == pc, f"roots={L.dev_roots()} projects={L.snapshot_counts()[0]}/{pc}")
+    dup_msg = L.texts()
+    sc.check(
+        "E2E-02: duplicate root entered via UI is rejected/deduplicated",
+        len(L.dev_roots()) == 1 and L.snapshot_counts()[0] == pc and (dup_btn_disabled or any(k in dup_msg for k in ("已存在", "重复", "已添加", "已经"))),
+        f"roots={L.dev_roots()} projects={L.snapshot_counts()[0]}/{pc} disabled={dup_btn_disabled} msg={'已存在' in dup_msg or '重复' in dup_msg}",
+    )
     # nested child root does not duplicate projects
     L.add_root_manual(L.RA / "pinned190")
     L.wait_scan_done(240)
@@ -121,14 +152,51 @@ def run_04_30(sc):
     sc.check("E2E-04: rescan after restart restores cleanable state", "仅用于查看" not in L.texts() and L.snapshot_counts()[0] >= 15, "")
     # sort/search/only cleanable filters + inspector
     L.search_dev("rust-full")
-    sc.check("E2E-04: search filters project list", "rust-full" in L.texts() and "mega" not in L.blob(), " | ".join(e.texts_main()[15:25])[:180])
+    sc.check(
+        "E2E-04: search filters project list",
+        "rust-full" in L.texts() and "node-web" not in L.blob() and "pinned190" not in L.blob(),
+        " | ".join(e.texts_main()[15:25])[:180],
+    )
     L.clear_search()
+    names_before = sorted(
+        (x.get("title") or "")
+        for x in L.main_buttons()
+        if (x.get("title") or "") in L.project_names_snapshot()
+    )
     cb = L.find_checkbox("仅显示可清理")
     if cb:
         h.click_el(cb, 0.6)
-    sc.check("E2E-04: only-cleanable filter present and toggles list", cb is not None, "")
+        time.sleep(0.4)
+    names_after = sorted(
+        (x.get("title") or "")
+        for x in L.main_buttons()
+        if (x.get("title") or "") in L.project_names_snapshot()
+    )
+    sc.check(
+        "E2E-04: only-cleanable filter is present and actually narrows the list",
+        cb is not None and len(names_after) > 0 and set(names_after) <= set(names_before) and len(names_after) < len(names_before),
+        f"rows {len(names_before)} -> {len(names_after)}",
+    )
     clear_btn = e.wait(lambda: next((x for x in L.main_buttons() if (x.get("title") or "") == "清除筛选"), None), timeout=8)
     h.click_el(clear_btn, 0.5)
+    # sort control changes order (name sort starts with alphabetical first project)
+    try:
+        L.q.S.select_popup("排序", "按名称")
+        time.sleep(0.8)
+        first_name = next(
+            (
+                (x.get("title") or "")
+                for x in L.main_buttons()
+                if (x.get("title") or "") in L.project_names_snapshot()
+            ),
+            "",
+        )
+        all_names = sorted(n for n in L.project_names_snapshot() if n)
+        sc.check("E2E-04: sort by name changes project ordering", bool(first_name) and first_name == all_names[0], f"first={first_name} expected={all_names[:1]}")
+        L.q.S.select_popup("排序", "按总占用")
+        time.sleep(0.5)
+    except Exception as exc:  # noqa: BLE001
+        sc.check("E2E-04: sort by name changes project ordering", False, str(exc)[:160])
     # open inspector for rust-full
     L.search_dev("rust-full")
     row = e.wait(lambda: next((x for x in L.main_buttons() if (x.get("title") or "") == "rust-full"), None), timeout=8, desc="rust-full row")

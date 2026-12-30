@@ -316,7 +316,12 @@ export function AppsPage() {
               {item.path}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-secondary">
-              <span>{t(associatedReasonKey(item.reason), item.reason)}</span>
+              <span>
+                {t(
+                  associatedReasonKey(item.reason),
+                  localizeBackendText(item.reason, locale)
+                )}
+              </span>
               {!item.accessible && (
                 <span className="text-warning">
                   {t("cleanup.apps.inaccessible")}
@@ -386,7 +391,9 @@ export function AppsPage() {
 
             {appsError && (
               <div className="mt-3">
-                <Notice tone="bad">{appsError}</Notice>
+                <Notice tone="bad">
+                  {localizeBackendText(appsError, locale)}
+                </Notice>
               </div>
             )}
             {appsView?.stale && (
@@ -628,7 +635,11 @@ export function AppsPage() {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {assocError && <Notice tone="bad">{assocError}</Notice>}
+            {assocError && (
+              <Notice tone="bad">
+                {localizeBackendText(assocError, locale)}
+              </Notice>
+            )}
             {assocLoading && !assoc && (
               <div className="flex items-center gap-2 py-6 text-xs text-text-secondary">
                 <span className="spinner" aria-hidden="true" />
@@ -880,11 +891,11 @@ export function AppsPage() {
                 <div className="mb-2">
                   <Notice tone="bad">
                     {t(`cleanup.error.${planError.code}`, "") ||
-                      planError.message}
+                      localizeBackendText(planError.message, locale)}
                     {t(`cleanup.error.${planError.code}`, "") &&
                     planError.message ? (
                       <div className="text-[11px] opacity-80">
-                        {planError.message}
+                        {localizeBackendText(planError.message, locale)}
                       </div>
                     ) : null}
                   </Notice>

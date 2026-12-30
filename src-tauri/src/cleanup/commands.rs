@@ -418,6 +418,13 @@ pub async fn cleanup_smart_scan_status(manager: Manager<'_>) -> Result<String, A
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cleanup_smart_scan_cancel(manager: Manager<'_>) -> Result<bool, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || crate::cleanup::smart_api::cancel_smart_scan(&manager.shared)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cleanup_smart_view(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {

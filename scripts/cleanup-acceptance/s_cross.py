@@ -143,7 +143,11 @@ def run_01():
     D.set_min_mb(0)
     click_stale_rescan()
     dblob = h.ax_blob()
-    sc.check("duplicate scan respects shared exclusion rule (x.bin not offered)", "cross/a/x.bin" not in dblob or "未发现内容完全相同的重复文件" in " ".join(e.texts_main()), "")
+    sc.check(
+        "duplicate scan respects shared exclusion rule (x.bin not offered and empty result)",
+        "cross/a/x.bin" not in dblob and "未发现内容完全相同的重复文件" in " ".join(e.texts_main()),
+        " | ".join(e.texts_main()[15:25])[:180],
+    )
     # remove rule via settings UI
     e.nav_cleanup(); time.sleep(0.6); e.press_nav("管理"); e.press_nav("设置"); time.sleep(1.0)
     els = e.dump()

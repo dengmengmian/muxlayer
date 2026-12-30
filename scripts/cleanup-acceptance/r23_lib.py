@@ -17,8 +17,8 @@ from pathlib import Path
 # The R7 harness resolves its lab/evidence paths from R7_LAB/R3_LAB at import
 # time; keep all three pointed at the R2.3 lab unless overridden.
 R23 = Path(os.environ.get("R23_LAB", "/private/tmp/muxlayer-cleanup-center-r2-3-r7")).resolve()
-os.environ.setdefault("R7_LAB", str(R23))
-os.environ.setdefault("R3_LAB", str(R23))
+os.environ["R7_LAB"] = str(R23)
+os.environ["R3_LAB"] = str(R23)
 sys.path.insert(0, str(Path(__file__).parent))
 
 import r3e2e as e  # noqa: E402
@@ -486,6 +486,11 @@ def snapshot_counts():
     return len(snap.get("projects", [])), len(snap.get("assets", []))
 
 
+def project_names_snapshot():
+    snap = snapshot_json() or {}
+    return {p.get("name") for p in snap.get("projects", []) if p.get("name")}
+
+
 def tree_sig(root):
     hh = hashlib.sha256()
     root = Path(root)
@@ -494,7 +499,11 @@ def tree_sig(root):
             if p.is_symlink():
                 hh.update(f"L:{p.relative_to(root)}:{os.readlink(p)}\n".encode())
             elif p.is_file():
-                hh.update(f"F:{p.relative_to(root)}:{p.stat().st_size}\n".encode())
+                hh.update(f"F:{p.relative_to(root)}:{p.stat().st_size}:".encode())
+                with open(p, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        hh.update(chunk)
+                hh.update(b"\n")
             elif p.is_dir():
                 hh.update(f"D:{p.relative_to(root)}\n".encode())
         except OSError:
