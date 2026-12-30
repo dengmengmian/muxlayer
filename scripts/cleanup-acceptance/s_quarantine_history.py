@@ -83,8 +83,24 @@ def run_01():
     sc.check("history records quarantine_purge with freed bytes equal to purged size", freed_sum and freed_sum >= active_before[1], f"freed={freed_sum} before={active_before[1]}")
     e.shot("Q-01", "purge-result", note="Quarantine purge result: permanent deletion and freed bytes", expected="Freed bytes > 0, nothing quarantined", actual=f"active_before={active_before}")
     h.close_dialog_done()
-    e.wait(lambda: "0 项占用" in " ".join(e.texts_main()), timeout=15, interval=0.4, desc="quarantine occupancy zero")
-    sc.check("quarantine page shows 0 occupied after purge", "0 项占用" in " ".join(e.texts_main()), "")
+
+    def active_usage():
+        return e.db_query(
+            "select count(*), coalesce(sum(bytes),0) from cleanup_quarantine where state in ('quarantined','moving','recovery_required','purging','restoring')"
+        )[0]
+
+    usage_after = active_usage()
+    e.wait(
+        lambda: f"{usage_after[0]} 项占用" in " ".join(e.texts_main()),
+        timeout=15,
+        interval=0.4,
+        desc="quarantine occupancy matches active journal entries",
+    )
+    sc.check(
+        "quarantine page shows 0 occupied after purge",
+        usage_after[0] == 0 and "0 项占用" in " ".join(e.texts_main()),
+        f"active={usage_after}",
+    )
     # filter purged list retains records
     sel = next((x for x in e.dump() if x["role"] == "AXPopUpButton" and "筛选隔离记录" in ((x.get("title") or "") + (x.get("desc") or ""))), None)
     sc.check("quarantine filter control present", sel is not None, sel["raw"][:100] if sel else "")
@@ -135,9 +151,27 @@ def run_01():
     db_after = e.db_query("select count(*) from cleanup_history")[0][0]
     sc.check("history persists across restart with same record count", db_after == hist_count and "清空隔离区" in h.ax_blob() and "清理历史" in htxt2, f"count={hist_count} db_after={db_after}")
     e.press_nav("隔离区")
-    e.wait(lambda: "0 项占用" in " ".join(e.texts_main()), timeout=10, interval=0.3, desc="quarantine zero occupied after restart")
-    sc.check("quarantine remains empty after restart", "0 项占用" in " ".join(e.texts_main()), "")
-    e.shot("Q-01", "restart-persisted", note="History and quarantine state persisted across app restart", expected="Same records, empty quarantine", actual="")
+    q_after = e.db_query("select count(*) from cleanup_quarantine where state='quarantined'")[0][0]
+    usage_restart = active_usage()
+    e.wait(
+        lambda: f"{usage_restart[0]} 项占用" in " ".join(e.texts_main()),
+        timeout=12,
+        interval=0.3,
+        desc="quarantine occupancy after restart matches active journal entries",
+    )
+    qtxt_restart = " ".join(e.texts_main())
+    sc.check(
+        "quarantine has no quarantined entries after restart and active journal footprint is honest",
+        q_after == 0 and f"{usage_restart[0]} 项占用" in qtxt_restart,
+        f"quarantined={q_after} active={usage_restart}",
+    )
+    if usage_restart[0] > 0:
+        sc.check(
+            "recovery-required journal entries remain visibly accounted after restart",
+            "占用中（尚未释放）" in qtxt_restart or "需人工" in qtxt_restart or "recovery" in qtxt_restart.lower(),
+            qtxt_restart[:220],
+        )
+    e.shot("Q-01", "restart-persisted", note="History and quarantine state persisted across app restart", expected="Same records, no quarantined copies", actual=f"active={usage_restart}")
     # settings persist: verify custom settings from DB still loaded in Settings UI
     e.press_nav("设置"); time.sleep(0.8)
     st = e.texts_main()

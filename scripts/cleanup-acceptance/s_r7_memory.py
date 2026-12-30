@@ -191,7 +191,12 @@ def run_01():
         if not cur:
             break
         h.click_el(cur[i % len(cur)], 0.3)
-        e.wait(lambda: "应用详情" in main_texts() or "App details" in main_texts(), timeout=6, interval=0.2, desc="app detail opened")
+        e.wait(
+            lambda: "卸载模式" in main_texts() or "Uninstall mode" in main_texts(),
+            timeout=8,
+            interval=0.2,
+            desc="app detail opened",
+        )
         opened += 1
         close = e.wait(
             lambda: next(
@@ -209,7 +214,12 @@ def run_01():
             desc="app detail close",
         )
         h.click_el(close, 0.2)
-        e.wait(lambda: "应用详情" not in main_texts() and "App details" not in main_texts(), timeout=5, interval=0.2, desc="app detail closed")
+        e.wait(
+            lambda: "卸载模式" not in main_texts() and "Uninstall mode" not in main_texts(),
+            timeout=5,
+            interval=0.2,
+            desc="app detail closed",
+        )
         closed += 1
         time.sleep(0.2)
     phase("detail_repeated")

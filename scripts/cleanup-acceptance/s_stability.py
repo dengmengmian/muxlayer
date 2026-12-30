@@ -172,8 +172,10 @@ def run_01():
         alive = subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
         sc.check("app exits cleanly when quit during active scan", not alive, "")
         # no leftover children of our app path (applet etc)
-        leftovers = subprocess.run(["pgrep", "-fl", "MuxLayer.app/Contents/MacOS/MuxLayer"], capture_output=True, text=True).stdout.strip()
-        sc.check("no leftover app processes after quit", not leftovers, leftovers[:200])
+        ps_out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+        our_bin = str(e.BIN)
+        leftovers = [line.strip() for line in ps_out.splitlines() if our_bin in line]
+        sc.check("no leftover acceptance app processes after quit", not leftovers, "\n".join(leftovers[:3])[:200])
     finally:
         shutil.rmtree(heavy, ignore_errors=True)
     # Relaunch and verify state consistent

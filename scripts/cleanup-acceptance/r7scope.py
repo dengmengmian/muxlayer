@@ -307,14 +307,21 @@ def popup(title_substr):
 
 
 def _pick_custom_option(title_substr):
-    for opt in ("自定义", "Custom"):
-        try:
-            S.select_popup(title_substr, opt)
+    last = None
+    for _attempt in range(4):
+        for opt in ("自定义", "Custom"):
+            try:
+                S.select_popup(title_substr, opt)
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                continue
             time.sleep(0.4)
-            return
-        except Exception:  # noqa: BLE001
-            continue
-    raise RuntimeError(f"custom option missing on popup {title_substr}")
+            val = popup(title_substr).get("value") or ""
+            if "自定义" in val or "Custom" in val:
+                return
+            last = RuntimeError(f"popup value after custom select: {val!r}")
+        time.sleep(0.3)
+    raise RuntimeError(f"custom option missing on popup {title_substr}: {last}")
 
 
 def _fill_field(role_filter, label_substr, value):

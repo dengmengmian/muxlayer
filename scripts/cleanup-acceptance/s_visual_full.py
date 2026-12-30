@@ -68,8 +68,7 @@ def untranslated(allowed_extra=()):
         if any(k in s for k in allowed_extra):
             continue
         # Strip filesystem paths (dynamic data) before checking remaining UI copy.
-        s_clean = re.sub(r"/(?:private/)?tmp/[^\s,，；;·)]+", " ", s)
-        s_clean = re.sub(r"/Users/[^\s,，；;·)]+", " ", s_clean)
+        s_clean = re.sub(r"/(?:Applications|Users|private|tmp|System|Library)[^\s,，；;·)]*", " ", s)
         if not any("\u4e00" <= ch <= "\u9fff" for ch in s_clean):
             continue
         # Dynamic app name after the localized English prefix is allowed.

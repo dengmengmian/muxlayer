@@ -145,14 +145,34 @@ def run_01():
     txt = e.texts_main()
     j = " ".join(txt)
     blob = h.ax_blob()
-    sc.check("duplicate scan finds 3 groups / 7 files / 1 hardlink group", "重复组" in j and "7 个文件" in j and "硬链接组" in j and summary()[0].startswith("3 组 · 7 份"), " | ".join(txt[10:30])[:240])
+    def card_after(label):
+        for i, v in enumerate(txt):
+            if v.strip() == label and i + 1 < len(txt):
+                return txt[i + 1].strip()
+        return None
+
+    sc.check(
+        "duplicate scan finds 3 groups / 7 files / 1 hardlink group with 0 selected",
+        card_after("重复组") == "3"
+        and "7 个文件" in j
+        and card_after("硬链接组") == "1"
+        and summary()[0].startswith("0 组 · 0 份"),
+        f"groups={card_after('重复组')} hardlinks={card_after('硬链接组')} summary={summary()[0]} | {' '.join(txt[10:30])[:200]}",
+    )
     sc.check("scope note explains skipped categories", "扫描覆盖报告" in j and ("已跳过项目" in j or "系统保护项" in j), "")
     for name in ["alpha.bin", "beta-copy.bin", "gamma.bin", "notes.txt", "notes-renamed.txt", "docA.pdf", "docB.pdf"]:
         sc.check(f"confirmed duplicate listed: {name}", name in blob, "")
     sc.check("renamed same-content files grouped together", "notes.txt" in blob and "notes-renamed.txt" in blob and "folderA" in blob and "folderB" in blob, "")
     sc.check("user document duplicate tagged with warning", "用户文档目录" in blob, "")
-    for neg in ["dupes/n1/same.bin", "dupes/n2/same.bin", "dupes/h1/h.bin", "dupes/h2/h.bin", "dupes/q1/q.bin", "dupes/q2/q.bin", "dupes/db1/data.sqlite", "dupes/db2/data.sqlite", "secret1/.env", "secret2/.env", "dupes/node_modules/", "dupes/Package.app", "dupes/repo/.git", "dupes/e1/empty1", "dupes/e2/empty2", "link-to-group.bin"]:
+    for neg in ["dupes/n1/same.bin", "dupes/n2/same.bin", "dupes/s1/x.bin", "dupes/s2/y.bin", "dupes/h1/h.bin", "dupes/h2/h.bin", "dupes/q1/q.bin", "dupes/q2/q.bin", "dupes/db1/data.sqlite", "dupes/db2/data.sqlite", "secret1/.env", "secret2/.env", "dupes/node_modules/", "dupes/Package.app", "dupes/repo/.git", "dupes/e1/empty1", "dupes/e2/empty2", "link-to-group.bin"]:
         sc.check(f"negative not reported as duplicate: {neg}", neg not in blob, "")
+    sc.check(
+        "same-size different-content pair is not grouped",
+        (DUPES / "s1/x.bin").read_bytes() != (DUPES / "s2/y.bin").read_bytes()
+        and "s1/x.bin" not in blob
+        and "s2/y.bin" not in blob,
+        "",
+    )
     sc.check("hardlink group listed separately as same inode", "硬链接组（1）" in blob and "2 个硬链接路径" in j and "hl/orig.bin" in blob and "hl/link.bin" in blob, "")
     sc.check("no default selection; footer shows 0 groups", summary()[0].startswith("0 组 · 0 份"), summary()[0])
     # default keep choices

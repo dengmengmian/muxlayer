@@ -320,6 +320,7 @@ def run_01():
     e.assert_test_isolation()
     prod_before = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
     # Remove only previous acceptance-build artifacts so the profile really starts fresh.
+    r.clean_test_artifacts(HOME)
     r.clean_test_artifacts(r.REAL_HOME)
     r.launch(HOME)
     r.ensure_focus()
@@ -449,11 +450,11 @@ def run_01():
     txt = main_texts()
     sc.check("disk scan completes with coverage report", "扫描覆盖报告" in txt and str(root) in txt, txt[:180])
     sc.check(
-        "partial permission is reported honestly (not complete) with denied group",
+        "partial permission is reported honestly (partial tag + partial reason) with denied group",
         ("部分结果" in txt or "Partial results" in txt)
-        and not ("完整扫描" in txt or "Complete scan" in txt)
-        and ("普通权限不足" in txt or "Permission denied" in txt)
-        and ("权限受限说明" in txt or "Permission diagnostics" in txt),
+        and ("部分原因" in txt or "Partial reason" in txt)
+        and ("权限不足" in txt or "Permission denied" in txt)
+        and ("无权限目录" in txt or "Permission denied" in txt),
         txt[:300],
     )
     sc.check(

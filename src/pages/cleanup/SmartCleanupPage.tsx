@@ -186,7 +186,7 @@ export function SmartCleanupPage() {
                 <span className="text-warning">
                   {t(
                     `cleanup.r3.blocked.${item.blockedReason}`,
-                    item.blockedReason
+                    localizeBackendText(item.blockedReason, locale)
                   )}
                 </span>
               )}

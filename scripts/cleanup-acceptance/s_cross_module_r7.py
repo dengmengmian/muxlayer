@@ -150,8 +150,9 @@ def run_01():
         sidebar_click(MODULES["zh"]["网络"])
         net_txt = main_text()
         sc.check(
-            "M3: Network center page renders module title and content after navigation",
-            ("网络中心" in net_txt and len(page_body(net_txt)) >= 20) and not any(k in net_txt for k in ("Application error", "Uncaught")),
+            "M3: Network center page renders module tabs and settings content after navigation",
+            ("网络设置" in net_txt and "概览" in net_txt and len(page_body(net_txt)) >= 20)
+            and not any(k in net_txt for k in ("Application error", "Uncaught")),
             net_txt[:160],
         )
         # Global settings: theme/locale change applies app-wide and Cleanup follows
@@ -164,8 +165,8 @@ def run_01():
         sidebar_click(MODULES["en"]["network"])
         net_en = main_text()
         sc.check(
-            "M5: network center remains usable with English title after global locale/theme switch",
-            "Network Center" in net_en and len(page_body(net_en)) >= 20 and not any(k in net_en for k in ("Application error", "Uncaught")),
+            "M5: network center remains usable in English after global locale/theme switch",
+            "Network settings" in net_en and "Overview" in net_en and len(page_body(net_en)) >= 20 and not any(k in net_en for k in ("Application error", "Uncaught")),
             net_en[:140],
         )
         # Cleanup IPC health (overview + disk scope selector) and DB integrity

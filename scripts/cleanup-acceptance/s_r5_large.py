@@ -329,20 +329,22 @@ def run_02():
         set_threshold(1)
         btns = [x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and any(k in (x.get("title") or "") for k in ["开始扫描", "重新扫描"])]
         btn = btns[0]
-        # The cancel button renders immediately to the left of the primary
-        # scan button while scanning; physical click avoids a slow AX dump
-        # round-trip that would miss the short scan window.
-        cancel_cx = btn["cx"] - btn["w"] - 8
-        cancel_cy = btn["cy"]
         h.click_el(btn, 0.0)
-        time.sleep(0.25)
-        u.activate(e.pid())
-        time.sleep(0.1)
-        u.click(cancel_cx, cancel_cy)
+        pressed = False
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            ok, _diag = u.press_text(e.pid(), "取消扫描")
+            if ok:
+                pressed = True
+                break
+            if not u.has_text(e.pid(), "正在扫描"):
+                break
+            time.sleep(0.01)
         e.wait(lambda: "正在扫描" not in " ".join(e.texts_main()), timeout=30, interval=0.1, desc="large cancelled scan finished")
         time.sleep(0.8)
         j = " ".join(e.texts_main())
-        sc.check("cancelled large scan reports partial result honestly", "扫描已取消，当前为部分结果" in j, " | ".join(e.texts_main()[:45])[:250])
+        sc.check("large scan cancel control observed and pressed", pressed, f"pressed={pressed}")
+        sc.check("cancelled large scan reports partial result honestly", pressed and "扫描已取消，当前为部分结果" in j, " | ".join(e.texts_main()[:45])[:250])
         e.shot("R5-LARGE-02", "cancelled-partial", note="Large scan cancelled; partial results banner shown", expected="Cancelled banner", actual="")
     finally:
         shutil.rmtree(heavy, ignore_errors=True)
