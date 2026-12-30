@@ -16,6 +16,7 @@ use muxlayer_cleanup::dupes::{
 };
 use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
 use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
+use muxlayer_cleanup::types::ScanIdentity;
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
@@ -501,6 +502,14 @@ pub fn create_dupes_plan(
                 group_keep: Some(keep_ref),
                 sha256: Some(group.sha256.clone()),
                 copy_identity: Some(copy.identity.clone()),
+                scan_identity: Some(ScanIdentity {
+                    dev: copy.identity.dev,
+                    ino: copy.identity.ino,
+                    size: copy.identity.size,
+                    blocks: copy.identity.blocks,
+                    mtime_ms: copy.identity.mtime_ns.div_euclid(1_000_000),
+                    regular: copy.identity.regular,
+                }),
                 entry: None,
             });
         }

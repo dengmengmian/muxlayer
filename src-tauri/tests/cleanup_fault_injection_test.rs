@@ -67,7 +67,7 @@ fn normal_spec(path: &Path) -> FilePlanItemSpec {
         group_id: None,
         group_keep: None,
         sha256: None,
-        copy_identity: None,
+        scan_identity: None, copy_identity: None,
         entry: None,
     }
 }
@@ -910,4 +910,113 @@ fn last_valid_copy_protection_has_effective_negative_controls() {
         vec![],
     )
     .expect("restored fixture accepted again");
+}
+
+#[test]
+fn reconcile_heals_completed_restoring_and_purging_crashes() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (tmp, data) = setup_home();
+    let (shared, pool, _db) = shared_with_db(&data);
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let work = base.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let qroot = shared.ensure_quarantine_root().unwrap();
+
+    // Crash after restore rename finished, before DB state became restored.
+    let f = work.join("restored.bin");
+    fs::write(&f, vec![4u8; 2048]).unwrap();
+    let (t, _) = capture_target(&f).unwrap();
+    let mv = quarantine_move(&f, &qroot, "pr", "er", &t).unwrap();
+    let mut er = make_entry(&work, "er", "restoring", Path::new(&mv.quarantine_path));
+    er.original_path = f.to_string_lossy().into_owned();
+    er.kind = mv.kind.clone();
+    er.dev = mv.dev as i64;
+    er.ino = mv.ino as i64;
+    {
+        let conn = pool.get().unwrap();
+        store::insert_quarantine(&conn, &er).unwrap();
+    }
+    // Original present again (manual rename simulating the completed restore).
+    fs::rename(&mv.quarantine_path, &f).unwrap();
+    reconcile_quarantine(&shared).unwrap();
+    {
+        let conn = pool.get().unwrap();
+        assert_eq!(
+            store::quarantine_get(&conn, "er").unwrap().unwrap().state,
+            "restored"
+        );
+    }
+    assert_eq!(fs::read(&f).unwrap(), vec![4u8; 2048]);
+    assert!(!Path::new(&mv.quarantine_path).exists());
+
+    // Crash after purge removed the quarantined object, before state purged.
+    let f2 = work.join("purged.bin");
+    fs::write(&f2, vec![5u8; 1024]).unwrap();
+    let (t2, _) = capture_target(&f2).unwrap();
+    let mv2 = quarantine_move(&f2, &qroot, "pp", "ep", &t2).unwrap();
+    let mut ep = make_entry(&work, "ep", "purging", Path::new(&mv2.quarantine_path));
+    ep.original_path = f2.to_string_lossy().into_owned();
+    ep.kind = mv2.kind.clone();
+    ep.dev = mv2.dev as i64;
+    ep.ino = mv2.ino as i64;
+    {
+        let conn = pool.get().unwrap();
+        store::insert_quarantine(&conn, &ep).unwrap();
+    }
+    fs::remove_file(&mv2.quarantine_path).unwrap();
+    reconcile_quarantine(&shared).unwrap();
+    {
+        let conn = pool.get().unwrap();
+        let got = store::quarantine_get(&conn, "ep").unwrap().unwrap();
+        assert_eq!(got.state, "purged");
+        assert!(got.purged_at.is_some());
+    }
+    assert!(!f2.exists());
+}
+
+#[test]
+fn transactional_rollback_trigger_leaves_no_partial_history_and_retry_succeeds() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_tmp, data) = setup_home();
+    let (shared, pool, _db) = shared_with_db(&data);
+    let items = vec![store::FileHistoryItemInput {
+        item_id: "i1".into(),
+        title: "t".into(),
+        source: "large_files".into(),
+        action: "quarantine".into(),
+        path: "/tmp/i1".into(),
+        planned_bytes: 10,
+    }];
+    {
+        let conn = pool.get().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER rb_items BEFORE INSERT ON cleanup_history_items \
+             BEGIN SELECT RAISE(ROLLBACK, 'injected commit rollback'); END;",
+        )
+        .unwrap();
+    }
+    let err = shared.with_conn(|c| {
+        store::insert_file_history_running(c, "tx1", "large_files", "t0", &items)
+    });
+    assert!(err.is_err(), "transaction rollback must propagate as error");
+    {
+        let conn = pool.get().unwrap();
+        let hcount: i64 = conn
+            .query_row("select count(*) from cleanup_history", [], |r| r.get(0))
+            .unwrap();
+        let icount: i64 = conn
+            .query_row("select count(*) from cleanup_history_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(hcount, 0, "rolled-back transaction leaves no header row");
+        assert_eq!(icount, 0);
+        conn.execute_batch("DROP TRIGGER rb_items;").unwrap();
+    }
+    shared
+        .with_conn(|c| store::insert_file_history_running(c, "tx1", "large_files", "t0", &items))
+        .expect("retry after rollback succeeds");
+    let conn = pool.get().unwrap();
+    let hcount: i64 = conn
+        .query_row("select count(*) from cleanup_history", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(hcount, 1);
 }

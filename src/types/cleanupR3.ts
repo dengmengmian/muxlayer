@@ -205,6 +205,14 @@ export interface SmartItem {
   logicalBytes: number;
   files: number;
   mtimeMs: number | null;
+  scanIdentity?: {
+    dev: number;
+    ino: number;
+    size: number;
+    blocks: number;
+    mtimeMs: number;
+    regular: boolean;
+  } | null;
   reason: string;
   impact: string;
   guard: string;

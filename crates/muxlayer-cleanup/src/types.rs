@@ -156,6 +156,18 @@ pub struct ProtectionHit {
     pub reason: String,
 }
 
+/// Lightweight identity captured by scans that do not read nanoseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanIdentity {
+    pub dev: u64,
+    pub ino: u64,
+    pub size: u64,
+    pub blocks: u64,
+    pub mtime_ms: i64,
+    pub regular: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIdentity {

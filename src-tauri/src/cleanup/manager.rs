@@ -276,19 +276,6 @@ impl CleanupManager {
                 extra_protected.push(dir.to_path_buf());
             }
         }
-        // Recover interrupted history records from a previous process once at start.
-        match db.get() {
-            Ok(conn) => {
-                let finished = chrono::Utc::now().to_rfc3339();
-                if let Err(e) = store::mark_interrupted_history(&conn, &finished) {
-                    eprintln!(
-                        "[cleanup] failed to mark interrupted history: {}",
-                        e.message
-                    );
-                }
-            }
-            Err(e) => eprintln!("[cleanup] database unavailable for history recovery: {e}"),
-        }
         let shared = Arc::new(CleanupShared::new(
             db.clone(),
             app_data_dir,
@@ -302,10 +289,73 @@ impl CleanupManager {
             shared: shared.clone(),
         });
         manager.restore_persisted_snapshot();
+        // Recover interrupted history records and reconcile quarantine from a
+        // previous process. If the database is transiently unavailable, mark
+        // recovery pending so the next history/quarantine/overview access
+        // retries instead of leaving rows stuck until another restart.
+        let mut recovery_ok = true;
+        match manager.db.get() {
+            Ok(conn) => {
+                let finished = chrono::Utc::now().to_rfc3339();
+                if let Err(e) = store::mark_interrupted_history(&conn, &finished) {
+                    eprintln!(
+                        "[cleanup] failed to mark interrupted history: {}",
+                        e.message
+                    );
+                    recovery_ok = false;
+                }
+            }
+            Err(e) => {
+                eprintln!("[cleanup] database unavailable for history recovery: {e}");
+                recovery_ok = false;
+            }
+        }
         if let Err(e) = super::fileplans::reconcile_quarantine(&shared) {
             eprintln!("[cleanup] quarantine reconcile failed: {}", e.message);
+            recovery_ok = false;
         }
+        shared
+            .recovery_pending
+            .store(!recovery_ok, Ordering::SeqCst);
         Ok(manager)
+    }
+
+    /// Retry startup recovery if it failed earlier (e.g. transient DB error).
+    /// Serialized with file operations; skipped while a cleanup is running.
+    pub fn retry_recovery_if_pending(&self) {
+        if !self.shared.recovery_pending.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.shared.op_running.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(_guard) = super::shared::OpGuard::acquire(&self.shared) else {
+            return;
+        };
+        let mut ok = true;
+        let finished = chrono::Utc::now().to_rfc3339();
+        match self.db.get() {
+            Ok(conn) => {
+                if let Err(e) = store::mark_interrupted_history(&conn, &finished) {
+                    eprintln!(
+                        "[cleanup] retry mark interrupted history failed: {}",
+                        e.message
+                    );
+                    ok = false;
+                }
+            }
+            Err(e) => {
+                eprintln!("[cleanup] retry history recovery db unavailable: {e}");
+                ok = false;
+            }
+        }
+        if let Err(e) = super::fileplans::reconcile_quarantine(&self.shared) {
+            eprintln!("[cleanup] retry quarantine reconcile failed: {}", e.message);
+            ok = false;
+        }
+        if ok {
+            self.shared.recovery_pending.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Restore the last completed scan view from SQLite as display-only
@@ -1848,11 +1898,13 @@ impl CleanupManager {
     // -------- history / reveal --------
 
     pub fn history_list(&self, limit: Option<u32>) -> Result<Vec<HistorySummary>, AppError> {
+        self.retry_recovery_if_pending();
         let conn = self.conn()?;
         store::list_history(&conn, limit.unwrap_or(100))
     }
 
     pub fn history_get(&self, id: &str) -> Result<HistoryDetail, AppError> {
+        self.retry_recovery_if_pending();
         let conn = self.conn()?;
         store::history_detail(&conn, id)?
             .ok_or_else(|| AppError::new("NOT_FOUND", "历史记录不存在"))

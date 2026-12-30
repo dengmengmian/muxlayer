@@ -43,27 +43,6 @@ const SKIP_DIR_NAMES: &[&str] = &[
     ".cache",
 ];
 
-const PACKAGE_DIR_EXT: &[&str] = &[
-    "app",
-    "appex",
-    "framework",
-    "bundle",
-    "plugin",
-    "kext",
-    "xcodeproj",
-    "xcworkspace",
-    "photoslibrary",
-    "imovielibrary",
-    "tvlibrary",
-    "rtfd",
-    "logicx",
-    "vmwarevm",
-    "pvm",
-    "utm",
-    "sparsebundle",
-    "backupbundle",
-];
-
 const DATABASE_EXT: &[&str] = &[
     "db",
     "sqlite",
@@ -252,9 +231,7 @@ fn validate_root(root: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
 }
 
 fn is_package_dir_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .map(|(_, e)| PACKAGE_DIR_EXT.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    crate::snapshot::is_package_dir_name(name)
 }
 
 fn identity_from_meta(meta: &fs::Metadata) -> FileIdentity {

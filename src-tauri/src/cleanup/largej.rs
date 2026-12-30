@@ -15,6 +15,7 @@ use muxlayer_cleanup::large::{
     LargeScanOptions, LargeScanResult,
 };
 use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
+use muxlayer_cleanup::types::ScanIdentity;
 use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
@@ -431,6 +432,14 @@ pub fn create_large_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: Some(ScanIdentity {
+                dev: f.dev,
+                ino: f.ino,
+                size: f.logical_bytes,
+                blocks: f.blocks,
+                mtime_ms: f.mtime_ms,
+                regular: true,
+            }),
             entry: None,
         });
     }

@@ -744,6 +744,7 @@ pub async fn cleanup_quarantine_list(
     let offset = offset.unwrap_or(0);
     let limit = limit.unwrap_or(200);
     blocking(move || {
+        manager.retry_recovery_if_pending();
         let view = crate::cleanup::fileplans::list_quarantine(&manager.shared, offset, limit)?;
         to_json(&view)
     })
@@ -758,6 +759,7 @@ pub async fn cleanup_quarantine_restore(
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
+        manager.retry_recovery_if_pending();
         let view = crate::cleanup::fileplans::restore_entry(&manager, &entry_id)?;
         to_json(&view)
     })
@@ -772,6 +774,7 @@ pub async fn cleanup_quarantine_purge_create(
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
+        manager.retry_recovery_if_pending();
         let view = crate::cleanup::fileplans::create_purge_plan(&manager.shared, entry_ids)?;
         to_json(&view)
     })
@@ -826,6 +829,7 @@ pub async fn cleanup_startup_capabilities(manager: Manager<'_>) -> Result<String
 pub async fn cleanup_overview(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
+        manager.retry_recovery_if_pending();
         let view = crate::cleanup::overview::overview(&manager)?;
         to_json(&view)
     })

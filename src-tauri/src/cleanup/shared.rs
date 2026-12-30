@@ -207,6 +207,9 @@ pub struct CleanupShared {
     pub op_generation: AtomicU64,
     pub op_running: AtomicBool,
     pub op_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// True when startup recovery (interrupted history / quarantine
+    /// reconciliation) failed and must be retried lazily on next access.
+    pub recovery_pending: AtomicBool,
     pub apps: Mutex<Option<super::apps_api::AppsCache>>,
     pub associations: Mutex<HashMap<String, super::apps_api::AssocCache>>,
     pub smart: Mutex<Option<super::smart_api::SmartCache>>,
@@ -235,6 +238,7 @@ impl CleanupShared {
             op_generation: AtomicU64::new(0),
             op_running: AtomicBool::new(false),
             op_cancel: Mutex::new(None),
+            recovery_pending: AtomicBool::new(false),
             apps: Mutex::new(None),
             associations: Mutex::new(HashMap::new()),
             smart: Mutex::new(None),

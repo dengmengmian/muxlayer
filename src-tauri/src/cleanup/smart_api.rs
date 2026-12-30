@@ -335,6 +335,7 @@ pub fn create_smart_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: item.scan_identity,
             entry: None,
         });
     }

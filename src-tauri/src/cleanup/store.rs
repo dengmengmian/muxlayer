@@ -387,14 +387,16 @@ pub fn mark_interrupted_history(conn: &Connection, finished_at: &str) -> Result<
                   AND LOWER(i.status) IN ('failed', 'interrupted')),
             freed_bytes = COALESCE((SELECT SUM(i.freed_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id), 0),
+            quarantined_bytes = COALESCE((SELECT SUM(i.quarantined_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id), 0),
             skipped_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id
                   AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')), 0),
             failed_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id
                   AND LOWER(i.status) IN ('failed', 'interrupted')), 0)
-         WHERE status = 'RecoveryRequired' AND finished_at = ?1",
-        [finished_at],
+         WHERE status = 'RecoveryRequired'",
+        rusqlite::params![],
     )
     .map_err(AppError::database)?;
     tx.commit().map_err(AppError::database)?;

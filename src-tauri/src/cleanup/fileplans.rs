@@ -24,7 +24,7 @@ use muxlayer_cleanup::fileops::{
 };
 use muxlayer_cleanup::fs_safety::volume_available_bytes;
 use muxlayer_cleanup::protection::ProtectionPolicy;
-use muxlayer_cleanup::types::{FileIdentity, OutcomeStatus};
+use muxlayer_cleanup::types::{FileIdentity, OutcomeStatus, ScanIdentity};
 
 use super::manager::CleanupManager;
 use super::shared::{CleanupShared, OpGuard};
@@ -246,6 +246,8 @@ pub struct FilePlanStore {
 /// own scan snapshots; callers outside the adapter cannot submit raw paths for
 /// recursive deletion through IPC.
 #[derive(Debug, Clone)]
+/// Optional scan identity (`ScanIdentity` from the cleanup crate) is carried
+/// on specs so plan creation rejects paths changed after scanning.
 pub struct FilePlanItemSpec {
     pub id: String,
     pub title: String,
@@ -266,6 +268,7 @@ pub struct FilePlanItemSpec {
     pub group_keep: Option<DupKeepRef>,
     pub sha256: Option<String>,
     pub copy_identity: Option<FileIdentity>,
+    pub scan_identity: Option<ScanIdentity>,
     pub entry: Option<QuarantineEntry>,
 }
 
@@ -400,6 +403,18 @@ pub fn create_file_plan(
                                 format!("解析后的目标路径受保护（{}）：{}", reason, spec.path),
                             ));
                         }
+                        if policy.is_excluded(&resolved) {
+                            return Err(AppError::new(
+                                "PROTECTED",
+                                format!("解析后的目标路径位于排除范围：{}", spec.path),
+                            ));
+                        }
+                        if spec.scan_identity.is_some() && resolved != norm {
+                            return Err(map_plan_revalidate(format!(
+                                "目标路径解析后发生变化（父目录被替换或符号链接），已拒绝创建计划：{}",
+                                spec.path
+                            )));
+                        }
                     }
                 }
                 // Duplicate group validation: every selected copy must have a
@@ -444,6 +459,22 @@ pub fn create_file_plan(
                         e.kind, spec.path
                     ))
                 })?;
+                if let Some(exp) = spec.scan_identity.as_ref() {
+                    let cur = &target.identity;
+                    let cap_mtime_ms = cur.mtime_ns.div_euclid(1_000_000);
+                    if exp.dev != cur.dev
+                        || exp.ino != cur.ino
+                        || exp.regular != cur.regular
+                        || exp.size != cur.size
+                        || exp.blocks != cur.blocks
+                        || exp.mtime_ms != cap_mtime_ms
+                    {
+                        return Err(map_plan_revalidate(format!(
+                            "目标在扫描后已变化，已拒绝创建计划：{}",
+                            spec.path
+                        )));
+                    }
+                }
                 items.push(FilePlanItem {
                     id: spec.id,
                     title: spec.title,
@@ -595,12 +626,11 @@ fn map_move_error(kind: &str, message: &str) -> (&'static str, &'static str, Opt
     }
 }
 
-pub fn begin_file_plan_execute(
-    manager: &Arc<CleanupManager>,
+fn prepare_file_plan_execution(
+    shared: &Arc<CleanupShared>,
     plan_id: &str,
     confirm_token: &str,
-) -> Result<bool, AppError> {
-    let shared = &manager.shared;
+) -> Result<(FilePlan, OpGuard, Arc<AtomicBool>, i64), AppError> {
     let plan = {
         let mut store = shared
             .plans
@@ -677,22 +707,43 @@ pub fn begin_file_plan_execute(
     if let Ok(mut store) = shared.plans.lock() {
         store.active = Some(plan.id.clone());
     }
+    Ok((plan, guard, cancel, started_ms))
+}
+
+pub fn begin_file_plan_execute(
+    manager: &Arc<CleanupManager>,
+    plan_id: &str,
+    confirm_token: &str,
+) -> Result<bool, AppError> {
+    let shared = manager.shared.clone();
+    let (plan, guard, cancel, started_ms) =
+        prepare_file_plan_execution(&shared, plan_id, confirm_token)?;
     let manager_clone = manager.clone();
+    let shared_run = shared.clone();
     let plan_for_run = plan.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        run_file_plan(manager_clone, plan_for_run, cancel, guard, started_ms);
+        run_file_plan(
+            &shared_run,
+            plan_for_run,
+            cancel,
+            guard,
+            started_ms,
+            move || {
+                manager_clone.mark_dev_stale();
+            },
+        );
     });
     Ok(true)
 }
 
 fn run_file_plan(
-    manager: Arc<CleanupManager>,
+    shared: &Arc<CleanupShared>,
     plan: FilePlan,
     cancel: Arc<AtomicBool>,
     guard: OpGuard,
     started_ms: i64,
+    on_finish: impl FnOnce(),
 ) {
-    let shared = &manager.shared;
     let cancel_fn = || cancel.load(Ordering::SeqCst);
     let before_avail = volume_available_bytes(&shared.quarantine_root);
     let policy_load = shared.try_policy_now();
@@ -1122,15 +1173,9 @@ fn run_file_plan(
                         });
                         if let Err(e) = mark {
                             // File is safely in quarantine but its journal state
-                            // could not be persisted: never report success.
-                            let _ = shared.with_conn(|c| {
-                                store::quarantine_mark_state(
-                                    c,
-                                    &entry_id,
-                                    "recovery_required",
-                                    Some(&format!("隔离状态写入失败：{}", e.message)),
-                                )
-                            });
+                            // could not be persisted. Keep the intermediate
+                            // `moving` row so reconciliation can advance it from
+                            // disk facts instead of pinning a dead state.
                             outcomes.push(item_outcome(
                                 seq,
                                 item,
@@ -1140,7 +1185,7 @@ fn run_file_plan(
                                 moved.files,
                                 Some("QUARANTINE_STATE_WRITE_FAILED"),
                                 Some(&format!(
-                                    "文件已移入隔离区，但隔离记录状态写入失败，需重启对账：{}",
+                                    "文件已移入隔离区，但隔离记录状态写入失败，待对账确认：{}",
                                     e.message
                                 )),
                                 Some(&entry_id),
@@ -1288,14 +1333,9 @@ fn run_file_plan(
                                 store::quarantine_mark_purged(c, entry_id, &now_rfc())
                             });
                             if let Err(e) = mark {
-                                let _ = shared.with_conn(|c| {
-                                    store::quarantine_mark_state(
-                                        c,
-                                        entry_id,
-                                        "recovery_required",
-                                        Some(&format!("清空完成但记录写入失败：{}", e.message)),
-                                    )
-                                });
+                                // Keep `purging`; reconciliation checks whether
+                                // the quarantined path is gone and finishes the
+                                // purged transition (or flags manual review).
                                 outcomes.push(item_outcome(
                                     seq,
                                     item,
@@ -1305,7 +1345,7 @@ fn run_file_plan(
                                     res.files_deleted,
                                     Some("PURGE_STATE_WRITE_FAILED"),
                                     Some(&format!(
-                                        "内容已删除，但隔离记录状态写入失败，需重启对账：{}",
+                                        "内容已删除，但隔离记录状态写入失败，待对账确认：{}",
                                         e.message
                                     )),
                                     Some(entry_id),
@@ -1515,11 +1555,19 @@ fn run_file_plan(
         _ => None,
     };
     let finished_ms = now_ms();
-    let history_status = match status {
-        "completed" => "Completed",
-        "partially_completed" => "PartiallyCompleted",
-        "cancelled" => "Cancelled",
-        _ => "Failed",
+    let item_history_failed = !history_item_errors.borrow().is_empty();
+    let history_status = if item_history_failed {
+        // Per-item outcome rows could not be persisted: never finalize the
+        // header as Completed/PartiallyCompleted. Mark it for recovery so the
+        // next reconcile recomputes counters from the item rows.
+        "RecoveryRequired"
+    } else {
+        match status {
+            "completed" => "Completed",
+            "partially_completed" => "PartiallyCompleted",
+            "cancelled" => "Cancelled",
+            _ => "Failed",
+        }
     };
     let summary = format!(
         "{}：完成 {} 项，部分完成 {}，跳过 {}，阻塞 {}，失败 {}，取消 {}；移入隔离区 {:.2} MB，永久释放 {:.2} MB",
@@ -1595,8 +1643,8 @@ fn run_file_plan(
     if let Ok(mut slot) = shared.op_cancel.lock() {
         *slot = None;
     }
-    manager.shared.bump_generation();
-    manager.mark_dev_stale();
+    shared.bump_generation();
+    on_finish();
     drop(guard);
 }
 
@@ -1957,7 +2005,16 @@ pub fn restore_entry(
     manager: &Arc<CleanupManager>,
     entry_id: &str,
 ) -> Result<QuarantineEntryView, AppError> {
-    let shared = &manager.shared;
+    let shared = manager.shared.clone();
+    let manager = manager.clone();
+    restore_entry_inner(&shared, entry_id, &move || manager.mark_dev_stale())
+}
+
+fn restore_entry_inner(
+    shared: &Arc<CleanupShared>,
+    entry_id: &str,
+    on_stale: &dyn Fn(),
+) -> Result<QuarantineEntryView, AppError> {
     let guard = OpGuard::acquire(shared)?;
     let entry = shared
         .with_conn(|c| store::quarantine_get(c, entry_id))?
@@ -2021,21 +2078,16 @@ pub fn restore_entry(
             let at = now_rfc();
             if let Err(e) = shared.with_conn(|c| store::quarantine_mark_restored(c, entry_id, &at))
             {
-                let _ = shared.with_conn(|c| {
-                    store::quarantine_mark_state(
-                        c,
-                        entry_id,
-                        "recovery_required",
-                        Some(&format!("恢复完成但状态写入失败：{}", e.message)),
-                    )
-                });
+                // Keep `restoring`; reconciliation sees the original present
+                // (matching identity) and the quarantine path gone, and marks
+                // the entry restored instead of pinning a dead state.
                 shared.bump_generation();
-                manager.mark_dev_stale();
+                on_stale();
                 drop(guard);
                 return Err(AppError::new(
                     "RESTORE_STATE_WRITE_FAILED",
                     format!(
-                        "文件已恢复到原路径，但隔离记录状态写入失败，需重启对账：{}",
+                        "文件已恢复到原路径，但隔离记录状态写入失败，待对账确认：{}",
                         e.message
                     ),
                 ));
@@ -2058,7 +2110,7 @@ pub fn restore_entry(
                 )
             });
             shared.bump_generation();
-            manager.mark_dev_stale();
+            on_stale();
             drop(guard);
             let _ = moved;
             if let Err(e) = history_res {
@@ -2204,6 +2256,7 @@ pub fn create_purge_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: None,
             entry: Some(e),
         })
         .collect();
@@ -2344,4 +2397,498 @@ pub fn user_protected(policy: &ProtectionPolicy, path: &Path) -> Option<String> 
             None
         }
     })
+}
+
+#[cfg(test)]
+mod closure_fault_tests {
+    use super::*;
+    use crate::storage::db::init_database;
+    use std::fs;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn setup() -> (tempfile::TempDir, Arc<CleanupShared>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        std::env::set_var("HOME", &home);
+        let data = home.join("Library/Application Support/com.mengmian.r7fault");
+        let pool = init_database(&data).unwrap();
+        let shared = Arc::new(CleanupShared::new(
+            pool,
+            data.clone(),
+            vec![data.clone()],
+        ));
+        (tmp, shared)
+    }
+
+    fn simple_spec(path: &Path, id: &str, scan_identity: Option<ScanIdentity>) -> FilePlanItemSpec {
+        FilePlanItemSpec {
+            id: id.into(),
+            title: path.file_name().unwrap().to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            source: "large_files".into(),
+            rule_id: "r".into(),
+            category: "other".into(),
+            risk: "high".into(),
+            tier: "E".into(),
+            reason: "r".into(),
+            evidence: "e".into(),
+            mode: "quarantine".into(),
+            allow_system_paths: false,
+            app_bundle_id: None,
+            app_path: None,
+            app_must_be_stopped: false,
+            group_id: None,
+            group_keep: None,
+            sha256: None,
+            copy_identity: None,
+            scan_identity,
+            entry: None,
+        }
+    }
+
+    fn take_plan(shared: &Arc<CleanupShared>, view: &FilePlanView) -> FilePlan {
+        shared
+            .plans
+            .lock()
+            .unwrap()
+            .plans
+            .get(&view.id)
+            .cloned()
+            .unwrap()
+    }
+
+    fn execute(shared: &Arc<CleanupShared>, view: &FilePlanView) -> FilePlanResult {
+        let mut plan = take_plan(shared, view);
+        plan.state = "running".to_string();
+        let items: Vec<store::FileHistoryItemInput> = plan
+            .items
+            .iter()
+            .map(|i| store::FileHistoryItemInput {
+                item_id: i.id.clone(),
+                title: i.title.clone(),
+                source: i.source.clone(),
+                action: i.mode.clone(),
+                path: i.path.clone(),
+                planned_bytes: i.allocated_bytes,
+            })
+            .collect();
+        let started = now_rfc();
+        shared
+            .with_conn(|c| store::insert_file_history_running(c, &plan.id, &plan.source, &started, &items))
+            .unwrap();
+        let guard = OpGuard::acquire(shared).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut slot) = shared.op_cancel.lock() {
+            *slot = Some(cancel.clone());
+        }
+        let plan_id = plan.id.clone();
+        let started_ms = now_ms();
+        run_file_plan(shared, plan, cancel, guard, started_ms, || {});
+        file_plan_result(shared, &plan_id).unwrap().unwrap()
+    }
+
+    fn exec_sql(shared: &Arc<CleanupShared>, sql: &str) {
+        let conn = shared.db.get().unwrap();
+        conn.execute_batch(sql).unwrap();
+    }
+
+    fn entry_state(shared: &Arc<CleanupShared>, id: &str) -> String {
+        shared
+            .with_conn(|c| store::quarantine_get(c, id))
+            .unwrap()
+            .unwrap()
+            .state
+    }
+
+    #[test]
+    fn quarantine_mark_failure_keeps_moving_and_reconcile_heals_it() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("q.bin");
+        fs::write(&f, vec![5u8; 2048]).unwrap();
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "i1", None)],
+            vec![],
+        )
+        .unwrap();
+        exec_sql(
+            &shared,
+            "CREATE TRIGGER block_q BEFORE UPDATE OF state ON cleanup_quarantine \
+             WHEN NEW.state = 'quarantined' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let res = execute(&shared, &view);
+        assert_eq!(res.outcomes[0].status, "failed");
+        assert_eq!(
+            res.outcomes[0].reason_code.as_deref(),
+            Some("QUARANTINE_STATE_WRITE_FAILED")
+        );
+        let entry_id = res.outcomes[0].entry_id.clone().unwrap();
+        assert!(!f.exists(), "file really moved into quarantine");
+        assert_eq!(
+            entry_state(&shared, &entry_id),
+            "moving",
+            "must keep intermediate state, never recovery_required"
+        );
+        exec_sql(&shared, "DROP TRIGGER block_q;");
+        reconcile_quarantine(shared.as_ref()).unwrap();
+        assert_eq!(entry_state(&shared, &entry_id), "quarantined");
+        restore_entry_inner(&shared, &entry_id, &|| {}).expect("recovered entry restorable");
+        assert_eq!(fs::read(&f).unwrap(), vec![5u8; 2048]);
+    }
+
+    #[test]
+    fn purge_mark_failure_keeps_purging_and_reconcile_heals_it() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("p.bin");
+        fs::write(&f, vec![6u8; 4096]).unwrap();
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "i1", None)],
+            vec![],
+        )
+        .unwrap();
+        let res = execute(&shared, &view);
+        let entry_id = res.outcomes[0].entry_id.clone().unwrap();
+        let entry = shared
+            .with_conn(|c| store::quarantine_get(c, &entry_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.state, "quarantined");
+        let purge_view = create_purge_plan(shared.as_ref(), vec![entry_id.clone()]).unwrap();
+        exec_sql(
+            &shared,
+            "CREATE TRIGGER block_p BEFORE UPDATE OF state ON cleanup_quarantine \
+             WHEN NEW.state = 'purged' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let pres = execute(&shared, &purge_view);
+        assert_eq!(pres.outcomes[0].status, "failed");
+        assert_eq!(
+            pres.outcomes[0].reason_code.as_deref(),
+            Some("PURGE_STATE_WRITE_FAILED")
+        );
+        assert_eq!(entry_state(&shared, &entry_id), "purging");
+        assert!(!Path::new(&entry.quarantine_path).exists());
+        exec_sql(&shared, "DROP TRIGGER block_p;");
+        reconcile_quarantine(shared.as_ref()).unwrap();
+        assert_eq!(entry_state(&shared, &entry_id), "purged");
+    }
+
+    #[test]
+    fn restore_mark_failure_keeps_restoring_and_reconcile_heals_it() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("r.bin");
+        fs::write(&f, vec![7u8; 1024]).unwrap();
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "i1", None)],
+            vec![],
+        )
+        .unwrap();
+        let res = execute(&shared, &view);
+        let entry_id = res.outcomes[0].entry_id.clone().unwrap();
+        let entry = shared
+            .with_conn(|c| store::quarantine_get(c, &entry_id))
+            .unwrap()
+            .unwrap();
+        exec_sql(
+            &shared,
+            "CREATE TRIGGER block_r BEFORE UPDATE OF state ON cleanup_quarantine \
+             WHEN NEW.state = 'restored' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let err = restore_entry_inner(&shared, &entry_id, &|| {}).unwrap_err();
+        assert_eq!(err.code, "RESTORE_STATE_WRITE_FAILED");
+        assert_eq!(entry_state(&shared, &entry_id), "restoring");
+        assert!(f.exists(), "file restored on disk");
+        assert!(!Path::new(&entry.quarantine_path).exists());
+        exec_sql(&shared, "DROP TRIGGER block_r;");
+        reconcile_quarantine(shared.as_ref()).unwrap();
+        assert_eq!(entry_state(&shared, &entry_id), "restored");
+        assert_eq!(fs::read(&f).unwrap(), vec![7u8; 1024]);
+    }
+
+    #[test]
+    fn item_history_write_failure_never_finalizes_completed_and_recovery_recomputes() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("h.bin");
+        fs::write(&f, vec![8u8; 1024]).unwrap();
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "i1", None)],
+            vec![],
+        )
+        .unwrap();
+        exec_sql(
+            &shared,
+            "CREATE TRIGGER block_hi BEFORE UPDATE OF status ON cleanup_history_items \
+             WHEN NEW.status = 'Completed' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        let res = execute(&shared, &view);
+        assert!(res.history_error.is_some(), "item history error surfaced");
+        let hid = view.id.clone();
+                let conn_h = shared.db.get().unwrap();
+        let header = conn_h
+            .query_row(
+                "select status, items_completed, items_failed, quarantined_bytes from cleanup_history where id=?1",
+                [&hid],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(header.0, "RecoveryRequired");
+        assert_eq!(header.1, 0, "counters derive from item rows, not memory");
+        assert_eq!(header.3, 0);
+        exec_sql(&shared, "DROP TRIGGER block_hi;");
+        let conn = shared.db.get().unwrap();
+        let finished = now_rfc();
+        store::mark_interrupted_history(&conn, &finished).unwrap();
+        let header2 = conn
+            .query_row(
+                "select status, items_completed, items_failed from cleanup_history where id=?1",
+                [&hid],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+            )
+            .unwrap();
+        assert_eq!(header2.0, "RecoveryRequired");
+        assert_eq!(header2.1, 0);
+        assert_eq!(header2.2, 1, "unwritten item is Interrupted after recovery");
+    }
+
+    #[test]
+    fn interrupted_history_recovery_recomputes_quarantined_bytes() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (_tmp, shared) = setup();
+        let id = "h-q";
+        let items = vec![
+            store::FileHistoryItemInput {
+                item_id: "a".into(),
+                title: "a".into(),
+                source: "large_files".into(),
+                action: "quarantine".into(),
+                path: "/tmp/a".into(),
+                planned_bytes: 1000,
+            },
+            store::FileHistoryItemInput {
+                item_id: "b".into(),
+                title: "b".into(),
+                source: "large_files".into(),
+                action: "quarantine".into(),
+                path: "/tmp/b".into(),
+                planned_bytes: 2000,
+            },
+        ];
+        shared
+            .with_conn(|c| store::insert_file_history_running(c, id, "large_files", "t0", &items))
+            .unwrap();
+        shared
+            .with_conn(|c| {
+                store::update_file_history_item(
+                    c,
+                    id,
+                    0,
+                    &store::FileHistoryOutcome {
+                        status: "Completed",
+                        freed_bytes: 0,
+                        quarantined_bytes: 500,
+                        files_deleted: 0,
+                        reason_code: Some("QUARANTINED".into()),
+                        reason: None,
+                    },
+                )
+            })
+            .unwrap();
+        let conn = shared.db.get().unwrap();
+        store::mark_interrupted_history(&conn, "t1").unwrap();
+        let row = conn
+            .query_row(
+                "select status, items_completed, items_failed, quarantined_bytes from cleanup_history where id=?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row.0, "RecoveryRequired");
+        assert_eq!(row.1, 1);
+        assert_eq!(row.2, 1);
+        assert_eq!(row.3, 500, "quarantined_bytes rebuilt from item rows");
+    }
+
+    #[test]
+    fn scan_identity_rejects_replaced_file_and_excluded_resolved_parent() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let work = base.join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("swap.bin");
+        fs::write(&f, vec![1u8; 512]).unwrap();
+        let ident = muxlayer_cleanup::fileops::stat_target_identity(&f).unwrap();
+        let scan_ident = ScanIdentity {
+            dev: ident.dev,
+            ino: ident.ino,
+            size: ident.size,
+            blocks: ident.blocks,
+            mtime_ms: ident.mtime_ns.div_euclid(1_000_000),
+            regular: ident.regular,
+        };
+        // Baseline accepted with matching scan identity.
+        create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "ok", Some(scan_ident))],
+            vec![],
+        )
+        .expect("matching scan identity accepted");
+        // Replace with a new file: identity mismatch must reject before planning.
+        let tmpf = work.join("swap.new");
+        fs::write(&tmpf, vec![2u8; 512]).unwrap();
+        fs::rename(&tmpf, &f).unwrap();
+        let err = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t2",
+            vec![simple_spec(&f, "swap", Some(scan_ident))],
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PLAN_REVALIDATION_FAILED");
+        assert_eq!(fs::read(&f).unwrap(), vec![2u8; 512]);
+
+        // Parent replaced by a symlink pointing into an excluded directory:
+        // lexical path passes, canonical resolved path must be excluded.
+        let private = shared.home.join("Private");
+        fs::create_dir_all(&private).unwrap();
+        let real_dir = work.join("real");
+        fs::create_dir_all(&real_dir).unwrap();
+        let victim = private.join("victim.bin");
+        fs::write(&victim, b"do-not-touch").unwrap();
+        fs::remove_dir(&real_dir).unwrap();
+        std::os::unix::fs::symlink(&private, &real_dir).unwrap();
+        shared
+            .with_conn(|c| store::add_protection(c, "exclude", &private.to_string_lossy(), None))
+            .unwrap();
+        let err = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t3",
+            vec![simple_spec(&real_dir.join("victim.bin"), "excluded", None)],
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PROTECTED");
+        assert_eq!(fs::read(&victim).unwrap(), b"do-not-touch");
+    }
+
+    #[test]
+    fn execution_keep_copy_change_blocks_move_negative_control() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let work = base.join("dupes");
+        fs::create_dir_all(&work).unwrap();
+        let keep = work.join("keep.bin");
+        let copy = work.join("copy.bin");
+        let payload = vec![9u8; 2048];
+        fs::write(&keep, &payload).unwrap();
+        fs::write(&copy, &payload).unwrap();
+        let sha = {
+            use std::process::Command;
+            let out = Command::new("/usr/bin/shasum")
+                .args(["-a", "256", keep.to_str().unwrap()])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string()
+        };
+        let keep_id = muxlayer_cleanup::fileops::stat_target_identity(&keep).unwrap();
+        let copy_id = muxlayer_cleanup::fileops::stat_target_identity(&copy).unwrap();
+        let keep_ref = DupKeepRef {
+            path: keep.to_string_lossy().into_owned(),
+            identity: keep_id,
+            sha256: sha.clone(),
+            size_bytes: payload.len() as u64,
+        };
+        let mut spec = simple_spec(&copy, "c1", None);
+        spec.group_id = Some("g1".into());
+        spec.group_keep = Some(keep_ref);
+        spec.sha256 = Some(sha);
+        spec.copy_identity = Some(copy_id);
+        let view = create_file_plan(shared.as_ref(), "duplicates", "t", vec![spec], vec![]).unwrap();
+        // Mutate the keep copy (same size) after plan creation, before execute.
+        let mut mutated = payload.clone();
+        mutated[0] ^= 0xff;
+        fs::write(&keep, &mutated).unwrap();
+        let res = execute(&shared, &view);
+        assert_eq!(res.outcomes[0].status, "skipped");
+        assert!(matches!(
+            res.outcomes[0].reason_code.as_deref(),
+            Some("GROUP_KEEP_HASH_MISMATCH") | Some("GROUP_KEEP_INVALID")
+        ));
+        assert!(copy.exists(), "copy must remain untouched when keep changed");
+        assert_eq!(fs::read(&copy).unwrap(), payload);
+        assert_eq!(fs::read(&keep).unwrap(), mutated);
+    }
+
+    #[test]
+    fn duplicate_plan_execution_is_rejected_by_single_flight_guard() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        let f = work.join("dup.bin");
+        fs::write(&f, vec![1u8; 256]).unwrap();
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "t",
+            vec![simple_spec(&f, "i1", None)],
+            vec![],
+        )
+        .unwrap();
+        let (plan, guard, cancel, _ms) =
+            prepare_file_plan_execution(&shared, &view.id, &view.token).expect("first start");
+        assert_eq!(plan.id, view.id);
+        assert!(!cancel.load(Ordering::SeqCst));
+        let err = match prepare_file_plan_execution(&shared, &view.id, &view.token) {
+            Ok(_) => panic!("second execution must be rejected"),
+            Err(e) => e,
+        };
+        assert_eq!(err.code, "CLEANUP_PLAN_ALREADY_STARTED");
+        drop(guard);
+        assert_eq!(fs::read(&f).unwrap(), vec![1u8; 256]);
+    }
 }

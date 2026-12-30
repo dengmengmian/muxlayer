@@ -337,3 +337,115 @@ fn incremental_refresh_wrapper_still_updates_and_second_refresh_is_noop() {
     assert_eq!(snap.meta.version, version + 1);
     assert_eq!(snap.meta.recorded_files, 1);
 }
+
+#[test]
+fn multi_root_cancel_in_last_root_never_reports_completed() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let r1 = tmp.path().join("r1");
+    let r2 = tmp.path().join("r2");
+    fs::create_dir_all(&r1).unwrap();
+    write(&r2.join("f.bin"), 1024);
+    let r1 = fs::canonicalize(&r1).unwrap();
+    let r2 = fs::canonicalize(&r2).unwrap();
+    let roots_display = vec![
+        r1.to_string_lossy().into_owned(),
+        r2.to_string_lossy().into_owned(),
+    ];
+    let opts = DiskScanOptions {
+        exclusions: Vec::new(),
+        tree_node_limit: None,
+        snapshot: Some(SnapshotCollectOptions {
+            min_record_bytes: 256,
+            home: Some(r1.clone()),
+            exclusions: Vec::new(),
+            scope_kind: "directories".into(),
+            scope_label_key: "cleanup.scope.directories".into(),
+            scope_fingerprint: "fp-multi-cancel".into(),
+            roots_display: roots_display.clone(),
+            volume_ids: Vec::new(),
+            generation: 1,
+            record_limit: 4_000_000,
+        }),
+        home: Some(r1.clone()),
+        scope_kind: "directories".into(),
+        scope_label_key: "cleanup.scope.directories".into(),
+        scope_fingerprint: "fp-multi-cancel".into(),
+        roots_display,
+        volume_ids: Vec::new(),
+        volumes_discovered: 1,
+        skipped_volumes: Vec::new(),
+        root_label: None,
+    };
+    let calls = Rc::new(Cell::new(0u32));
+    let calls_cb = calls.clone();
+    // Call 1: multi-root loop before r1; call 2: before r2; call 3: inside r2.
+    let cancel = move || {
+        let c = calls_cb.get() + 1;
+        calls_cb.set(c);
+        c >= 3
+    };
+    let out = scan_disk_scope(&[r1, r2], &opts, &cancel, &|_| {});
+    assert!(calls.get() >= 3, "cancel must be requested inside r2");
+    assert_eq!(out.disk.state, "cancelled");
+    assert!(!out.disk.coverage.complete);
+    assert_eq!(
+        out.disk.coverage.partial_reason.as_deref(),
+        Some("scan_cancelled")
+    );
+    if let Some(snap) = out.scan_snapshot.as_ref() {
+        assert_eq!(snap.meta.state, "cancelled");
+        assert!(!snap.meta.complete);
+    }
+}
+
+#[test]
+fn refresh_aborts_honestly_on_permission_and_missing_root() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    write(&root.join("sub/a.bin"), 300);
+    write(&root.join("sub/small.txt"), 10);
+    let snap = build_snapshot(&root);
+
+    // Permission-denied directory must abort instead of dropping its records.
+    let sub = root.join("sub");
+    let orig_mode = fs::metadata(&sub).unwrap().permissions().mode();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o0)).unwrap();
+    let err = plan_incremental_refresh(&snap, &[], Some(&root), &|| false).err();
+    fs::set_permissions(&sub, fs::Permissions::from_mode(orig_mode)).unwrap();
+    assert_eq!(err, Some("permission_partial"));
+
+    // A vanished/unmounted root must abort, never clear the snapshot.
+    fs::remove_dir_all(&root).unwrap();
+    let err = plan_incremental_refresh(&snap, &[], Some(tmp.path()), &|| false).err();
+    assert_eq!(err, Some("ROOT_UNAVAILABLE"));
+}
+
+#[test]
+fn refresh_rejects_truncated_snapshot_and_does_not_record_new_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    write(&root.join("sub/a.bin"), 300);
+    write(&root.join("sub/small.txt"), 10);
+    let snap = build_snapshot(&root);
+
+    // Package directory introduced after the scan stays an aggregate leaf in
+    // snapshot records, matching a full rescan.
+    write(&root.join("editor.band/inside.bin"), 500);
+    let plan = plan_incremental_refresh(&snap, &[], Some(&root), &|| false).unwrap();
+    let mut refreshed = snap.clone();
+    let stats = apply_incremental_refresh(&mut refreshed, plan);
+    assert_eq!(stats.added_dirs, 0);
+    assert_eq!(stats.added_files, 0);
+    assert!(!refreshed.files.iter().any(|f| f.name == "inside.bin"));
+
+    // A record-truncated snapshot is not refreshable.
+    let truncated = scan_with(&root, None, 1).scan_snapshot.expect("snapshot");
+    assert!(truncated.meta.snapshot_record_truncated);
+    let err = plan_incremental_refresh(&truncated, &[], Some(&root), &|| false).err();
+    assert_eq!(err, Some("SNAPSHOT_PARTIAL"));
+}

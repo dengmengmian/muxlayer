@@ -240,7 +240,7 @@ fn create_file_plan_rejects_lossy_special_path_and_missing_protection_schema() {
         group_id: None,
         group_keep: None,
         sha256: None,
-        copy_identity: None,
+        scan_identity: None, copy_identity: None,
         entry: None,
     };
     let lossy = work.join("bad\u{FFFD}.bin").to_string_lossy().into_owned();
@@ -536,5 +536,85 @@ mod incremental_refresh_closure {
         wrong.recorded_files = 99;
         assert!(!scope_api::sync_refreshed_coverage(&mut cov, &wrong));
         assert_eq!(cov.recorded_files, 9);
+    }
+
+    #[test]
+    fn refresh_cancel_and_generation_cas_while_reader_blocks_commit() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, data) = setup_home();
+        let (shared, _pool, _db) = shared_with_db(&data);
+        let shared = Arc::new(shared);
+        let root = tmp.path().join("scanroot");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.bin"), vec![1u8; 300]).unwrap();
+        fs::write(root.join("small.txt"), vec![1u8; 10]).unwrap();
+        build_shared(&shared, &root);
+        let base_generation = shared.generation();
+
+        // Hold a long-running reader (e.g. large/dupes hashing) on the
+        // snapshot while refresh finishes planning and waits for the write lock.
+        let cur = shared
+            .scan_snapshot
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("shared snapshot");
+        let read_guard = cur.snapshot.read().unwrap();
+        let shared2 = shared.clone();
+        let h = std::thread::spawn(move || scope_api::incremental_refresh_shared(&shared2));
+        let mut active = false;
+        for _ in 0..200 {
+            if shared.scope_refresh.is_running() {
+                active = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(active, "refresh slot became active");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The scan_snapshot mutex must NOT be held while waiting for the write
+        // lock, otherwise scope_set/clear_scan_snapshot would stall.
+        assert!(
+            shared.scan_snapshot.try_lock().is_ok(),
+            "scan_snapshot mutex must be free while refresh waits"
+        );
+        assert_eq!(
+            scope_api::snapshot_status(&shared).meta.unwrap().version,
+            1
+        );
+        assert!(scope_api::cancel_incremental_refresh(&shared));
+        let err = h.join().unwrap().unwrap_err();
+        drop(read_guard);
+        assert_eq!(err.code, "REFRESH_CANCELLED");
+        let st = scope_api::snapshot_status(&shared);
+        assert_eq!(st.meta.unwrap().version, 1, "cancelled refresh mutated nothing");
+        assert_eq!(shared.generation(), base_generation);
+        // Retry succeeds after cancel.
+        let ok = scope_api::incremental_refresh_shared(&shared).expect("retry after cancel");
+        assert_eq!(ok.meta.version, 2);
+
+        // Generation changed while planning/blocked: commit must be rejected.
+        fs::write(root.join("a.bin"), vec![2u8; 320]).unwrap();
+        let cur2 = shared
+            .scan_snapshot
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("shared snapshot v2");
+        let read_guard2 = cur2.snapshot.read().unwrap();
+        let shared3 = shared.clone();
+        let h2 = std::thread::spawn(move || scope_api::incremental_refresh_shared(&shared3));
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Simulate a cleanup/restore/rule change bumping the global generation
+        // without replacing the snapshot object.
+        shared.bump_generation();
+        drop(read_guard2);
+        let err = h2.join().unwrap().unwrap_err();
+        assert_eq!(err.code, "PLAN_EXPIRED");
+        assert_eq!(
+            scope_api::snapshot_status(&shared).meta.unwrap().version,
+            2,
+            "stale refresh rolled back without commit"
+        );
     }
 }

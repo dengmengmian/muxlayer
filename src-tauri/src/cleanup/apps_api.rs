@@ -473,6 +473,7 @@ pub fn create_app_plan(
                 group_keep: None,
                 sha256: None,
                 copy_identity: None,
+                scan_identity: None,
                 entry: None,
             });
         } else {
@@ -523,6 +524,7 @@ pub fn create_app_plan(
                 group_keep: None,
                 sha256: None,
                 copy_identity: None,
+                scan_identity: None,
                 entry: None,
             });
         }
@@ -618,6 +620,7 @@ pub fn create_leftovers_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: None,
             entry: None,
         });
     }

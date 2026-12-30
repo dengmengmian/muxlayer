@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, TryLockError};
 
 use serde::{Deserialize, Serialize};
 
@@ -378,36 +378,94 @@ fn incremental_refresh_scope_inner(
         plan_incremental_refresh(&guard, &exclusions, Some(shared.home.as_path()), &|| {
             cancel.load(Ordering::SeqCst)
         })
-        .map_err(|e| {
-            if e == "cancelled" {
-                AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有快照")
-            } else {
-                AppError::new("REFRESH_FAILED", e)
-            }
+        .map_err(|e| match e {
+            "cancelled" => AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有快照"),
+            "permission_partial" => AppError::new(
+                "REFRESH_FAILED",
+                "部分目录无权限访问，刷新已中止并保留原有快照",
+            ),
+            "io_error_partial" => AppError::new(
+                "REFRESH_FAILED",
+                "部分目录读取失败，刷新已中止并保留原有快照",
+            ),
+            "special_path" => AppError::new(
+                "REFRESH_FAILED",
+                "发现无法可靠表示的路径，刷新已中止并保留原有快照",
+            ),
+            "ROOT_UNAVAILABLE" | "ROOT_CHANGED" => AppError::new(
+                "REFRESH_FAILED",
+                "扫描根目录不可用或已变化，请重新扫描",
+            ),
+            "SNAPSHOT_PARTIAL" => AppError::new(
+                "REFRESH_FAILED",
+                "快照不完整，无法增量刷新，请重新扫描",
+            ),
+            "SNAPSHOT_RECORD_LIMIT" => AppError::new(
+                "REFRESH_FAILED",
+                "刷新后记录数将超过快照存储上限，请重新扫描",
+            ),
+            other => AppError::new("REFRESH_FAILED", other),
         })?
     };
+    let cancelled_err = || AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有快照");
+    let still_current = || {
+        shared
+            .scan_snapshot
+            .lock()
+            .ok()
+            .map(|g| g.as_ref().is_some_and(|s| Arc::ptr_eq(s, &cur)))
+            .unwrap_or(false)
+    };
+    // Wait for the snapshot write lock WITHOUT holding the scan_snapshot
+    // mutex (readers such as large/dupes hashing may hold a read guard for a
+    // long time). The wait is cancellable and aborts early if the snapshot
+    // was superseded by a scope change or a new full scan.
+    let mut guard = loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled_err());
+        }
+        if !still_current() {
+            return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
+        }
+        match cur.snapshot.try_write() {
+            Ok(g) => break g,
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(AppError::internal("扫描快照状态不可用"))
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    };
     // CAS against the exact snapshot we planned from: a concurrent scope
-    // change/full scan must not be overwritten by stale results.
+    // change/full scan must not be overwritten by stale results. The mutex is
+    // only held for the in-memory commit itself.
     let mut g = shared
         .scan_snapshot
         .lock()
         .map_err(|_| AppError::internal("扫描快照状态不可用"))?;
     let Some(existing) = g.as_ref() else {
+        drop(guard);
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
     };
     if !Arc::ptr_eq(existing, &cur) {
+        drop(guard);
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
     }
+    if cancel.load(Ordering::SeqCst) {
+        drop(guard);
+        return Err(cancelled_err());
+    }
+    if cur.generation != shared.generation() || shared.op_running.load(Ordering::SeqCst) {
+        // A cleanup/restore/rule change (generation bump) or an active file
+        // operation happened while we were planning; never commit stale data.
+        drop(guard);
+        drop(g);
+        return Err(AppError::new("PLAN_EXPIRED", "扫描快照已过期，请重新扫描"));
+    }
     let new_generation = shared.bump_generation();
-    let (stats, meta) = {
-        let mut guard = cur
-            .snapshot
-            .write()
-            .map_err(|_| AppError::internal("扫描快照状态不可用"))?;
-        let stats = apply_incremental_refresh(&mut guard, plan);
-        guard.meta.generation = new_generation;
-        (stats, guard.meta.clone())
-    };
+    let stats = apply_incremental_refresh(&mut guard, plan);
+    guard.meta.generation = new_generation;
+    let meta = guard.meta.clone();
+    drop(guard);
     *g = Some(Arc::new(SharedScanSnapshot {
         snapshot: cur.snapshot.clone(),
         resolved: cur.resolved.clone(),

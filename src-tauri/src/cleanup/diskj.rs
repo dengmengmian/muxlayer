@@ -37,6 +37,48 @@ pub struct DiskCache {
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
     pub refreshing: AtomicBool,
     pub refresh_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Admission gate serializing "start full scan" vs "start subtree refresh"
+    /// so their check-then-start sequences cannot interleave.
+    pub admission: Mutex<()>,
+}
+
+impl DiskCache {
+    fn admit_scan(
+        &self,
+        scan_id: Option<String>,
+        generation: u64,
+    ) -> Result<Arc<AtomicBool>, AppError> {
+        let _admit = self
+            .admission
+            .lock()
+            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+        if self.refreshing.load(Ordering::SeqCst) {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "目录刷新进行中，请稍候再开始扫描",
+            ));
+        }
+        self.slot.try_begin(scan_id, generation).ok_or_else(|| {
+            AppError::new("CLEANUP_SCAN_IN_PROGRESS", "磁盘分析扫描正在进行中，请稍候")
+        })
+    }
+
+    fn admit_refresh(&self) -> Result<(), AppError> {
+        let _admit = self
+            .admission
+            .lock()
+            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+        if self.slot.is_running() {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "磁盘扫描进行中，请等待完成后再刷新",
+            ));
+        }
+        self.refreshing
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| AppError::new("CLEANUP_SCAN_IN_PROGRESS", "目录刷新进行中，请稍候"))?;
+        Ok(())
+    }
 }
 
 struct RefreshGuard {
@@ -158,18 +200,7 @@ pub fn start_disk_scan(
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
-    if cache.refreshing.load(Ordering::SeqCst) {
-        return Err(AppError::new(
-            "CLEANUP_SCAN_IN_PROGRESS",
-            "目录刷新进行中，请稍候再开始扫描",
-        ));
-    }
-    let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
-        return Err(AppError::new(
-            "CLEANUP_SCAN_IN_PROGRESS",
-            "磁盘分析扫描正在进行中，请稍候",
-        ));
-    };
+    let cancel = cache.admit_scan(Some(scan_id.clone()), generation)?;
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
     }
@@ -266,7 +297,11 @@ pub fn start_disk_scan(
         let completed = out.disk.state == "completed";
         if completed {
             if let Some(snap) = out.scan_snapshot.take() {
-                scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation);
+                // A record-truncated snapshot is honest in coverage/counters but
+                // must never become the reusable shared snapshot.
+                if !snap.meta.snapshot_record_truncated {
+                    scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation);
+                }
             }
         }
         let snapshot = out.disk;
@@ -388,22 +423,7 @@ pub fn refresh_node(
     let shared = &manager.shared;
     let cache = get_cache(shared)?
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
-    if cache.slot.is_running() {
-        return Err(AppError::new(
-            "CLEANUP_SCAN_IN_PROGRESS",
-            "磁盘扫描进行中，请等待完成后再刷新",
-        ));
-    }
-    if cache
-        .refreshing
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(AppError::new(
-            "CLEANUP_SCAN_IN_PROGRESS",
-            "目录刷新进行中，请稍候",
-        ));
-    }
+    cache.admit_refresh()?;
     let cancel_flag = Arc::new(AtomicBool::new(false));
     if let Ok(mut c) = cache.refresh_cancel.lock() {
         *c = Some(cancel_flag.clone());
@@ -454,9 +474,11 @@ pub fn refresh_node(
         }
         last.set(now);
         cache.slot.update_progress(|v| {
-            v.phase = "refreshing".to_string();
-            v.scanned = p.entries;
-            v.bytes = p.bytes;
+            if v.scan_id.as_deref() == Some(base_scan_id.as_str()) {
+                v.phase = "refreshing".to_string();
+                v.scanned = p.entries;
+                v.bytes = p.bytes;
+            }
         });
     };
     // Scan the fresh subtree without holding any lock on the old snapshot.
@@ -467,10 +489,28 @@ pub fn refresh_node(
         &progress,
     );
     if cancel_flag.load(Ordering::SeqCst) || fresh.cancelled {
-        cache.slot.update_progress(|v| v.phase = "done".to_string());
+        cache.slot.update_progress(|v| {
+            if v.scan_id.as_deref() == Some(base_scan_id.as_str()) {
+                v.phase = "done".to_string();
+            }
+        });
         return Err(AppError::new(
             "REFRESH_CANCELLED",
             "刷新已取消，已保留原有结果",
+        ));
+    }
+    // Defensive CAS: the slot must still point at the snapshot we scanned.
+    let still_same_slot = cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|r| r.clone())
+        .is_some_and(|a| Arc::ptr_eq(&a, &snapshot_arc));
+    if !still_same_slot {
+        return Err(AppError::new(
+            "REFRESH_RETRY",
+            "快照已被其他扫描或刷新更新，请重试",
         ));
     }
     // Commit in place under a brief write lock; readers resume immediately.
@@ -498,9 +538,22 @@ pub fn refresh_node(
             }
         }
     };
-    cache.slot.update_progress(|v| v.phase = "done".to_string());
+    cache.slot.update_progress(|v| {
+        if v.scan_id.as_deref() == Some(base_scan_id.as_str()) {
+            v.phase = "done".to_string();
+        }
+    });
     let (view, meta) = committed?;
-    shared.clear_scan_snapshot();
+    let still_same_slot = cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|r| r.clone())
+        .is_some_and(|a| Arc::ptr_eq(&a, &snapshot_arc));
+    if still_same_slot {
+        shared.clear_scan_snapshot();
+    }
     let mut job = cache.slot.view_snapshot();
     job.stale = job.generation != 0 && shared.is_stale(job.generation);
     let stale = job.stale;
@@ -544,4 +597,35 @@ pub fn category_keys() -> &'static [&'static str] {
 /// Unused helper to keep `DiskNodeView`/`DiskOverview` imports referenced.
 pub fn overview_for(shared: &CleanupShared) -> Option<DiskOverview> {
     disk_state(shared).ok().map(|s| s.overview)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_and_refresh_admission_are_mutually_exclusive() {
+        let cache = DiskCache::default();
+        assert!(cache.admit_refresh().is_ok(), "idle cache admits refresh");
+        assert!(
+            cache.admit_scan(Some("s1".into()), 1).is_err(),
+            "scan cannot start while a subtree refresh is admitted"
+        );
+        assert!(
+            cache.admit_refresh().is_err(),
+            "a second refresh cannot start while one is active"
+        );
+        cache.refreshing.store(false, Ordering::SeqCst);
+        let _cancel = cache.admit_scan(Some("s2".into()), 1).expect("scan admitted");
+        assert!(
+            cache.admit_refresh().is_err(),
+            "refresh cannot start while a full scan is running"
+        );
+        assert!(
+            cache.admit_scan(Some("s3".into()), 1).is_err(),
+            "a second full scan cannot start"
+        );
+        cache.slot.finish("completed", "done", None);
+        assert!(cache.admit_refresh().is_ok(), "refresh admitted after scan finishes");
+    }
 }

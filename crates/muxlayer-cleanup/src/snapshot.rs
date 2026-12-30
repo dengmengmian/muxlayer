@@ -70,6 +70,9 @@ const PACKAGE_DIR_EXT: &[&str] = &[
     "tvlibrary",
     "rtfd",
     "logicx",
+    "band",
+    "fcpbundle",
+    "scn",
     "vmwarevm",
     "pvm",
     "utm",
@@ -889,6 +892,14 @@ fn mark_removed_subtree(
     }
 }
 
+fn refresh_io_err(e: &std::io::Error) -> &'static str {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        "permission_partial"
+    } else {
+        "io_error_partial"
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_walk_new_dir(
     old_dir_len: u32,
@@ -900,18 +911,32 @@ fn plan_walk_new_dir(
     min_size: u64,
     home: Option<&Path>,
     exclusions: &[PathBuf],
+    root_dev: u64,
+    mount_points: &HashSet<String>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
     if cancel() {
         return Err("cancelled");
     }
     if path.to_str().is_none() {
-        return Ok(());
+        return Err("special_path");
     }
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return Ok(());
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(refresh_io_err(&e)),
     };
     if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let pstr = path.to_string_lossy();
+    if mount_points.contains(pstr.as_ref()) || meta.dev() != root_dev {
+        // Mount boundary: initial scans never descend into mounted volumes.
+        return Ok(());
+    }
+    if own_flags & DIR_PACKAGE != 0 {
+        // Package directories are aggregate leaves in initial scans and are
+        // deliberately absent from snapshot file/dir records.
         return Ok(());
     }
     let idx = old_dir_len + plan.added_dirs.len() as u32;
@@ -928,11 +953,15 @@ fn plan_walk_new_dir(
     });
     let slot = (idx - old_dir_len) as usize;
     plan.stats.added_dirs += 1;
-    if own_flags & DIR_PACKAGE != 0 {
-        return Ok(());
-    }
-    let Ok(rd) = fs::read_dir(path) else {
-        return Ok(());
+    let rd = match fs::read_dir(path) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // New directory vanished between listing and enumeration.
+            plan.added_dirs.pop();
+            plan.stats.added_dirs = plan.stats.added_dirs.saturating_sub(1);
+            return Ok(());
+        }
+        Err(e) => return Err(refresh_io_err(&e)),
     };
     plan.stats.dirs_enumerated += 1;
     let mut entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
@@ -941,16 +970,20 @@ fn plan_walk_new_dir(
         if cancel() {
             return Err("cancelled");
         }
-        let Ok(entry) = entry else {
-            continue;
+        let entry = entry.map_err(|e| refresh_io_err(&e))?;
+        let name_os = entry.file_name();
+        let Some(name) = name_os.to_str() else {
+            return Err("special_path");
         };
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let name = name.to_string();
         let p = entry.path();
         if name == ".git" && p.is_dir() {
             saw_git = true;
         }
-        let Ok(m) = fs::symlink_metadata(&p) else {
-            continue;
+        let m = match fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(refresh_io_err(&e)),
         };
         if m.file_type().is_symlink() {
             continue;
@@ -969,12 +1002,13 @@ fn plan_walk_new_dir(
     if saw_git {
         plan.added_dirs[slot].flags |= DIR_HAS_GIT;
     }
+    let dir_flags = plan.added_dirs[slot].flags;
     for (name, p, m) in entries {
         if cancel() {
             return Err("cancelled");
         }
         if m.is_dir() {
-            let cf = child_dir_flags(&name, own_flags, &p, home);
+            let cf = child_dir_flags(&name, dir_flags, &p, home);
             plan_walk_new_dir(
                 old_dir_len,
                 plan,
@@ -985,11 +1019,16 @@ fn plan_walk_new_dir(
                 min_size,
                 home,
                 exclusions,
+                root_dev,
+                mount_points,
                 cancel,
             )?;
         } else if m.is_file() {
-            if m.len() < min_size || p.to_str().is_none() {
+            if m.len() < min_size {
                 continue;
+            }
+            if p.to_str().is_none() {
+                return Err("special_path");
             }
             let mut fflags = 0u32;
             if m.is_dataless() {
@@ -1067,11 +1106,24 @@ pub fn plan_incremental_refresh(
     cancel: &dyn Fn() -> bool,
 ) -> Result<IncrementalRefreshPlan, &'static str> {
     let started = std::time::Instant::now();
-    if snap.meta.state != "completed" {
+    if snap.meta.state != "completed" || snap.meta.snapshot_record_truncated {
         return Err("SNAPSHOT_PARTIAL");
+    }
+    match snap.meta.partial_reason.as_deref() {
+        Some("scan_cancelled")
+        | Some("node_limit_truncated")
+        | Some("snapshot_record_limit_truncated")
+        | Some("special_path_skipped")
+        | Some("scan_failed") => return Err("SNAPSHOT_PARTIAL"),
+        _ => {}
     }
     let min_size = snap.meta.min_recorded_size_bytes;
     let is_excluded = |p: &Path| exclusions.iter().any(|e| p == *e || p.starts_with(e));
+    let mount_points: HashSet<String> = crate::disk::cached_mount_table()
+        .into_iter()
+        .filter(|r| r.mount_point != "/")
+        .map(|r| r.mount_point)
+        .collect();
     let old_dir_len = snap.dirs.len() as u32;
     let mut plan = RefreshPlan::default();
     {
@@ -1081,6 +1133,12 @@ pub fn plan_incremental_refresh(
             files_by_dir.entry(f.dir).or_default().push(i);
         }
         let children_map = collect_children_map(snap_ref);
+        let mut root_devs: HashMap<u16, u64> = HashMap::new();
+        for d in &snap_ref.dirs {
+            if d.parent.is_none() && !d.removed {
+                root_devs.entry(d.root_index).or_insert(d.dev);
+            }
+        }
         let dir_count = snap_ref.dirs.len();
         let mut i = 0usize;
         while i < dir_count {
@@ -1099,23 +1157,63 @@ pub fn plan_incremental_refresh(
             let parent_for_children = Some(dir_id);
             let flags = d.flags;
             let dir_path = PathBuf::from(&d.path);
-            let Ok(dir_meta) = fs::symlink_metadata(&dir_path) else {
-                mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
-                i += 1;
-                continue;
+            let is_root = d.parent.is_none();
+            let root_dev = *root_devs.get(&root_index).unwrap_or(&d.dev);
+            let dir_meta = match fs::symlink_metadata(&dir_path) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    if is_root {
+                        return Err("ROOT_UNAVAILABLE");
+                    }
+                    mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
+                    i += 1;
+                    continue;
+                }
+                Err(e) => return Err(refresh_io_err(&e)),
             };
             if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+                if is_root {
+                    return Err("ROOT_UNAVAILABLE");
+                }
                 mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
                 i += 1;
                 continue;
+            }
+            if is_root {
+                if dir_meta.dev() != d.dev {
+                    return Err("ROOT_CHANGED");
+                }
+            } else {
+                let pstr = dir_path.to_string_lossy();
+                if mount_points.contains(pstr.as_ref()) || dir_meta.dev() != root_dev {
+                    // A mounted volume now sits over this directory: initial
+                    // scans treat it as a boundary leaf and record nothing.
+                    mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
+                    i += 1;
+                    continue;
+                }
             }
             let dir_changed = dir_meta.mtime() != stored_mtime_ms / 1000
                 || dir_meta.mtime_nsec() != stored_mtime_nsec
                 || dir_meta.ino() != d.ino;
             if dir_changed {
-                let Ok(rd) = fs::read_dir(&dir_path) else {
-                    i += 1;
-                    continue;
+                let rd = match fs::read_dir(&dir_path) {
+                    Ok(rd) => rd,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if is_root {
+                            return Err("ROOT_UNAVAILABLE");
+                        }
+                        mark_removed_subtree(
+                            &mut plan,
+                            &children_map,
+                            &files_by_dir,
+                            snap_ref,
+                            dir_id,
+                        );
+                        i += 1;
+                        continue;
+                    }
+                    Err(e) => return Err(refresh_io_err(&e)),
                 };
                 plan.stats.dirs_enumerated += 1;
                 let mut entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
@@ -1124,16 +1222,20 @@ pub fn plan_incremental_refresh(
                     if cancel() {
                         return Err("cancelled");
                     }
-                    let Ok(entry) = entry else {
-                        continue;
+                    let entry = entry.map_err(|e| refresh_io_err(&e))?;
+                    let name_os = entry.file_name();
+                    let Some(name) = name_os.to_str() else {
+                        return Err("special_path");
                     };
-                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let name = name.to_string();
                     let p = entry.path();
                     if name == ".git" && p.is_dir() {
                         saw_git = true;
                     }
-                    let Ok(meta) = fs::symlink_metadata(&p) else {
-                        continue;
+                    let meta = match fs::symlink_metadata(&p) {
+                        Ok(m) => m,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(refresh_io_err(&e)),
                     };
                     if meta.file_type().is_symlink() {
                         continue;
@@ -1149,13 +1251,14 @@ pub fn plan_incremental_refresh(
                     }
                     entries.push((name, p, meta));
                 }
+                let updated_flags = (flags & !DIR_HAS_GIT) | if saw_git { DIR_HAS_GIT } else { 0 };
                 plan.dir_updates.insert(
                     dir_id,
                     DirUpdate {
                         mtime_ms: meta_mtime_ms(&dir_meta),
                         mtime_nsec: dir_meta.mtime_nsec(),
                         ino: dir_meta.ino(),
-                        flags: flags | if saw_git { DIR_HAS_GIT } else { 0 },
+                        flags: updated_flags,
                     },
                 );
 
@@ -1203,7 +1306,7 @@ pub fn plan_incremental_refresh(
                             continue;
                         }
                         if p.to_str().is_none() {
-                            continue;
+                            return Err("special_path");
                         }
                         let mut fflags = 0u32;
                         if meta.is_dataless() {
@@ -1272,7 +1375,7 @@ pub fn plan_incremental_refresh(
                     if already_existing {
                         continue;
                     }
-                    let cf = child_dir_flags(name, flags, p, home);
+                    let cf = child_dir_flags(name, updated_flags, p, home);
                     plan_walk_new_dir(
                         old_dir_len,
                         &mut plan,
@@ -1283,6 +1386,8 @@ pub fn plan_incremental_refresh(
                         min_size,
                         home,
                         exclusions,
+                        root_dev,
+                        &mount_points,
                         cancel,
                     )?;
                 }
@@ -1314,7 +1419,11 @@ pub fn plan_incremental_refresh(
                                 plan.stats.updated_files += 1;
                             }
                         }
-                        _ => drop_record(&mut plan, fi),
+                        Ok(_) => drop_record(&mut plan, fi),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            drop_record(&mut plan, fi);
+                        }
+                        Err(e) => return Err(refresh_io_err(&e)),
                     }
                 }
             }
@@ -1323,6 +1432,14 @@ pub fn plan_incremental_refresh(
     }
     if cancel() {
         return Err("cancelled");
+    }
+    let live_records = snap
+        .files
+        .len()
+        .saturating_sub(plan.dropped_files.len())
+        .saturating_add(plan.added_files.len());
+    if live_records > SNAPSHOT_MAX_RECORDED_FILES {
+        return Err("SNAPSHOT_RECORD_LIMIT");
     }
     Ok(IncrementalRefreshPlan {
         plan,
@@ -1370,6 +1487,39 @@ pub fn apply_incremental_refresh(
         snap.files.push(rec);
     }
     snap.dirs.extend(plan.added_dirs);
+    // Compact directory tombstones once they grow beyond a bounded budget so
+    // repeated churn cannot grow the dir table unboundedly.
+    let removed_dirs = snap.dirs.iter().filter(|d| d.removed).count();
+    if removed_dirs > 64
+        || (snap.dirs.len() >= 64 && removed_dirs.saturating_mul(4) > snap.dirs.len())
+    {
+        let old_dirs = std::mem::take(&mut snap.dirs);
+        let mut map = vec![u32::MAX; old_dirs.len()];
+        let mut next = 0u32;
+        for (i, d) in old_dirs.iter().enumerate() {
+            if !d.removed {
+                map[i] = next;
+                next += 1;
+            }
+        }
+        let mut new_dirs = Vec::with_capacity(next as usize);
+        for d in old_dirs {
+            if d.removed {
+                continue;
+            }
+            let mut nd = d;
+            nd.parent = nd
+                .parent
+                .and_then(|p| map.get(p as usize).copied())
+                .filter(|x| *x != u32::MAX);
+            new_dirs.push(nd);
+        }
+        for f in &mut snap.files {
+            f.dir = map.get(f.dir as usize).copied().unwrap_or(u32::MAX);
+        }
+        snap.files.retain(|f| f.dir != u32::MAX);
+        snap.dirs = new_dirs;
+    }
     snap.meta.version += 1;
     snap.meta.refreshed_at_ms = Some(now_ms());
     snap.meta.duration_ms += elapsed_ms;

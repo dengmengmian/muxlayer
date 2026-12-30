@@ -55,25 +55,6 @@ const MAX_NODES: usize = 1_000_000;
 
 const PROGRESS_EVERY: u64 = 512;
 
-const PACKAGE_EXTENSIONS: &[&str] = &[
-    "app",
-    "framework",
-    "bundle",
-    "plugin",
-    "kext",
-    "appex",
-    "xcodeproj",
-    "xcworkspace",
-    "photoslibrary",
-    "rtfd",
-    "logicx",
-    "band",
-    "imovielibrary",
-    "tvlibrary",
-    "fcpbundle",
-    "scn",
-];
-
 const DEV_MARKERS: &[&str] = &[
     "Cargo.toml",
     "package.json",
@@ -548,10 +529,7 @@ fn ext_of(name: &str) -> String {
 }
 
 pub fn is_package_name(name: &str) -> bool {
-    if let Some(ext) = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()) {
-        return PACKAGE_EXTENSIONS.contains(&ext.as_str());
-    }
-    false
+    crate::snapshot::is_package_dir_name(name)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -647,6 +625,7 @@ fn categorize_file(name: &str, ctx: PathCtx, in_dev_repo: bool, package_ext: boo
 
 struct WalkCtx<'a> {
     cancel: &'a dyn Fn() -> bool,
+    cancelled: bool,
     progress: &'a dyn Fn(DiskProgress),
     started: std::time::Instant,
     entries: u64,
@@ -798,6 +777,7 @@ fn walk_package(
     let mut stack: Vec<(PathBuf, PathCtx, bool)> = vec![(path.to_path_buf(), pctx, in_dev)];
     while let Some((dir, dctx, ddev)) = stack.pop() {
         if (ctx.cancel)() {
+            ctx.cancelled = true;
             break;
         }
         let rd = match fs::read_dir(&dir) {
@@ -813,6 +793,7 @@ fn walk_package(
         };
         for entry in rd {
             if (ctx.cancel)() {
+                ctx.cancelled = true;
                 break;
             }
             let Ok(entry) = entry else {
@@ -961,6 +942,7 @@ fn scan_dir_node(
     let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
     for entry in rd {
         if (ctx.cancel)() {
+            ctx.cancelled = true;
             break;
         }
         let Ok(entry) = entry else {
@@ -988,6 +970,7 @@ fn scan_dir_node(
     }
     for (p, child_name, meta) in entries {
         if (ctx.cancel)() {
+            ctx.cancelled = true;
             break;
         }
         if ctx.is_excluded(&p) {
@@ -1336,6 +1319,7 @@ pub fn scan_disk_scope(
     ]);
     let mut ctx = WalkCtx {
         cancel,
+        cancelled: false,
         progress,
         started,
         entries: 0,
@@ -1429,7 +1413,7 @@ pub fn scan_disk_scope(
                 (meta.dev(), meta.ino()),
                 true,
             );
-            cancelled = cancel();
+            cancelled = ctx.cancelled || cancel();
         } else if meta.is_file() {
             ctx.files_visited += 1;
             if meta.is_dataless() {
@@ -1443,6 +1427,12 @@ pub fn scan_disk_scope(
             node.categories[cat] = node.allocated_bytes;
             ctx.nodes.push(node);
         }
+    }
+    // Cancellation observed inside a root walk (including the last root of
+    // a multi-root scope) must always surface as a cancelled scan; otherwise a
+    // partial traversal would be reported as complete.
+    if !cancelled && (ctx.cancelled || cancel()) {
+        cancelled = true;
     }
     let root_node = ctx
         .nodes
@@ -1509,8 +1499,8 @@ pub fn scan_disk_scope(
                 duration_ms,
                 state,
                 root_names.clone(),
-                root_node.dir_count,
-                root_node.file_count,
+                dirs_enumerated,
+                files_visited,
                 total_allocated,
                 total_logical,
                 permission_denied,
@@ -1882,67 +1872,142 @@ pub fn splice_refreshed_subtree(
     if fresh.state != "completed" || fresh.nodes.is_empty() {
         return Err("重新扫描失败".to_string());
     }
-    let offset = snapshot.nodes.len();
-    let fresh_root = &fresh.nodes[fresh.root_id];
-    let old_root = target.clone();
-    let mut old_ids: Vec<usize> = Vec::new();
-    collect_descendants(snapshot, node_id, &mut old_ids);
-    old_ids.push(node_id);
-
-    // Splice ancestors' children: replace node_id in parent's children with
-    // the new root id.
-    let new_root_id = offset;
-    if let Some(parent_id) = old_root.parent {
-        if let Some(parent) = snapshot.nodes.get_mut(parent_id) {
-            if let Some(slot) = parent.children.iter_mut().find(|c| **c == node_id) {
-                *slot = new_root_id;
+    if fresh.root_id >= fresh.nodes.len() {
+        return Err("重新扫描失败".to_string());
+    }
+    let old_root = target;
+    let refreshed_was_root = node_id == snapshot.root_id;
+    let DiskScanSnapshot {
+        nodes: fresh_nodes,
+        root_id: fresh_root_id,
+        coverage: fresh_cov,
+        ..
+    } = fresh;
+    let mut new_root_id;
+    if refreshed_was_root {
+        // Refreshing the root replaces the whole navigation tree directly with
+        // the freshly scanned nodes (fresh is already owned): no second node
+        // array and no O(N) compaction pass.
+        let mut fresh_nodes = fresh_nodes;
+        fresh_nodes[fresh_root_id].id = fresh_root_id;
+        fresh_nodes[fresh_root_id].path = old_root.path.clone();
+        fresh_nodes[fresh_root_id].name = old_root.name.clone();
+        fresh_nodes[fresh_root_id].depth = old_root.depth;
+        fresh_nodes[fresh_root_id].parent = old_root.parent;
+        fresh_nodes[fresh_root_id].removed = false;
+        new_root_id = fresh_root_id;
+        snapshot.nodes = fresh_nodes;
+        snapshot.root_id = new_root_id;
+    } else {
+        let offset = snapshot.nodes.len();
+        new_root_id = offset;
+        let mut old_ids: Vec<usize> = Vec::new();
+        collect_descendants(snapshot, node_id, &mut old_ids);
+        old_ids.push(node_id);
+        // Splice ancestors' children: replace node_id in parent's children
+        // with the new root id.
+        if let Some(parent_id) = old_root.parent {
+            if let Some(parent) = snapshot.nodes.get_mut(parent_id) {
+                if let Some(slot) = parent.children.iter_mut().find(|c| **c == node_id) {
+                    *slot = new_root_id;
+                }
             }
         }
-    }
-    // Build ancestors list (parent chain, excluding replaced node).
-    let mut ancestor_ids = Vec::new();
-    let mut cur = old_root.parent;
-    while let Some(id) = cur {
-        ancestor_ids.push(id);
-        cur = snapshot.nodes.get(id).and_then(|n| n.parent);
-    }
-    let mut ancestors_mut: Vec<DiskNode> = ancestor_ids
-        .iter()
-        .filter_map(|id| snapshot.nodes.get(*id).cloned())
-        .collect();
-    let mut new_root_node = fresh_root.clone();
-    new_root_node.id = new_root_id;
-    new_root_node.parent = old_root.parent;
-    new_root_node.depth = old_root.depth;
-    new_root_node.path = old_root.path.clone();
-    new_root_node.name = old_root.name.clone();
-    apply_delta(&mut ancestors_mut, &old_root, &new_root_node);
-    for (aid, updated) in ancestor_ids.iter().zip(ancestors_mut) {
-        if let Some(a) = snapshot.nodes.get_mut(*aid) {
-            *a = updated;
+        // Build ancestors list (parent chain, excluding replaced node).
+        let mut ancestor_ids = Vec::new();
+        let mut cur = old_root.parent;
+        while let Some(id) = cur {
+            ancestor_ids.push(id);
+            cur = snapshot.nodes.get(id).and_then(|n| n.parent);
         }
-    }
-    // Mark old subtree removed.
-    for id in &old_ids {
-        if let Some(n) = snapshot.nodes.get_mut(*id) {
-            n.removed = true;
-            n.children.clear();
-            n.parent = None;
+        let mut ancestors_mut: Vec<DiskNode> = ancestor_ids
+            .iter()
+            .filter_map(|id| snapshot.nodes.get(*id).cloned())
+            .collect();
+        let mut new_root_node = fresh_nodes[fresh_root_id].clone();
+        new_root_node.id = new_root_id;
+        new_root_node.parent = old_root.parent;
+        new_root_node.depth = old_root.depth;
+        new_root_node.path = old_root.path.clone();
+        new_root_node.name = old_root.name.clone();
+        apply_delta(&mut ancestors_mut, &old_root, &new_root_node);
+        for (aid, updated) in ancestor_ids.iter().zip(ancestors_mut) {
+            if let Some(a) = snapshot.nodes.get_mut(*aid) {
+                *a = updated;
+            }
         }
-    }
-    // Append fresh nodes with remapped ids/parents/children.
-    for (i, n) in fresh.nodes.iter().enumerate() {
-        let mut nn = n.clone();
-        nn.id = offset + i;
-        nn.parent = if i == fresh.root_id {
-            old_root.parent
+        // Mark old subtree removed (tombstones filtered by views); the tree is
+        // compacted only when tombstones grow beyond a bounded budget.
+        for id in &old_ids {
+            if let Some(n) = snapshot.nodes.get_mut(*id) {
+                n.removed = true;
+                n.children.clear();
+                n.parent = None;
+            }
+        }
+        // Append fresh nodes with remapped ids/parents/children.
+        for (i, n) in fresh_nodes.iter().enumerate() {
+            let mut nn = n.clone();
+            nn.id = offset + i;
+            if i == fresh_root_id {
+                nn.parent = old_root.parent;
+                nn.path = old_root.path.clone();
+                nn.name = old_root.name.clone();
+                nn.depth = old_root.depth;
+            } else {
+                nn.parent = n.parent.map(|p| offset + p);
+                nn.depth = old_root.depth + n.depth;
+            }
+            nn.children = n.children.iter().map(|c| offset + c).collect();
+            nn.removed = false;
+            snapshot.nodes.push(nn);
+        }
+        let live_before = snapshot.coverage.tree_nodes_materialized as usize;
+        let live_after = live_before
+            .saturating_sub(old_ids.len())
+            .saturating_add(fresh_nodes.len());
+        let tomb_after = snapshot.nodes.len().saturating_sub(live_after);
+        // Adaptive compaction: small trees / high tombstone ratios keep the
+        // node array bounded, while a small refresh in a very large tree does
+        // not rewrite the whole node array.
+        let need_compact = snapshot.nodes.len() <= 4096
+            || tomb_after > 50_000
+            || tomb_after.saturating_mul(4) > live_after.max(1);
+        if need_compact {
+            let mut map = vec![usize::MAX; snapshot.nodes.len()];
+            let mut next = 0usize;
+            for (i, n) in snapshot.nodes.iter().enumerate() {
+                if !n.removed {
+                    map[i] = next;
+                    next += 1;
+                }
+            }
+            let mut live_nodes = Vec::with_capacity(next);
+            for n in snapshot.nodes.drain(..) {
+                if n.removed {
+                    continue;
+                }
+                let mut n = n;
+                let old_id = n.id;
+                n.id = map.get(old_id).copied().unwrap_or(usize::MAX);
+                n.parent = n
+                    .parent
+                    .and_then(|p| map.get(p).copied())
+                    .filter(|x| *x != usize::MAX);
+                n.children = n
+                    .children
+                    .iter()
+                    .filter_map(|c| map.get(*c).copied())
+                    .filter(|x| *x != usize::MAX)
+                    .collect();
+                live_nodes.push(n);
+            }
+            snapshot.nodes = live_nodes;
+            new_root_id = map[new_root_id];
+            snapshot.coverage.tree_nodes_materialized = snapshot.nodes.len() as u64;
         } else {
-            n.parent.map(|p| offset + p)
-        };
-        nn.depth = old_root.depth + n.depth;
-        nn.children = n.children.iter().map(|c| offset + c).collect();
-        nn.removed = false;
-        snapshot.nodes.push(nn);
+            snapshot.coverage.tree_nodes_materialized = live_after as u64;
+        }
     }
     if let Some(updated_root) = snapshot.nodes.get(new_root_id).cloned() {
         snapshot.total_allocated_bytes = snapshot
@@ -1965,7 +2030,7 @@ pub fn splice_refreshed_subtree(
             .inaccessible_dirs
             .saturating_sub(old_root.inaccessible_count)
             .saturating_add(updated_root.inaccessible_count);
-        if node_id == snapshot.root_id {
+        if refreshed_was_root {
             snapshot.total_dirs = updated_root.dir_count;
         } else {
             snapshot.total_dirs = snapshot
@@ -1974,19 +2039,26 @@ pub fn splice_refreshed_subtree(
                 .saturating_add(updated_root.dir_count);
         }
     }
+    if refreshed_was_root {
+        snapshot.coverage.tree_nodes_materialized = snapshot.nodes.len() as u64;
+    }
     // Coverage honesty after a partial refresh: exact discounted totals are
     // updated, baseline traversal counts stay on the baseline basis and are
     // disclosed via `totals_basis`. New partial coverage is merged, never
     // hidden.
-    let fresh_cov = &fresh.coverage;
     snapshot.coverage.total_allocated_bytes = snapshot.total_allocated_bytes;
     snapshot.coverage.total_logical_bytes = snapshot.total_logical_bytes;
     snapshot.coverage.totals_basis = "baseline_after_incremental_refresh".to_string();
-    snapshot.coverage.tree_truncated |= fresh_cov.tree_truncated;
-    snapshot.coverage.tree_nodes_omitted = snapshot
-        .coverage
-        .tree_nodes_omitted
-        .saturating_add(fresh_cov.tree_nodes_omitted);
+    if refreshed_was_root {
+        snapshot.coverage.tree_truncated = fresh_cov.tree_truncated;
+        snapshot.coverage.tree_nodes_omitted = fresh_cov.tree_nodes_omitted;
+    } else {
+        snapshot.coverage.tree_truncated |= fresh_cov.tree_truncated;
+        snapshot.coverage.tree_nodes_omitted = snapshot
+            .coverage
+            .tree_nodes_omitted
+            .saturating_add(fresh_cov.tree_nodes_omitted);
+    }
     if !fresh_cov.complete {
         snapshot.coverage.complete = false;
         if snapshot.coverage.partial_reason.is_none() {
@@ -2000,47 +2072,9 @@ pub fn splice_refreshed_subtree(
             .permission_groups
             .extend(fresh_cov.permission_groups.iter().cloned());
     }
-    let refreshed_was_root = node_id == snapshot.root_id;
-    // Compact removed slots (in-place move, small temporary index map only).
-    let mut map = vec![usize::MAX; snapshot.nodes.len()];
-    let mut next = 0usize;
-    for (i, n) in snapshot.nodes.iter().enumerate() {
-        if !n.removed {
-            map[i] = next;
-            next += 1;
-        }
-    }
-    let old_len = snapshot.nodes.len();
-    let mut live_nodes = Vec::with_capacity(next);
-    for n in snapshot.nodes.drain(..) {
-        if n.removed {
-            continue;
-        }
-        let mut n = n;
-        let old_id = n.id;
-        n.id = map.get(old_id).copied().unwrap_or(usize::MAX);
-        n.parent = n
-            .parent
-            .and_then(|p| map.get(p).copied())
-            .filter(|x| *x != usize::MAX);
-        n.children = n
-            .children
-            .iter()
-            .filter_map(|c| map.get(*c).copied())
-            .filter(|x| *x != usize::MAX)
-            .collect();
-        live_nodes.push(n);
-    }
-    let _ = old_len;
-    snapshot.nodes = live_nodes;
-    let remapped_root = map[new_root_id];
-    if refreshed_was_root {
-        snapshot.root_id = remapped_root;
-    }
-    snapshot.coverage.tree_nodes_materialized = snapshot.nodes.len() as u64;
     snapshot.refreshed_at_ms = Some(crate::util::now_ms());
     snapshot.version += 1;
-    Ok(remapped_root)
+    Ok(new_root_id)
 }
 
 /// Re-scan the subtree rooted at `node_id` and splice the fresh result into
