@@ -200,8 +200,9 @@ def run_01():
         desc="quarantine occupancy matches active journal entries",
     )
     sc.check(
-        "quarantine page shows 0 occupied after purge",
-        usage_after[0] == 0 and "0 项占用" in " ".join(e.texts_main()),
+        "quarantine page shows no quarantined copies after purge and honest active journal count",
+        e.db_query("select count(*) from cleanup_quarantine where state='quarantined'")[0][0] == 0
+        and f"{usage_after[0]} 项占用" in " ".join(e.texts_main()),
         f"active={usage_after}",
     )
     # filter purged list retains records

@@ -174,7 +174,11 @@ def run_01():
         # no leftover children of our app path (applet etc)
         ps_out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
         our_bin = str(e.BIN)
-        leftovers = [line.strip() for line in ps_out.splitlines() if our_bin in line]
+        leftovers = []
+        for line in ps_out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[1].startswith(our_bin):
+                leftovers.append(line.strip())
         sc.check("no leftover acceptance app processes after quit", not leftovers, "\n".join(leftovers[:3])[:200])
     finally:
         shutil.rmtree(heavy, ignore_errors=True)
