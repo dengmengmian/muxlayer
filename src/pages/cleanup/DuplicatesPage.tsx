@@ -69,7 +69,7 @@ export function DuplicatesPage() {
 
   useEffect(() => {
     clearPlanError();
-    void loadScope();
+    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
     void loadView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

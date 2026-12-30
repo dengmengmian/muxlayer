@@ -233,13 +233,20 @@ def run_01():
 
     # ---- cancel latency on a fresh scan ----
     S.goto_disk()
-    click_scan_any()
-    # find cancel button as soon as it appears
-    tclick = time.time()
+    click_scan_any(wait=0.0)
+    # wait for scanning UI/cancel button to appear (do not misread stale result)
     cancel_btn = None
+    tclick = time.time()
     deadline = time.time() + 5
+    last_joined = ""
     while time.time() < deadline:
         els = e.dump()
+        joined = " ".join(
+            (x.get("value") or x.get("title") or "")
+            for x in els
+            if x["role"] == "AXStaticText"
+        )
+        last_joined = joined
         cancel_btn = next(
             (
                 x
@@ -252,29 +259,35 @@ def run_01():
         )
         if cancel_btn:
             break
-        if "扫描覆盖报告" in main_texts() and "正在扫描" not in main_texts():
+        if "正在扫描" not in joined and "扫描覆盖报告" in joined and time.time() - tclick > 0.8:
             break
         time.sleep(0.02)
     cancel_result_ms = None
     if cancel_btn:
         t_c = time.time()
         h.click_el(cancel_btn, 0.02)
-        e.wait(
-            lambda: "正在扫描" not in main_texts(),
-            timeout=5,
-            interval=0.03,
-            desc="cancel settled",
-        )
+        def _cancel_settled():
+            els = e.dump()
+            joined = " ".join(
+                (x.get("value") or x.get("title") or "")
+                for x in els
+                if x["role"] == "AXStaticText"
+            )
+            if "正在扫描" in joined:
+                return None
+            return joined
+        settled = e.wait(_cancel_settled, timeout=5, interval=0.03, desc="cancel settled")
         cancel_result_ms = (time.time() - t_c) * 1000.0
         sc.check("scan cancel UI settles <= 1000ms", cancel_result_ms <= 1000, f"cancel={cancel_result_ms:.0f}ms")
         sc.check(
             "cancelled scan reports cancelled/partial state (not silent success)",
-            "已取消" in main_texts() or "部分结果" in main_texts() or "cancelled" in main_texts().lower(),
-            main_texts()[:160],
+            "已取消" in settled or "部分结果" in settled or "cancelled" in settled.lower(),
+            settled[:200],
         )
     else:
         # Do not invent a PASS when cancellation was not actually exercised.
         sc.note("cancel_not_observed_scan_completed_too_fast", round((time.time() - tclick) * 1000.0, 1))
+        sc.note("cancel_debug_joined", last_joined[:400])
 
     # ---- search/filter interaction responsiveness on large page ----
     S.goto_large()

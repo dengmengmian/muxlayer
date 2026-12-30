@@ -89,7 +89,7 @@ export function DiskAnalysisPage() {
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
-    void loadScope();
+    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
     void loadState();
   }, [loadScope, loadState]);
 
