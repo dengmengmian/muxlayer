@@ -36,6 +36,8 @@ def external_muxlayer_pids():
         cmd = parts[1]
         if "/MuxLayer-cleanup-r7/" in cmd:
             continue
+        if _r.e.BIN and str(_r.e.BIN) in cmd:
+            continue
         if "/Contents/MacOS/MuxLayer" in cmd:
             pids.append(pid)
     return pids
