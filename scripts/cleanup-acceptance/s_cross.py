@@ -11,6 +11,7 @@ import r3e2e as e  # noqa: E402
 import s_r3 as h  # noqa: E402
 import s_r5_large as L  # noqa: E402
 import s_r5_dupes as D  # noqa: E402
+import r7scope as q  # noqa: E402
 
 CROSS = e.LAB / "lab/scan/cross"
 
@@ -33,11 +34,7 @@ def make_fixture():
 
 
 def remove_all_roots():
-    for _ in range(10):
-        btns = [x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and "移除扫描目录" in (x.get("title") or "")]
-        if not btns:
-            break
-        h.click_el(btns[0], 0.4)
+    q.remove_all_dirs()
 
 
 def click_stale_rescan():
@@ -62,12 +59,7 @@ def run_01():
     make_fixture()
     # ---------- Large scan of cross fixture ----------
     L.goto_large()
-    remove_all_roots()
-    fld = L.find_field("输入要扫描的目录路径")
-    h.click_el(fld, 0.2)
-    e.fill_focused(str(CROSS))
-    time.sleep(0.3)
-    h.click_el(h.wait_button("添加路径", exact=True), 0.5)
+    q.set_scope_directories([CROSS], kind="large")
     L.set_threshold(1)
     L.start_large_scan()
     rows = [r["title"] for r in L.rows()]
@@ -75,12 +67,11 @@ def run_01():
     sc.check("active-build-like target artifact never offered by large module", "artifact.bin" not in h.ax_blob() and "node_modules" not in h.ax_blob(), "")
     # ---------- Duplicate scan of cross fixture ----------
     D.goto_dupes()
-    remove_all_roots()
-    D.add_root(CROSS)
+    q.set_scope_directories([CROSS], kind="dupes")
     D.set_min_mb(0)
     D.start_scan()
     blob = h.ax_blob()
-    sc.check("duplicate scan groups identical x.bin and y.bin", "a/x.bin" in blob and "b/y.bin" in blob and "共 2 项" in blob or "2 份" in " ".join(e.texts_main()), "")
+    sc.check("duplicate scan groups identical x.bin and y.bin", "a/x.bin" in blob and "b/y.bin" in blob and ("共 2 项" in blob or "2 份" in " ".join(e.texts_main())), "")
     sc.check("duplicate scan skips target/.git/node_modules contents", "proj/target" not in blob and "proj/.git" not in blob and "proj/node_modules" not in blob, "")
     # ---------- Large module moves x.bin; duplicate view becomes stale ----------
     L.goto_large()
@@ -104,7 +95,7 @@ def run_01():
     e.shot("CROSS-01", "dupes-stale-after-large", note="Duplicate view from another module shown stale; plan disabled", expected="Stale banner, disabled plan", actual="")
     click_stale_rescan()
     blob2 = h.ax_blob()
-    sc.check("duplicates rescan after cross-module quarantine finds no identical pair", "x.bin" not in blob2 and "y.bin" not in blob2 or "未发现内容完全相同的重复文件" in " ".join(e.texts_main()), " | ".join(e.texts_main()[15:25])[:180])
+    sc.check("duplicates rescan after cross-module quarantine finds no identical pair", "a/x.bin" not in blob2 and "b/y.bin" not in blob2 and ("未发现内容完全相同的重复文件" in " ".join(e.texts_main()) or "共 0 项" in " ".join(e.texts_main()) or "0 组" in " ".join(e.texts_main())), " | ".join(e.texts_main()[15:25])[:180])
     # large rescan sees y only
     L.goto_large()
     L.set_threshold(1)
@@ -180,8 +171,8 @@ def run_01():
     xr2 = next((r for r in L.rows() if r["title"] == "x.bin"), None)
     sc.check("large rescan makes x.bin selectable again", xr2 is not None and xr2["enabled"], "")
     # cleanup roots + fixture
+    D.goto_dupes()
     remove_all_roots()
-    D.goto_dupes(); remove_all_roots()
     shutil.rmtree(CROSS, ignore_errors=True)
     sc.check("cross-module fixture cleaned after verification (no user data touched)", not CROSS.exists(), "")
     return sc.finish()

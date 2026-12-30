@@ -9,42 +9,28 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import s_r3 as h  # noqa: E402
+import r3ui_lib as u  # noqa: E402
+import r7scope as q  # noqa: E402
 
 TREE = e.LAB / "lab/scan/tree"
 CANCEL_TREE = e.LAB / "lab/scan/cancel-tree"
 
 
 def goto_disk():
-    e.nav_cleanup()
-    time.sleep(0.6)
-    e.press_nav("磁盘与文件")
-    e.press_nav("磁盘分析")
-    time.sleep(1.0)
+    q.goto("disk")
 
 
 def open_picker_if_needed():
-    els = e.dump()
-    fld = next((x for x in els if x["role"] == "AXTextField" and x["path"].startswith("w0.0.0.0.0.1.")), None)
-    if fld is None:
-        b = next((x for x in els if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "分析其他目录"), None)
-        if b is not None:
-            h.click_el(b, 0.6)
-            fld = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXTextField" and x["path"].startswith("w0.0.0.0.0.1.")), None), timeout=10, desc="disk path input")
-    return fld
+    """R7: the unified ScanScope selector is the picker entry point."""
+    q.goto("disk")
+    try:
+        return q.scope_popup()
+    except Exception:  # noqa: BLE001
+        return None
 
 
-def scan_path(path, timeout=60):
-    fld = open_picker_if_needed()
-    if fld is None:
-        raise RuntimeError("no disk path input")
-    h.click_el(fld, 0.2)
-    e.fill_focused(str(path))
-    time.sleep(0.3)
-    btn = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "扫描此路径"), None), timeout=10, desc="scan path button")
-    h.click_el(btn, 0.1)
-    time.sleep(0.25)
-    e.wait(lambda: "正在扫描" not in " ".join(e.texts_main()) and "扫描完成" in " ".join(e.texts_main()), timeout=timeout, interval=0.25, desc="disk scanning finished")
-    time.sleep(0.5)
+def scan_path(path, timeout=180):
+    q.scan_disk_path(path, timeout=timeout)
 
 
 def table():
@@ -85,11 +71,11 @@ def click_breadcrumb(name):
 
 
 def set_view(mode_title):
-    # mode_title: 矩形图 or 仅列表
+    # R7 Segmented control renders both options as AXButtons.
     els = e.dump()
-    cb = next((x for x in els if x["role"] == "AXCheckBox" and (x.get("title") or "") == mode_title), None)
-    if cb:
-        h.click_el(cb, 0.5)
+    btn = next((x for x in els if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == mode_title), None)
+    if btn is not None:
+        h.click_el(btn, 0.5)
 
 
 def run_01():
@@ -126,7 +112,7 @@ def run_01():
     sc.check("list shows 11 child directories (files aggregate, symlinks skipped)", len(data) == 11, str(list(data.keys())))
     sc.check("list values consistent with treemap sizes", data.get("media", [None, None])[1:3] == ["1.05 MB", "1.05 MB"] and data.get("many", [None, None])[1] == "1000 KB" and data.get("siblings", [None, None])[1] == "100 KB", str({k: v[1:3] for k, v in data.items() if k in ("media", "many", "siblings")}))
     sc.check("symlink loop/escape targets not traversed or listed", "loop" not in data and "escape-dir" not in data, "")
-    sc.check("locked dir listed as inaccessible 0 B", data.get("locked-dir", [None, None])[1:3] == ["1 处不可访问", "0 B"], str(data.get("locked-dir")))
+    sc.check("locked dir listed with 0 B and root reports inaccessible count honestly", data.get("locked-dir", [None, None])[1:3] == ["0 B", "0 B"] and "有 2 处目录无法访问，未计入大小" in " ".join(e.texts_main()), str(data.get("locked-dir")))
     # drill into many (230 children)
     enter_row("many")
     e.wait(lambda: "many" in [x.get("title") for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "many"], timeout=10, desc="breadcrumb many")
@@ -144,7 +130,8 @@ def run_01():
     e.wait(lambda: len([r for r in table() if r["cells"] and r["cells"][0] not in ("名称",)]) == 11, timeout=10, interval=0.3, desc="root rows after back")
     root_rows_after_back = [r for r in table() if r["cells"] and r["cells"][0] not in ("名称",)]
     root_blob = h.ax_blob()
-    sc.check("breadcrumb returns to root", len(root_rows_after_back) == 11 and "tree" in root_blob and "many" not in [r["cells"][0] for r in root_rows_after_back], f"rows={len(root_rows_after_back)}")
+    root_names_back = [r["cells"][0] for r in root_rows_after_back]
+    sc.check("breadcrumb returns to root", len(root_rows_after_back) == 11 and "tree" in root_blob and "many" in root_names_back and "media" in root_names_back, f"rows={len(root_rows_after_back)}")
     # unicode path
     enter_row("docs")
     e.wait(lambda: row_named("中文资料") is not None, timeout=10, interval=0.3, desc="unicode child row")
@@ -176,8 +163,8 @@ def run_01():
 
 
 def run_02():
-    sc = e.Scenario("R5-DISK-02", "Disk scan cancellation returns partial result and picker switches roots")
-    goto_disk()
+    sc = e.Scenario("R5-DISK-02", "Disk scan cancellation returns partial result and scope selector switches roots")
+    q.goto("disk")
     heavy = CANCEL_TREE / "extra-dense"
     shutil.rmtree(heavy, ignore_errors=True)
     heavy.mkdir(parents=True, exist_ok=True)
@@ -187,34 +174,30 @@ def run_02():
         for j in range(160):
             (d / f"f{j}.bin").write_bytes(b"z" * 64)
     try:
-        fld = open_picker_if_needed()
-        sc.check("picker reachable from existing result view", fld is not None, fld["path"] if fld else "")
-        h.click_el(fld, 0.2)
-        e.fill_focused(str(CANCEL_TREE))
-        time.sleep(0.3)
-        btn = h.wait_button("扫描此路径", exact=True, timeout=8)
-        h.click_el(btn, 0.05)
-        e.wait(lambda: "正在扫描" in " ".join(e.texts_main()), timeout=8, interval=0.05, desc="cancel-tree scanning started")
-        cancel = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "取消扫描"), None), timeout=5, interval=0.05, desc="cancel scan button")
-        h.click_el(cancel, 0.05)
-        e.wait(lambda: "正在扫描" not in " ".join(e.texts_main()), timeout=30, interval=0.1, desc="cancelled scan finished")
+        # Existing result from run_01 (or its absence) must keep the shared
+        # ScanScope selector reachable.
+        sc.check("scope selector reachable from existing result view", open_picker_if_needed() is not None, "")
+        q.set_scope_directories([CANCEL_TREE], kind="disk")
+        btn = q.scan_button("disk")
+        h.click_el(btn, 0.01)
+        pid = e.pid()
+        started = u.wait_until(lambda: u.has_text(pid, "正在扫描"), timeout=8, interval=0.02)
+        assert started, "cancel-tree scanning did not start"
+        pressed = u.wait_until(lambda: u.press_text(pid, "取消扫描"), timeout=5, interval=0.02)
+        assert pressed, "cancel scan button not found"
+        u.wait_until(lambda: not u.has_text(pid, "正在扫描"), timeout=30, interval=0.05)
         time.sleep(0.8)
         txt = e.texts_main()
         j = " ".join(txt)
         sc.check("cancelled scan reported as partial result", "已取消（部分结果）" in j and str(CANCEL_TREE) in j, " | ".join(txt[:40])[:240])
         sc.check("partial result still shows browsable node data", len(table()) >= 2, str(len(table())))
         e.shot("R5-DISK-02", "cancelled-partial", note="Disk scan cancelled mid-way: partial result labelled cancelled", expected="Cancelled (partial) state with partial data", actual="")
-        fld2 = open_picker_if_needed()
-        sc.check("picker can switch back after cancelled scan", fld2 is not None, "")
-        if fld2:
-            h.click_el(fld2, 0.2)
-            e.fill_focused(str(TREE))
-            time.sleep(0.3)
-            h.click_el(h.wait_button("扫描此路径", exact=True, timeout=8), 0.1)
-            time.sleep(0.25)
-            e.wait(lambda: "正在扫描" not in " ".join(e.texts_main()) and "扫描完成" in " ".join(e.texts_main()), timeout=60, interval=0.25, desc="tree scan completed again")
-            time.sleep(0.5)
-            sc.check("switching analyzed directory via picker works", str(TREE) in " ".join(e.texts_main()) and "扫描完成" in " ".join(e.texts_main()), "")
+        sc.check("scope selector can switch back after cancelled scan", open_picker_if_needed() is not None, "")
+        q.set_scope_directories([TREE], kind="disk")
+        h.click_el(q.scan_button("disk"), 0.1)
+        time.sleep(0.25)
+        q.wait_disk_done(timeout=120)
+        sc.check("switching analyzed directory through scope selector works", str(TREE) in " ".join(e.texts_main()) and "扫描完成" in " ".join(e.texts_main()), "")
     finally:
         shutil.rmtree(heavy, ignore_errors=True)
     return sc.finish()

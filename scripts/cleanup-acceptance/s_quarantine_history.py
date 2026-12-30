@@ -120,7 +120,8 @@ def run_01():
     htxt2 = " ".join(e.texts_main())
     db_after = e.db_query("select count(*) from cleanup_history")[0][0]
     sc.check("history persists across restart with same record count", db_after == hist_count and "清空隔离区" in h.ax_blob() and "清理历史" in htxt2, f"count={hist_count} db_after={db_after}")
-    e.press_nav("隔离区"); time.sleep(0.8)
+    e.press_nav("隔离区")
+    e.wait(lambda: "0 项占用" in " ".join(e.texts_main()), timeout=10, interval=0.3, desc="quarantine zero occupied after restart")
     sc.check("quarantine remains empty after restart", "0 项占用" in " ".join(e.texts_main()), "")
     e.shot("Q-01", "restart-persisted", note="History and quarantine state persisted across app restart", expected="Same records, empty quarantine", actual="")
     # settings persist: verify custom settings from DB still loaded in Settings UI

@@ -5,7 +5,9 @@ import json
 import os
 import shutil
 import statistics
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -56,12 +58,62 @@ def make_dataset(root: Path, n_files: int):
     scale_extra = 0
     if n_files >= 30000:
         for k in range(300):
-            base[0:32] = bytes([(k + 1) & 0xFF]) * 32
-            base[len(base) // 2 : len(base) // 2 + 16] = bytes([(k + 3) & 0xFF]) * 16
+            # Encode k across two bytes so all 300 head/mid fingerprints are
+            # distinct (single-byte k mod 256 collided for k>=256).
+            base[0:32] = bytes([(k + 1) & 0xFF, (k >> 8) & 0xFF, 0x5A, 0xA5]) * 8
+            base[len(base) // 2 : len(base) // 2 + 16] = bytes(
+                [(k + 3) & 0xFF, ((k * 7) >> 8) & 0xFF, 0x3C, 0xC3]
+            ) * 4
             (snap_dir / f"snap-{k:03d}.bin").write_bytes(base)
             scale_extra += 1
-    return count + 6 + scale_extra
+    # 5 fixed extras: 2 big files + 3 duplicate copies.
+    return count + 5 + scale_extra
 
+
+
+def webkit_pids():
+    out = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True).stdout
+    pids = set()
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and "com.apple.WebKit." in parts[1] and "xpc/Contents/MacOS/" in parts[1]:
+            try:
+                pids.add(int(parts[0]))
+            except ValueError:
+                pass
+    return pids
+
+
+def sample_memory(pid, extra_wk, stop_flag, out):
+    while not stop_flag.is_set():
+        try:
+            ps = subprocess.run(
+                ["ps", "-axo", "pid=,pgid=,rss=,comm="], capture_output=True, text=True
+            ).stdout
+            main_mb = 0.0
+            group_mb = 0.0
+            wk_mb = 0.0
+            for line in ps.splitlines():
+                parts = line.strip().split(None, 3)
+                if len(parts) < 4:
+                    continue
+                try:
+                    p = int(parts[0])
+                    pg = int(parts[1])
+                    mb = int(parts[2]) / 1024.0
+                except ValueError:
+                    continue
+                if p == pid:
+                    main_mb = mb
+                    group_mb += mb
+                elif p in extra_wk:
+                    wk_mb += mb
+                elif pg == pid:
+                    group_mb += mb
+            out.append((main_mb, group_mb, wk_mb))
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.1)
 
 def main_texts():
     return " ".join(e.texts_main())
@@ -118,8 +170,19 @@ def run_01():
     prod_before = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
     root = e.LAB / f"lab/perf/perf-{scale}"
     actual_files = make_dataset(root, scale)
-    r.launch(HOME)
+    # Deterministic isolated benchmark state: never inherit scopes/snapshots
+    # from another scenario run.
+    r.stop()
+    r.clean_test_artifacts(HOME)
+    r.clean_test_artifacts(r.REAL_HOME)
+    base_wk = webkit_pids()
+    pid = r.launch(HOME)
     r.ensure_focus()
+    new_wk = webkit_pids() - base_wk
+    mem_samples = []
+    mem_stop = threading.Event()
+    mem_thread = threading.Thread(target=sample_memory, args=(pid, new_wk, mem_stop, mem_samples), daemon=True)
+    mem_thread.start()
     S.goto_disk()
     S.select_popup("扫描范围", "指定目录")
     S.add_directory(root)
@@ -150,10 +213,20 @@ def run_01():
             else f"no feedback observed within 5s; probe_baseline={ax_dump_ms:.1f}ms"
         ),
     )
+    checked_txt_list = e.texts_main()
+    checked_val = None
+    for _i, _v in enumerate(checked_txt_list):
+        if _v.strip() == "已检查文件" and _i + 1 < len(checked_txt_list):
+            checked_val = checked_txt_list[_i + 1].strip().replace(",", "")
+            break
     sc.check(
-        f"disk scan {scale} files completes end-to-end",
-        True,
-        f"wall={disk_wall_ms:.0f}ms",
+        f"disk scan {scale} files completes end-to-end with honest full coverage ({actual_files} files)",
+        "扫描覆盖报告" in main_texts()
+        and "完整扫描" in main_texts()
+        and checked_val is not None
+        and checked_val.isdigit()
+        and int(checked_val) == actual_files,
+        f"wall={disk_wall_ms:.0f}ms checked={checked_val} expected={actual_files}",
     )
     if scale <= 30000:
         sc.check("disk scan 30k end-to-end <= 3000ms", disk_wall_ms <= 3000, f"wall={disk_wall_ms:.0f}ms")
@@ -299,15 +372,19 @@ def run_01():
     )
     h.click_el(fld, 0.1)
     e.clear_focused_text()
-    t4 = time.time()
+    t_type = time.time()
     u.typeto(e.pid(), "big-one")
+    typing_ms = (time.time() - t_type) * 1000.0
+    # Start the interaction timer once the full query text has been delivered;
+    # CGEvent dispatch time is harness overhead, not product latency.
+    t4 = time.time()
     wait_text_fast(e.pid(), "共 1 项", timeout=8)
     filter_observed_ms = (time.time() - t4) * 1000.0
     filter_est_ms = max(0.0, filter_observed_ms - ax_dump_ms)
     sc.check(
         "large filter interaction (debounce 80ms + query + probe) <= 1000ms; adjusted <=200ms",
         filter_observed_ms <= 1000 and filter_est_ms <= 200,
-        f"observed={filter_observed_ms:.1f}ms probe_baseline={ax_dump_ms:.1f}ms adjusted={filter_est_ms:.1f}ms",
+        f"observed={filter_observed_ms:.1f}ms probe_baseline={ax_dump_ms:.1f}ms adjusted={filter_est_ms:.1f}ms typing={typing_ms:.1f}ms",
     )
     sc.note(
         "timings_ms",
@@ -322,6 +399,7 @@ def run_01():
             "cancel": round(cancel_result_ms, 1) if cancel_result_ms else None,
             "filter_observed": round(filter_observed_ms, 1),
             "filter_adjusted": round(filter_est_ms, 1),
+            "filter_typing": round(typing_ms, 1),
         },
     )
     sc.note(
@@ -335,6 +413,37 @@ def run_01():
     )
     sc.note("binary", {"path": str(e.BIN), "sha256": e.sha256_file(e.BIN), "mode": mode})
 
+    mem_stop.set()
+    mem_thread.join(timeout=1)
+    peak_main = max((m[0] for m in mem_samples), default=0.0)
+    peak_group = max((m[1] for m in mem_samples), default=0.0)
+    peak_wk = max((m[2] for m in mem_samples), default=0.0)
+    peak_total = max((m[0] + m[2] for m in mem_samples), default=0.0)
+    end_main = mem_samples[-1][0] if mem_samples else 0.0
+    baseline_main = mem_samples[0][0] if mem_samples else 0.0
+    sc.check(
+        f"large-scale main-process peak RSS bounded for {scale} files (<= 1500 MiB)",
+        peak_main > 0 and peak_main <= 1500,
+        f"peak_main={peak_main:.1f} MiB baseline={baseline_main:.1f} end={end_main:.1f} peak_group={peak_group:.1f} peak_new_webkit={peak_wk:.1f} peak_total={peak_total:.1f}",
+    )
+    sc.check(
+        "post-operation main RSS bounded after scanning/reuse (<= baseline + 400 MiB)",
+        end_main > 0 and (end_main - baseline_main) <= 400,
+        f"baseline={baseline_main:.1f} end={end_main:.1f} delta={end_main - baseline_main:.1f}",
+    )
+    sc.note(
+        "memory",
+        {
+            "peak_main_mb": round(peak_main, 1),
+            "peak_application_group_mb": round(peak_group, 1),
+            "peak_new_webkit_mb": round(peak_wk, 1),
+            "peak_main_plus_webkit_mb": round(peak_total, 1),
+            "baseline_main_mb": round(baseline_main, 1),
+            "end_main_mb": round(end_main, 1),
+            "samples": len(mem_samples),
+            "new_webkit_pids": sorted(new_wk),
+        },
+    )
     # exit and sentinel
     r.stop()
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))

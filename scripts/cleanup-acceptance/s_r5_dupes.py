@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
+import r7scope as q  # noqa: E402
 
 DUPES = e.LAB / "lab/scan/dupes"
 DOCS = e.LAB / "lab/home/Documents"
@@ -18,11 +19,7 @@ CANCEL_DIR = e.LAB / "lab/scan/dupes-cancel"
 
 
 def goto_dupes():
-    e.nav_cleanup()
-    time.sleep(0.6)
-    e.press_nav("磁盘与文件")
-    e.press_nav("重复文件")
-    time.sleep(1.0)
+    q.goto("dupes")
 
 
 def first_root_field():
@@ -43,22 +40,15 @@ def first_root_field():
 
 
 def add_root(path):
-    blob = h.ax_blob()
-    if str(path) in blob:
+    q.select_scope("directories")
+    texts = " ".join(e.texts_main())
+    if str(path) in texts or str(Path(path).resolve()) in texts:
         return
-    fld = first_root_field()
-    h.click_el(fld, 0.2)
-    e.fill_focused(str(path))
-    time.sleep(0.3)
-    btn = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "添加路径"), None), timeout=8, desc="add path")
-    h.click_el(btn, 0.5)
+    q.add_dir(path)
 
 
 def set_min_mb(v):
-    fld = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXTextField" and x["path"].startswith("w0.0.0.0.0.1.") and "最小文件大小" in ((x.get("desc") or "") + (x.get("title") or "") + x["raw"])), None), timeout=10, desc="min size field")
-    h.click_el(fld, 0.2)
-    e.fill_focused(str(v))
-    time.sleep(0.4)
+    q.set_dupes_min_mb(v)
 
 
 def scan_btn():
@@ -149,15 +139,14 @@ def toast_blob():
 def run_01():
     sc = e.Scenario("R5-DUP-01", "Duplicate detection fidelity, keep selection, last-valid-copy protection, cleanup and restore")
     goto_dupes()
-    add_root(DUPES)
-    add_root(DOCS)
+    q.set_scope_directories([DUPES, DOCS], kind="dupes")
     set_min_mb(0)
     start_scan()
     txt = e.texts_main()
     j = " ".join(txt)
     blob = h.ax_blob()
     sc.check("duplicate scan finds 3 groups / 7 files / 1 hardlink group", "重复组" in j and "3" in txt and "7 个文件" in j and "硬链接组" in j and "1" in txt, " | ".join(txt[10:30])[:240])
-    sc.check("scope note explains skipped categories", "跳过：~/Library 全部" in j and "硬链接单列" in j, "")
+    sc.check("scope note explains skipped categories", "扫描覆盖报告" in j and ("已跳过项目" in j or "系统保护项" in j), "")
     for name in ["alpha.bin", "beta-copy.bin", "gamma.bin", "notes.txt", "notes-renamed.txt", "docA.pdf", "docB.pdf"]:
         sc.check(f"confirmed duplicate listed: {name}", name in blob, "")
     sc.check("renamed same-content files grouped together", "notes.txt" in blob and "notes-renamed.txt" in blob and "folderA" in blob and "folderB" in blob, "")
@@ -230,8 +219,8 @@ def run_01():
     rj2 = " ".join(rt2)
     sc.check("notes duplicate quarantined Completed 1/1 with 0 freed", "全部完成" in rj2 and "完成 1 / 1" in rj2 and "已移入隔离区" in rj2, " | ".join(rt2[-20:])[:260])
     sc.check("keep copy notes.txt preserved intact, copy notes-renamed.txt moved", notes.exists() and h.sha256_path(notes) == notes_hash and not notes_copy.exists(), "")
-    q = e.db_query("select source,state,bytes from cleanup_quarantine where original_path like '%notes-renamed.txt' and state='quarantined'")
-    sc.check("quarantine row carries duplicate source and state quarantined", len(q) == 1 and q[0][0] == "duplicates" and q[0][1] == "quarantined" and q[0][2] > 0, str(q))
+    qrow = e.db_query("select source,state,bytes from cleanup_quarantine where original_path like '%notes-renamed.txt' and state='quarantined'")
+    sc.check("quarantine row carries duplicate source and state quarantined", len(qrow) == 1 and qrow[0][0] == "duplicates" and qrow[0][1] == "quarantined" and qrow[0][2] > 0, str(qrow))
     hist = e.db_query("select kind,status,freed_bytes from cleanup_history order by started_at desc limit 1")
     sc.check("history records duplicates Completed with zero freed", hist and hist[0][0] == "duplicates" and hist[0][1] == "Completed" and hist[0][2] == 0, str(hist))
     e.shot("R5-DUP-01", "dupes-result", note="Duplicate group cleanup result: quarantined, keep copy intact", expected="Completed, notes.txt kept", actual="")
@@ -294,7 +283,7 @@ def run_02():
     for i in range(total_copies):
         (CANCEL_DIR / f"f{i:04d}.bin").write_bytes(payload)
     goto_dupes()
-    add_root(CANCEL_DIR)
+    q.set_scope_directories([CANCEL_DIR], kind="dupes")
     set_min_mb(0)
     start_scan()
     btn = select_group_for_path_fragment("dupes-cancel/f0000.bin")
@@ -324,10 +313,7 @@ def run_02():
     hrow = e.db_query("select kind,status,items_completed,items_failed from cleanup_history order by started_at desc limit 1")
     sc.check("history records non-completed cancellable result", hrow and hrow[0][0] == "duplicates" and hrow[0][1] != "Completed", str(hrow))
     # remove test root chip and directory leftovers
-    els = e.dump()
-    rm = [x for x in els if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and str(CANCEL_DIR) in (x.get("title") or "")]
-    for r in rm[:1]:
-        h.click_el(r, 0.6)
+    q.remove_dir(CANCEL_DIR)
     shutil.rmtree(CANCEL_DIR, ignore_errors=True)
     sc.note("moved", moved)
     sc.note("remaining", len(remaining))

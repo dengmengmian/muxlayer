@@ -114,6 +114,10 @@ def run_01():
     )
     e.assert_test_isolation()
     prod_before = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
+    # Deterministic clean isolated app state before memory sampling.
+    r.stop()
+    r.clean_test_artifacts(HOME)
+    r.clean_test_artifacts(r.REAL_HOME)
     base_wk = webkit_pids()
     t0 = time.time()
     pid = r.launch(HOME, wait_ready=False)

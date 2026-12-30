@@ -206,6 +206,22 @@ build_rust(ws, ["build", "--tests", "--bins"])
 build_rust(ws, ["build", "--tests", "--bins", "--features", "extra"])
 run([str(ws / "target/debug/s1")])
 
+# plan-stale: tiny node project used for post-plan target-removal (DIR_CHANGED) checks
+p = ROOT_A / "plan-stale"
+write(p / "package.json", json.dumps({"name": "plan-stale", "version": "1.0.0", "private": True}) + "\n")
+write(p / "index.js", 'console.log("plan-stale-ok");\n')
+write(p / "node_modules/pkg/index.js", "module.exports = 1;\n")
+
+# slow build: real cargo build holds .cargo-lock long enough for concurrent-build tests
+p = ROOT_A / "slow-build"
+rust_pkg(p, "slowbuild", 'pub fn val() -> u32 { 8 }\n',
+         bins={"slowbuild": 'fn main() { println!("slowbuild-ok"); }\n'}, build_rs=True)
+write(p / "build.rs",
+      'fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(8));\n'
+      '    println!("cargo:rerun-if-changed=build.rs");\n}\n')
+build_rust(p, ["build"])
+run([str(p / "target/debug/slowbuild")])
+
 # pins: missing toolchain (no auto install) and conflicting pins
 p = ROOT_A / "rust-missing-pin"
 rust_pkg(p, "missingpin", 'pub fn v() -> u32 { 1 }\n', bins={"missingpin": 'fn main() { println!("missing"); }\n'})
@@ -246,6 +262,9 @@ for d in range(40):
 write(np_slow / "index.js", 'console.log("slow-ok");\n')
 
 py = ROOT_A / "python-app"
+# R7 current product contract requires a Python project marker
+# (pyproject/requirements/setup.py) to discover/clean venv & __pycache__.
+write(py / "pyproject.toml", '[project]\nname = "python-app"\nversion = "0.1.0"\n')
 write(py / "app.py", 'print("python-app-ok")\n')
 run([sys.executable, "-m", "venv", str(py / ".venv")], check=False)
 if not (py / ".venv/bin/python").exists():
@@ -313,10 +332,13 @@ def create_demo(repo: Path, prefix: str):
     # wt-regen: merged worktree with only rust target ignored
     wt = WT_BASE / f"{prefix}-regen"
     make_branch_worktree(repo, wt, "feature-regen", {
-        "regen/Cargo.toml": '[package]\nname = "regen"\nversion = "0.1.0"\nedition = "2021"\n',
-        "regen/src/main.rs": 'fn main() { println!("regen-ok"); }\n',
-    }, merge=True)
-    build_rust(wt / "regen", ["build"])
+        "Cargo.toml": '[package]\nname = "demo-regen"\nversion = "0.1.0"\nedition = "2021"\n',
+        "src/main.rs": 'fn main() { println!("regen-ok"); }\n',
+    }, merge=False)
+    build_rust(wt, ["build"])
+    git(["add", "Cargo.lock"], wt)
+    git(["commit", "-q", "-m", "feature-regen lock"], wt)
+    git(["merge", "--no-ff", "-q", "-m", "merge feature-regen", "feature-regen"], repo)
     # wt-env: merged branch + ignored .env (protected)
     wt = WT_BASE / f"{prefix}-env"
     make_branch_worktree(repo, wt, "feature-env", {"envfile.txt": "x\n"}, merge=True)

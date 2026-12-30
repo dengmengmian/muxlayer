@@ -11,17 +11,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
+import r7scope as q  # noqa: E402
 
 LARGE = e.LAB / "lab/scan/large"
 CANCEL_TREE = e.LAB / "lab/scan/cancel-tree"
 
 
 def goto_large():
-    e.nav_cleanup()
-    time.sleep(0.6)
-    e.press_nav("磁盘与文件")
-    e.press_nav("大文件")
-    time.sleep(1.0)
+    q.goto("large")
 
 
 def find_field(substr):
@@ -47,20 +44,11 @@ def clear_focused():
 
 
 def ensure_root_large():
-    blob = h.ax_blob()
-    if str(LARGE) not in blob:
-        fld = find_field("输入要扫描的目录路径")
-        h.click_el(fld, 0.2)
-        e.fill_focused(str(LARGE))
-        time.sleep(0.3)
-        h.click_el(h.wait_button("添加路径", exact=True), 0.5)
+    q.set_scope_directories([LARGE], kind="large")
 
 
 def set_threshold(mb):
-    fld = find_field("自定义阈值")
-    h.click_el(fld, 0.2)
-    e.fill_focused(str(mb))
-    time.sleep(0.45)
+    q.set_large_threshold(mb)
 
 
 def start_large_scan(timeout=120):
@@ -337,13 +325,7 @@ def run_02():
             with open(d / f"f{j}.bin", "wb") as fh:
                 fh.write(b"q" * 64)
     try:
-        fld = find_field("输入要扫描的目录路径")
-        h.click_el(fld, 0.2)
-        e.fill_focused(str(CANCEL_TREE))
-        time.sleep(0.3)
-        h.click_el(h.wait_button("添加路径", exact=True), 0.6)
-        time.sleep(0.4)
-        # remove extra 'large' root to keep only cancel-tree? not necessary; scanning both roots slows enough
+        q.set_scope_directories([CANCEL_TREE], kind="large")
         set_threshold(1)
         btns = [x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and any(k in (x.get("title") or "") for k in ["开始扫描", "重新扫描"])]
         btn = btns[0]
@@ -364,11 +346,7 @@ def run_02():
         e.shot("R5-LARGE-02", "cancelled-partial", note="Large scan cancelled; partial results banner shown", expected="Cancelled banner", actual="")
     finally:
         shutil.rmtree(heavy, ignore_errors=True)
-        # remove cancel-tree root chip(s) if present
-        els = e.dump()
-        rm_btns = [x for x in els if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and "移除" in (x.get("title") or "") and str(CANCEL_TREE) in (x.get("title") or "")]
-        for rb in rm_btns[:1]:
-            h.click_el(rb, 0.6)
+        q.remove_dir(CANCEL_TREE)
     return sc.finish()
 
 

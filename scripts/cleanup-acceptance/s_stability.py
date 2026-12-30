@@ -17,6 +17,8 @@ import s_r4 as R4  # noqa: E402
 import s_r5_disk as D  # noqa: E402
 import s_r5_large as L  # noqa: E402
 import s_r5_dupes as DUP  # noqa: E402
+import r7scope as q  # noqa: E402
+import r7lib as r  # noqa: E402
 
 HOME = e.LAB / "lab/home"
 CANCEL_TREE = e.LAB / "lab/scan/cancel-tree"
@@ -57,22 +59,7 @@ def relaunch(log_name="app-stability.log"):
         time.sleep(1.0)
     except Exception:  # noqa: BLE001
         pass
-    env = dict(os.environ)
-    env["HOME"] = str(HOME)
-    env["TMPDIR"] = str(e.LAB / "lab/tmp")
-    logf = open(e.EVID / log_name, "a")
-    proc = subprocess.Popen([str(e.BIN)], env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=str(e.ROOT), start_new_session=True)
-    e.PID_FILE.write_text(str(proc.pid))
-    end = time.time() + 40
-    while time.time() < end:
-        try:
-            els = u.parse_dump(proc.pid, 8, timeout=15)
-            if any((x.get("title") or "") in ("清理中心", "Cleanup Center") and x["role"] == "AXLink" for x in els):
-                return proc.pid
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(0.25)
-    raise RuntimeError("relaunch failed")
+    return r.launch(home=HOME)
 
 
 def make_heavy(root, dirs=60, files=10000):
@@ -88,11 +75,8 @@ def make_heavy(root, dirs=60, files=10000):
 
 
 def cancel_scan_once():
-    fld = D.open_picker_if_needed()
-    h.click_el(fld, 0.1)
-    e.fill_focused(str(CANCEL_TREE))
-    time.sleep(0.2)
-    btn = h.wait_button("扫描此路径", exact=True, timeout=8)
+    q.goto("disk")
+    btn = q.scan_button("disk")
     h.click_el(btn, 0.03)
     e.wait(lambda: "正在扫描" in " ".join(e.texts_main()), timeout=8, interval=0.03, desc="scan started")
     cancel = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXButton" and x["path"].startswith("w0.0.0.0.0.1.") and (x.get("title") or "") == "取消扫描"), None), timeout=5, interval=0.03, desc="cancel btn")
@@ -104,7 +88,11 @@ def cancel_scan_once():
 
 def run_01():
     sc = e.Scenario("STAB-01", "Short-cycle stability: repeated scans, cancellations, rapid page switches, quit during scan, resource release")
-    pid = e.current_pid()
+    try:
+        pid = e.current_pid()
+        os.kill(pid, 0)
+    except Exception:  # noqa: BLE001
+        pid = r.launch(home=HOME)
     base_rss = rss_mb(pid)
     base_fd = fd_count(pid)
     sc.note("baseline", {"rss_mb": base_rss, "fds": base_fd})
@@ -118,18 +106,17 @@ def run_01():
         smart_times.append((time.time() - t0) * 1000.0)
         sc.check(f"smart scan cycle {i+1}/5 completed with stable results", R4.smart_selected_count() is not None, f"selected={R4.smart_selected_count()}")
     # Repeated disk scans (cancel-tree full) x3
-    D.goto_disk()
+    q.set_scope_directories([CANCEL_TREE], kind="disk")
     disk_times = []
     for i in range(3):
         t0 = time.time()
-        D.scan_path(CANCEL_TREE, timeout=120)
+        h.click_el(q.scan_button("disk"), 0.1)
+        time.sleep(0.2)
+        q.wait_disk_done(timeout=120)
         disk_times.append((time.time() - t0) * 1000.0)
         sc.check(f"disk 30k scan cycle {i+1}/3 completed", "扫描完成" in " ".join(e.texts_main()), "")
     # Repeated large scans x3
-    L.goto_large()
-    if str(LARGE) not in h.ax_blob():
-        fld = L.find_field("输入要扫描的目录路径")
-        h.click_el(fld, 0.2); e.fill_focused(str(LARGE)); time.sleep(0.3); h.click_el(h.wait_button("添加路径", exact=True), 0.5)
+    q.set_scope_directories([LARGE], kind="large")
     L.set_threshold(1)
     large_times = []
     for i in range(3):
@@ -138,9 +125,7 @@ def run_01():
         large_times.append((time.time() - t0) * 1000.0)
         sc.check(f"large scan cycle {i+1}/3 completed", len(L.rows()) >= 1, f"rows={len(L.rows())}")
     # Repeated dupes scans x3
-    DUP.goto_dupes()
-    DUP.add_root(e.LAB / "lab/scan/dupes")
-    DUP.add_root(e.LAB / "lab/home/Documents")
+    q.set_scope_directories([e.LAB / "lab/scan/dupes", e.LAB / "lab/home/Documents"], kind="dupes")
     DUP.set_min_mb(0)
     dupes_times = []
     for i in range(3):
@@ -153,6 +138,9 @@ def run_01():
     cancel_lat = []
     try:
         D.goto_disk()
+        # The scope is shared across disk/large/dupes pages; restore the boosted
+        # cancel tree before the cancellation cycles.
+        q.set_scope_directories([CANCEL_TREE], kind="disk")
         for i in range(5):
             lat = cancel_scan_once()
             cancel_lat.append(round(lat, 1))
@@ -163,7 +151,7 @@ def run_01():
     # Rapid page switching
     e.nav_cleanup(); time.sleep(0.5)
     seq = [("清理", "概览"), ("清理", "智能清理"), ("应用", "软件卸载"), ("应用", "应用残留"), ("应用", "启动项"), ("磁盘与文件", "磁盘分析"), ("磁盘与文件", "大文件"), ("磁盘与文件", "重复文件"), ("管理", "隔离区"), ("管理", "历史"), ("管理", "设置")]
-    for r in range(2):
+    for _round in range(2):
         for grp, tab in seq:
             e.press_nav(grp, wait_after=0.15)
             e.press_nav(tab, wait_after=0.15)
@@ -176,12 +164,8 @@ def run_01():
     # Quit during active scan
     heavy = make_heavy(CANCEL_TREE, dirs=120, files=200)
     try:
-        D.goto_disk()
-        fld = D.open_picker_if_needed()
-        h.click_el(fld, 0.1)
-        e.fill_focused(str(CANCEL_TREE))
-        time.sleep(0.2)
-        h.click_el(h.wait_button("扫描此路径", exact=True), 0.03)
+        q.set_scope_directories([CANCEL_TREE], kind="disk")
+        h.click_el(q.scan_button("disk"), 0.03)
         e.wait(lambda: "正在扫描" in " ".join(e.texts_main()), timeout=8, interval=0.05, desc="long scan started")
         os.kill(pid, signal.SIGTERM)
         time.sleep(1.2)
