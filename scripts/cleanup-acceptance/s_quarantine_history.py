@@ -55,34 +55,137 @@ def run_01():
     active_before = e.db_query("select count(*), coalesce(sum(bytes),0) from cleanup_quarantine where state='quarantined'")[0]
     sc.check("active quarantined entries exist from previous scenarios", active_before[0] > 0 and active_before[1] > 0, str(active_before))
     e.shot("Q-01", "quarantine-before-purge", note="Quarantine with active entries before explicit permanent purge", expected="Active entries occupying disk", actual=f"count={active_before[0]} bytes={active_before[1]}")
-    sel_all = h.wait_button("全选可清空项", exact=True, timeout=10)
-    h.click_el(sel_all, 0.6)
-    e.wait(lambda: any(f"清空所选（{active_before[0]} 项" in (x.get("title") or "") for x in e.dump() if x["role"] == "AXButton"), timeout=10, interval=0.3, desc="purge button count")
-    purge_btn = next(x for x in e.dump() if x["role"] == "AXButton" and "清空所选（" in (x.get("title") or ""))
-    sc.check("select all purgeable selects all active entries", f"（{active_before[0]} 项" in (purge_btn.get("title") or ""), purge_btn.get("title"))
-    h.click_el(purge_btn, 1.0)
-    dlg = h.ax_blob()
-    sc.check("purge dialog warns permanent deletion and irreversible", "清空隔离区" in dlg and "永久删除" in dlg and "无法恢复" in dlg and "我确认永久删除所选隔离内容" in dlg, "")
-    confirm = next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "确认永久删除"), None)
-    sc.check("permanent delete button disabled until acknowledgement", confirm is not None and "en=0" in confirm["raw"], confirm["raw"][:120] if confirm else "")
-    ack = next((x for x in e.dump() if x["role"] == "AXCheckBox" and "我确认永久删除所选隔离内容" in ((x.get("title") or "") + (x.get("desc") or ""))), None)
-    sc.check("acknowledgement checkbox present", ack is not None, ack["path"] if ack else "")
-    if ack:
-        h.click_el(ack, 0.4)
-    confirm = next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "确认永久删除"), None)
-    sc.check("delete button enabled after acknowledgement", confirm is not None and "en=1" in confirm["raw"], confirm["raw"][:120] if confirm else "")
-    e.shot("Q-01", "purge-dialog", note="Purge confirmation dialog with acknowledgement checkbox before permanent deletion", expected="Irreversible warning, ack gate", actual="")
-    if confirm:
-        h.click_el(confirm, 0.2)
-    rt = h.wait_plan_result(120)
-    rj = " ".join(rt)
+    def selectable_checkboxes():
+        return [
+            x
+            for x in e.dump()
+            if x["role"] == "AXCheckBox"
+            and x["path"].startswith("w0.0.0.0.0.1.")
+            and x.get("enabled", True)
+        ]
+
+    rounds = 0
+    while True:
+        remaining = e.db_query("select count(*), coalesce(sum(bytes),0) from cleanup_quarantine where state='quarantined'")[0]
+        if remaining[0] == 0:
+            break
+        if rounds >= 15:
+            sc.check("quarantine purge batches terminate", False, f"rounds={rounds} remaining={remaining}")
+            break
+        # The quarantine view pages 200 entries at a time; load more pages until
+        # at least one purgeable checkbox is visible, then purge up to 200 items
+        # (safely below the backend 500-item single-plan cap).
+        sc_boxes = selectable_checkboxes()
+        for _ in range(30):
+            if sc_boxes:
+                break
+            more = next(
+                (
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and x["path"].startswith("w0.0.0.0.0.1.")
+                    and "加载更多" in (x.get("title") or "")
+                    and x.get("enabled", True)
+                ),
+                None,
+            )
+            if more is None:
+                break
+            h.click_el(more, 0.4)
+            time.sleep(0.4)
+            sc_boxes = selectable_checkboxes()
+        if not sc_boxes:
+            sc.check(f"quarantine purge round {rounds + 1} has visible purgeable entries", False, f"remaining={remaining}")
+            break
+        selectable_count = len(sc_boxes)
+        e.wait(
+            lambda: next(
+                (
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and (x.get("title") or "") == "全选可清空项"
+                    and x.get("enabled", True)
+                ),
+                None,
+            )
+            is not None,
+            timeout=10,
+            interval=0.25,
+            desc="select all enabled",
+        )
+        sel_all = next(
+            (
+                x
+                for x in e.dump()
+                if x["role"] == "AXButton"
+                and (x.get("title") or "") == "全选可清空项"
+                and x.get("enabled", True)
+            ),
+            None,
+        )
+        h.click_el(sel_all, 0.6)
+        purge_btn = e.wait(
+            lambda: next(
+                (
+                    x
+                    for x in e.dump()
+                    if x["role"] == "AXButton"
+                    and x["path"].startswith("w0.0.0.0.0.1.")
+                    and "清空所选（" in (x.get("title") or "")
+                    and x.get("enabled", True)
+                ),
+                None,
+            ),
+            timeout=10,
+            interval=0.3,
+            desc="purge button count",
+        )
+        m = re.search(r"清空所选（(\d+) 项", purge_btn.get("title") or "")
+        batch_n = int(m.group(1)) if m else 0
+        sc.check(
+            f"select all purgeable selects the loaded active page ({batch_n})",
+            batch_n == selectable_count and batch_n > 0 and batch_n <= 500,
+            f"round={rounds} batch={batch_n} visible={selectable_count} remaining={remaining[0]} title={purge_btn.get('title')}",
+        )
+        h.click_el(purge_btn, 1.0)
+        dlg = h.ax_blob()
+        if rounds == 0:
+            sc.check("purge dialog warns permanent deletion and irreversible", "清空隔离区" in dlg and "永久删除" in dlg and "无法恢复" in dlg and "我确认永久删除所选隔离内容" in dlg, "")
+            confirm = next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "确认永久删除"), None)
+            sc.check("permanent delete button disabled until acknowledgement", confirm is not None and "en=0" in confirm["raw"], confirm["raw"][:120] if confirm else "")
+            ack = next((x for x in e.dump() if x["role"] == "AXCheckBox" and "我确认永久删除所选隔离内容" in ((x.get("title") or "") + (x.get("desc") or ""))), None)
+            sc.check("acknowledgement checkbox present", ack is not None, ack["path"] if ack else "")
+            if ack:
+                h.click_el(ack, 0.4)
+            confirm = next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "确认永久删除"), None)
+            sc.check("delete button enabled after acknowledgement", confirm is not None and "en=1" in confirm["raw"], confirm["raw"][:120] if confirm else "")
+            e.shot("Q-01", "purge-dialog", note="Purge confirmation dialog with acknowledgement checkbox before permanent deletion", expected="Irreversible warning, ack gate", actual="")
+        else:
+            ack = next((x for x in e.dump() if x["role"] == "AXCheckBox" and "我确认永久删除所选隔离内容" in ((x.get("title") or "") + (x.get("desc") or ""))), None)
+            if ack:
+                h.click_el(ack, 0.4)
+            confirm = next((x for x in e.dump() if x["role"] == "AXButton" and (x.get("title") or "") == "确认永久删除"), None)
+        if confirm:
+            h.click_el(confirm, 0.2)
+        rt = h.wait_plan_result(120)
+        rj = " ".join(rt)
+        after_rows = e.db_query("select count(*) from cleanup_quarantine where state='quarantined'")[0][0]
+        sc.check(
+            f"purge batch {rounds + 1} completed permanently ({batch_n} items)",
+            "全部完成" in rj and "永久释放" in rj and after_rows == max(0, int(remaining[0]) - batch_n),
+            f"before={remaining[0]} after={after_rows} result={' | '.join([v for v in rt if any(k in v for k in ['完成', '永久', '隔离', '释放'])])[:240]}",
+        )
+        h.close_dialog_done()
+        rounds += 1
+        time.sleep(0.5)
     row_after = e.db_query("select count(*) from cleanup_quarantine where state='quarantined'")
-    sc.check("all quarantined entries purged in database", row_after[0][0] == 0, str(row_after))
-    freed_sum = e.db_query("select sum(freed_bytes) from cleanup_history where kind='quarantine_purge' order by started_at desc limit 1")[0][0]
-    sc.check("purge completes with permanent freed bytes and zero quarantined", "全部完成" in rj and "永久释放" in rj and bool(freed_sum) and freed_sum > 0, " | ".join([v for v in rt if any(k in v for k in ["完成", "永久", "隔离", "释放"])])[:280])
-    sc.check("history records quarantine_purge with freed bytes equal to purged size", freed_sum and freed_sum >= active_before[1], f"freed={freed_sum} before={active_before[1]}")
-    e.shot("Q-01", "purge-result", note="Quarantine purge result: permanent deletion and freed bytes", expected="Freed bytes > 0, nothing quarantined", actual=f"active_before={active_before}")
-    h.close_dialog_done()
+    sc.check("all quarantined entries purged in database", row_after[0][0] == 0, f"rounds={rounds} row={row_after}")
+    freed_sum = e.db_query("select sum(freed_bytes) from cleanup_history where kind='quarantine_purge'")[0][0]
+    sc.check("purge completes with permanent freed bytes and zero quarantined", rounds >= 1 and bool(freed_sum) and freed_sum > 0, f"rounds={rounds} freed={freed_sum}")
+    sc.check("history records quarantine_purge with freed bytes equal to purged size", bool(freed_sum) and freed_sum >= active_before[1], f"freed={freed_sum} before={active_before[1]}")
+    e.shot("Q-01", "purge-result", note="Quarantine purge result: permanent deletion and freed bytes", expected="Freed bytes > 0, nothing quarantined", actual=f"active_before={active_before} rounds={rounds}")
 
     def active_usage():
         return e.db_query(

@@ -674,15 +674,36 @@ def run_08():
     extra_app = extra_root / "ExtraApp.app"
     goto_cleanup_settings()
     fld = e.wait(lambda: next((x for x in e.dump() if x["role"] == "AXTextField" and (x.get("desc") == "额外应用目录" or x.get("title") == "额外应用目录")), None), timeout=15, desc="extra app dir input")
-    e.press_el(fld)
-    time.sleep(0.2)
-    e.fill_focused(str(extra_root))
-    time.sleep(0.3)
+
+    def extra_field_value():
+        for x in e.dump():
+            if x["role"] == "AXTextField" and (x.get("desc") == "额外应用目录" or x.get("title") == "额外应用目录"):
+                return x.get("value") or ""
+        return None
+
+    typed_val = None
+    for _attempt in range(5):
+        e.press_el(fld)
+        time.sleep(0.2)
+        e.clear_focused_text()
+        time.sleep(0.15)
+        e.fill_focused(str(extra_root))
+        time.sleep(0.35)
+        typed_val = (extra_field_value() or "").strip()
+        if typed_val == str(extra_root):
+            break
+    sc.check("extra app dir field contains exact path", typed_val == str(extra_root), f"value={typed_val!r}")
     btn = button_after(lambda x: x["path"] == fld["path"], "添加", 30)
     sc.check("extra dir add button located next to field", btn is not None, btn["path"] if btn else "")
     if btn:
         click_el(btn, 1.2)
-    srow = e.db_query("select value from cleanup_settings where key like '%extra%' or value like '%extra-apps%'")
+    deadline = time.time() + 8
+    srow = []
+    while time.time() < deadline:
+        srow = e.db_query("select value from cleanup_settings where key like '%extra%' or value like '%extra-apps%'")
+        if any(str(extra_root) in str(v) for v in srow):
+            break
+        time.sleep(0.3)
     sc.check("extra app directory persisted in settings", any(str(extra_root) in str(v) for v in srow), str(srow)[:200])
     e.shot("R3-08", "settings-extra-dir", note="Cleanup settings with extra application directory saved", expected="Extra app dir listed", actual="")
     # Discover in apps page: cached view becomes stale after settings change, then refresh.
