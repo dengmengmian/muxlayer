@@ -47,7 +47,7 @@
 
 | Defect ID | 级别 | 根因 | 修复 | 证据 | 状态 |
 |---|---|---|---|---|---|
-| R7-NODE-01 | Medium | 1,000,000 节点上限耦合扫描截断/导航/复用；统计可能被 UI 节点数污染 | `tree_node_limit` 只影响导航树；detached `WalkedDir` 聚合；`record_limit` 4M 记录诚实限制；`tree_truncated` 标记 PARTIAL 且拒绝复用 | `r7_node_limit_refresh_test`；R7-SCOPE 33/33；PERF 30k/150k/500k | FIXED |
+| R7-NODE-01 | Medium | 1,000,000 节点上限耦合扫描截断/导航/复用；统计可能被 UI 节点数污染 | `tree_node_limit` 只省略导航树节点（`tree_truncated/tree_nodes_omitted`+UI 警告，遍历统计与快照记录完整）；detached `WalkedDir` 聚合；`record_limit` 4M 记录产生 `snapshot_record_limit_truncated` 诚实 PARTIAL 且拒绝复用；`partial_reason=node_limit_truncated` 不用于导航截断 | `r7_node_limit_refresh_test`；R7-SCOPE 33/33；PERF 30k/150k/500k；最终审计修正 L4 | FIXED |
 | R7-REFRESH-01 | High | 多根取消未共享 `WalkCtx.cancelled`，取消后误报 completed | 所有遍历共享取消；终态 cancelled 一致 | `r7_node_limit_refresh_test`；PERF cancel | FIXED |
 | R7-REFRESH-02 | High | 刷新将权限/IO/特殊路径/root 变化/记录上限当作删除计划 | `plan_incremental_refresh` 中止保留快照并返回明确原因；挂载边界/package/git 传播 | core/Tauri 刷新测试；R7-REFRESH 16/16 | FIXED |
 | R7-REFRESH-03 | Medium | 刷新锁内 clone 整树/大目录峰值；提交无 generation/op CAS | 根替换/非根 tombstone 压缩；`try_write` 取消；锁内 `Arc::ptr_eq`+generation/op 校验；scope 刷新单飞/取消；覆盖同步 | R7-REFRESH：240k cancel 538/559ms、delta 0.1 MiB；CAS 测试 | FIXED |
@@ -60,3 +60,9 @@
 ### 最终候选审计状态
 - OPEN_CRITICAL = 0；OPEN_HIGH = 0；OPEN_REQUIRED_MEDIUM = 0；OPEN_LOW = 6（见 `25-known-limitations.md`）。
 - 独立最终审计结果与任何额外修复记录见 `20-independent-review.md`（在最终复核后追加）。
+
+
+### 最终独立只读审计（2026-12-31）与修复
+- 证据审计（A）与产品安全审计（B）均得出结论：无 OPEN Critical/High/Required Medium 数据安全问题；发现 1 项需修正的文档-代码语义不一致（导航树截断被错误描述为 partial_reason 且拒绝复用）及若干非阻塞 Medium/Low。
+- 处理：L4/05/21/02/final-closure 文档已按实际代码语义修正（导航树物化上限仅披露不污染统计/快照；记录上限独立 PARTIAL/不复用）；L7–L12 非阻塞限制已如实写入 `25-known-limitations.md`；证据侧已补存统一候选 6 份结果（`evidence/post-merge-unified-results.json`）、历史 454 映射（`evidence/historical-454-mapping.json`）、E2 视觉截图，并强化 `verify_final_evidence.py`（按 evidence commit blob 校验 helper/依赖、E2E 按 build、统一结果、映射、个人路径、premerge 严格 pending）。
+- 审计剩余非阻塞弱断言/边界见 `25-known-limitations.md` L7–L12；未发现需要修改产品源码的已证实错误删除/不可恢复路径。

@@ -27,5 +27,5 @@
 
 ## 3. 合入后统一候选复验
 - main R1（Agent Gateway）合并入 feature 后重新构建 Debug/Release；Cleanup 源码子树逐路径与清理候选一致（verify 脚本校验）。
-- `R7-SCOPE-01` 33/33、`R7-REFRESH` 16/16、`R7-CROSSMOD` 12/12 在统一候选 Debug 与 Release 上均 PASS，证据 dirty=false、binary SHA 对应 `2489a12b…` / `184d7032…`。
+- `R7-SCOPE-01` 33/33、`R7-REFRESH` 16/16、`R7-CROSSMOD` 12/12 在统一候选 Debug 与 Release 上均 PASS，证据 dirty=false、binary SHA 对应 `2489a12b…` / `184d7032…`；6 份结果（checks/details/helper/script SHA）保存在 `evidence/post-merge-unified-results.json`，并由 `verify_final_evidence.py` 校验。
 - 全量 Rust workspace（含 R1 测试）、clippy、fmt、tsc/eslint/prettier/vitest 均通过；见 `final-candidate-summary.json`。

@@ -9,7 +9,7 @@
 | 云占位 `SF_DATALESS` 保护 | `fsmeta.rs::is_dataless`、`dupes.rs`/`large.rs` | 已实现 + 测试 | core 云占位测试；R7-REAL 73,051 占位未读取 |
 | 非 UTF-8 路径保护 | `disk.rs`/`snapshot.rs` 跳过计数；`fileplans.rs`/`fileops_unix.rs` 拒绝 | 已实现 + 测试 | `NON_UTF8_PATH_IDENTITY_PASS` 测试；R7-SCOPE |
 | 共享扫描快照（>=256KiB 文件、flags/coverage/meta、Arc+RwLock、generation） | `snapshot.rs`、`disk.rs` SnapshotBuilder、`shared.rs` | 已实现 + 真实全盘复用 | R7-SCOPE/REAL large/dupes `reused=true` |
-| 节点上限解耦（`tree_node_limit` 截断仅影响导航/派生；detached 聚合；`record_limit` 4M；`tree_truncated` 诚实 PARTIAL） | `disk.rs`、`snapshot.rs`、`types.rs` | 已实现 + 边界测试 | `r7_node_limit_refresh_test`；R7-SCOPE 33/33；PERF 500k |
+| 节点上限解耦（`tree_node_limit` 只省略导航树节点并用 `tree_truncated/tree_nodes_omitted`+UI 警告披露；遍历统计与快照记录完整；`record_limit` 4M 记录上限独立 PARTIAL 且拒绝复用） | `disk.rs`、`snapshot.rs`、`types.rs`、`CoverageCard.tsx` | 已实现 + 边界测试 | `r7_node_limit_refresh_test`；R7-SCOPE 33/33；PERF 500k；最终审计修正 L4 |
 | 增量刷新（单飞、根替换/非根 tombstone、取消、`try_write`、CAS `scan_id+generation`、scope 刷新闸门） | `snapshot.rs`、`diskj.rs`、`scope_api.rs`、`cleanupDisk.ts` | 已实现 + 验收 | R7-REFRESH 16/16；240k 刷新 delta 0.1 MiB、cancel 538/559ms |
 | 磁盘/大文件/重复文件共享快照复用 | `diskj.rs`、`largej.rs`、`dupesj.rs` | 已实现 | R7-PERF 30k/150k/500k；R7-REAL |
 | 重复文件完整判定（大小→候选指纹→SHA-256→逐字节/内容确认；最后有效副本/云占位/硬链保护） | `dupes.rs`、`dupesj.rs`、`fileplans.rs` | 已实现 + 负控 | R5-DUP 66/66、R7-REAL、fault injection 10/10、last-copy 负控 |

@@ -62,4 +62,4 @@
 
 
 ## Final 状态注记（2026-12-31）
-本文件是 R7.0 开始时的历史基线审计记录（上表和二十五问保留原文）。当前最终状态已由 `final-closure.md` 与 `final-gates.json` 覆盖：137 门禁全部 PASS，Cleanup 验收候选 `20e5afb0`（Debug `082c83ff…` / Release `22b4b6a4…`）与合并 main R1 后统一候选 `bfc417f0`（Debug `2489a12b…` / Release `184d7032…`）已完成全量证据与复验。
+本文件是 R7.0 开始时的历史基线审计记录（上表和二十五问保留原文）。当前状态由 `final-closure.md` 与 `final-gates.json` 覆盖：137 门禁中 132 PASS + 5 项合入/复验/清理/最终复核 pending（预合入），Cleanup 验收候选 `20e5afb0`（Debug `082c83ff…` / Release `22b4b6a4…`）与合并 main R1 后统一候选 `bfc417f0`（Debug `2489a12b…` / Release `184d7032…`）已完成全量证据与复验。

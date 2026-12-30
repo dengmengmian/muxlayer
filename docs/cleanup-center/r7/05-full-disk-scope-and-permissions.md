@@ -39,3 +39,11 @@
 
 ## Final 补记
 真实全盘只读 22/22 Debug+Release：默认 EntireMac、permission_denied 937、cloud_placeholders 73,051、skipped 938/940、卷 1/14、未归属 61.7–62.8 GB、partial_reason=permission_partial；数据保护 sentinel 0 变化。详见 `15-real-mac-full-disk.md`。
+
+
+## Final 语义修正（2026-12-31 独立审计）
+旧稿上文部分描述与最终代码不一致，最终语义如下：
+- 导航树达到 `tree_node_limit=1,000,000` 时：`coverage.tree_truncated=true`、`tree_nodes_omitted=N`，UI 显示明确警告；底层遍历文件/目录/占用统计与快照文件记录完整，`coverage.complete=true` 仅表示遍历统计完整，**不会**设置 `partial_reason=node_limit_truncated`，也不阻止共享快照被大文件/重复文件复用（安全上限只限制 UI 导航树物化）。
+- `SnapshotBuilder.record_limit=4,000,000` 记录上限：`snapshot_record_truncated=true`、`partial_reason=snapshot_record_limit_truncated`、`complete=false`，UI 明示，`validate_snapshot`/`plan_incremental_refresh` 拒绝复用；扫描统计仍为完整遍历。
+- `coverage.partial_reason` 优先级：`scan_cancelled` > `permission_partial` > `io_errors_partial` > `special_path_skipped`；`scan_failed` 由错误状态体现；`validate_snapshot` 对 cancelled/record-limit/special/failed 拒绝复用，permission/io partial 在范围/权限未变时可复用并保留 partial。
+旧 250k 上限在真实 `/` 触发 `node_limit_truncated` 为历史；R7 最终实现提高到 1,000,000 且解耦统计，真实全盘验收 22/22 Debug+Release 未触发导航截断（~807k–818k），见 `15-real-mac-full-disk.md`。
