@@ -180,3 +180,15 @@ def wait_text(pid, text, timeout=20, role=None, contains=True):
         els = parse_dump(pid)
         return find(els, text=text, role=role, contains=contains)
     return wait_until(check, timeout=timeout)
+
+
+def has_text(pid, needle, max_depth=16):
+    """Fast early-exit AX text probe (avoid full dump latency on heavy pages)."""
+    rc, out, _ = run("hastext", pid, needle, max_depth, timeout=15)
+    return rc == 0 and "found" in out
+
+
+def press_text(pid, needle, max_depth=16):
+    """Find a button by title/desc substring and AXPress it without full dump."""
+    rc, out, err = run("press_text", pid, needle, max_depth, timeout=15)
+    return rc == 0 and "result=" in out, out + err

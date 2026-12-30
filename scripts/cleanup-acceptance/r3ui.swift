@@ -72,6 +72,44 @@ func dumpElement(_ el: AXUIElement, depth: Int, path: String, maxDepth: Int) {
     }
 }
 
+func findTextElement(_ el: AXUIElement, depth: Int, maxDepth: Int, needle: String) -> Bool {
+    let role = stringAttr(el, kAXRoleAttribute) ?? ""
+    let title = stringAttr(el, kAXTitleAttribute) ?? ""
+    let desc = stringAttr(el, kAXDescriptionAttribute) ?? ""
+    let value = stringAttr(el, kAXValueAttribute) ?? ""
+    if role == "AXStaticText" || role == "AXButton" || role == "AXLink" || role == "AXHeading" {
+        if title.contains(needle) || desc.contains(needle) || value.contains(needle) { return true }
+    }
+    if depth >= maxDepth { return false }
+    if let children = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
+        for c in children {
+            if findTextElement(c, depth: depth + 1, maxDepth: maxDepth, needle: needle) { return true }
+        }
+    }
+    return false
+}
+
+func findButtonElement(_ el: AXUIElement, depth: Int, maxDepth: Int, needle: String) -> AXUIElement? {
+    let role = stringAttr(el, kAXRoleAttribute) ?? ""
+    if role == "AXButton" || role == "AXLink" {
+        let title = stringAttr(el, kAXTitleAttribute) ?? ""
+        let desc = stringAttr(el, kAXDescriptionAttribute) ?? ""
+        let value = stringAttr(el, kAXValueAttribute) ?? ""
+        if title.contains(needle) || desc.contains(needle) || value.contains(needle) {
+            return el
+        }
+    }
+    if depth >= maxDepth { return nil }
+    if let children = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
+        for c in children {
+            if let hit = findButtonElement(c, depth: depth + 1, maxDepth: maxDepth, needle: needle) {
+                return hit
+            }
+        }
+    }
+    return nil
+}
+
 func getWindows() -> [[String: Any]] {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let info = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return [] }
@@ -96,6 +134,34 @@ case "windows":
         let wd = bounds["Width"] as? Double ?? 0, ht = bounds["Height"] as? Double ?? 0
         print("window id=\(num) pid=\(pid) layer=\(layer) owner=\"\(owner)\" name=\"\(name)\" bounds=\(Int(x)),\(Int(y)),\(Int(wd)),\(Int(ht))")
     }
+case "hastext":
+    guard args.count >= 4, let pid = pid_t(args[2]) else { fputs("usage: hastext <pid> <needle> [maxDepth]\n", stderr); exit(2) }
+    let needle = args[3]
+    let maxDepth = args.count > 4 ? Int(args[4]) ?? 16 : 16
+    let app = AXUIElementCreateApplication(pid)
+    var found = false
+    if let windows = copyAttr(app, kAXWindowsAttribute) as? [AXUIElement] {
+        for w in windows {
+            if findTextElement(w, depth: 1, maxDepth: maxDepth, needle: needle) { found = true; break }
+        }
+    }
+    print(found ? "found" : "notfound")
+    exit(found ? 0 : 1)
+case "press_text":
+    guard args.count >= 4, let pid = pid_t(args[2]) else { fputs("usage: press_text <pid> <substr> [maxDepth]\n", stderr); exit(2) }
+    let needle = args[3]
+    let maxDepth = args.count > 4 ? Int(args[4]) ?? 16 : 16
+    let app = AXUIElementCreateApplication(pid)
+    var hit: AXUIElement? = nil
+    if let windows = copyAttr(app, kAXWindowsAttribute) as? [AXUIElement] {
+        for w in windows {
+            if let f = findButtonElement(w, depth: 1, maxDepth: maxDepth, needle: needle) { hit = f; break }
+        }
+    }
+    guard let btn = hit else { print("notfound"); exit(1) }
+    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    print("press action=\(kAXPressAction) result=\(axErrorName(err))")
+    exit(err == .success ? 0 : 1)
 case "dump":
     guard args.count >= 3, let pid = pid_t(args[2]) else { fputs("usage: dump <pid> [maxDepth] [maxChildren]\n", stderr); exit(2) }
     let maxDepth = args.count > 3 ? Int(args[3]) ?? 12 : 12
