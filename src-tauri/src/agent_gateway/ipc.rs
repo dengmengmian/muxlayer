@@ -414,12 +414,71 @@ where
     }
 }
 
+fn manifest_text(params: &Value) -> Result<String, AgentError> {
+    if let Some(raw) = params["raw"].as_str() {
+        return Ok(raw.to_string());
+    }
+    if let Some(path) = params["path"].as_str() {
+        let metadata = std::fs::metadata(path).map_err(|e| {
+            AgentError::new(
+                ErrorCode::InvalidRequest,
+                format!("cannot read manifest: {e}"),
+            )
+        })?;
+        if metadata.len() > super::registry::MANIFEST_MAX_BYTES as u64 {
+            return Err(AgentError::new(
+                ErrorCode::ManifestInvalid,
+                "manifest file is too large",
+            ));
+        }
+        return std::fs::read_to_string(path).map_err(|e| {
+            AgentError::new(
+                ErrorCode::InvalidRequest,
+                format!("cannot read manifest: {e}"),
+            )
+        });
+    }
+    Err(AgentError::new(
+        ErrorCode::InvalidRequest,
+        "raw or path is required",
+    ))
+}
+
 // ---------------------------------------------------------------- dispatch
 
 /// 旧客户端会忽略这个字段；新客户端据此判断服务是否支持后来加的方法，不靠试错。
 pub const FEATURE_TASK_LIST: &str = "agent_tasks";
 pub const FEATURE_STOP_IF_IDLE: &str = "shutdown_if_idle";
-const SERVICE_FEATURES: [&str; 3] = [FEATURE_TASK_LIST, FEATURE_STOP_IF_IDLE, "task_timeout"];
+pub const FEATURE_WAIT: &str = "agent_wait";
+pub const FEATURE_EVENTS: &str = "agent_events";
+pub const FEATURE_REGISTRY: &str = "agent_registry";
+const SERVICE_FEATURES: [&str; 8] = [
+    FEATURE_TASK_LIST,
+    FEATURE_STOP_IF_IDLE,
+    "task_timeout",
+    FEATURE_WAIT,
+    FEATURE_EVENTS,
+    FEATURE_REGISTRY,
+    "agent_catalog",
+    "agent_manifest",
+];
+
+/// 每个方法独立的 IPC 超时：有界等待/远程目录刷新必须大于默认 30s，
+/// 但不能让单连接上的其它请求被长期阻塞（连接内并发分发）。
+pub fn method_timeout(method: &str, params: &Value) -> Duration {
+    match method {
+        "agent_wait" => {
+            let secs = params["wait_secs"].as_u64().unwrap_or(30).min(45);
+            Duration::from_secs(secs + 5)
+        }
+        "agent_events" => {
+            let ms = params["wait_ms"].as_u64().unwrap_or(0).min(30_000);
+            Duration::from_millis(ms + 5_000)
+        }
+        "agent_registry_refresh" | "agent_catalog_refresh" => Duration::from_secs(60),
+        _ => REQUEST_TIMEOUT,
+    }
+}
 
 async fn dispatch(
     service: &AgentService,
@@ -497,6 +556,163 @@ async fn dispatch(
             Ok(json!({ "stopping": running.is_empty(), "running_task_ids": running }))
         }
         "service_shutdown" => Ok(json!({ "stopping": true })),
+        "agent_wait" => {
+            let query: WaitRequest =
+                serde_json::from_value(request.params.clone()).map_err(|e| {
+                    AgentError::new(ErrorCode::InvalidRequest, format!("agent_wait: {e}"))
+                })?;
+            Ok(serde_json::to_value(service.wait(query).await?)
+                .expect("WaitResponse is serializable"))
+        }
+        "agent_events" => {
+            let query: EventsQuery =
+                serde_json::from_value(request.params.clone()).map_err(|e| {
+                    AgentError::new(ErrorCode::InvalidRequest, format!("agent_events: {e}"))
+                })?;
+            Ok(serde_json::to_value(service.events(query).await?)
+                .expect("EventsPage is serializable"))
+        }
+        "agent_sessions_list" => {
+            let agent = request.params["agent"].as_str();
+            let sessions: Vec<SessionRecord> = service
+                .sessions()
+                .into_iter()
+                .filter(|s| agent.is_none_or(|a| a == s.agent))
+                .collect();
+            Ok(json!({ "sessions": sessions }))
+        }
+        "agent_inspect" => {
+            let agent = request.params["agent"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "agent is required"))?;
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            Ok(serde_json::to_value(registry.inspect(agent)?)
+                .expect("AgentInspect is serializable"))
+        }
+        "agent_registry_refresh" => {
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let report = if let Some(workspace) = request.params.get("workspace") {
+                let workspace = workspace
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(PathBuf::from);
+                registry.refresh_with_workspace(workspace).await?
+            } else {
+                // 未显式传 workspace 时保留服务当前的项目层选择（Desktop 同步不得清空它）。
+                registry.refresh().await?
+            };
+            Ok(serde_json::to_value(report).expect("RegistryRefreshReport is serializable"))
+        }
+        "agent_profiles" => {
+            let profiles = service.registry().map(|r| r.profiles()).unwrap_or_default();
+            Ok(json!({ "profiles": profiles }))
+        }
+        "agent_manifest_validate" => {
+            let raw = manifest_text(&request.params)?;
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            Ok(serde_json::to_value(registry.validate_manifest(&raw)?)
+                .expect("ManifestValidation is serializable"))
+        }
+        "agent_manifest_import" => {
+            let raw = manifest_text(&request.params)?;
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let result = registry.import_manifest_bytes(&raw)?;
+            let _ = registry.refresh_discovery().await;
+            let descriptor = registry
+                .list()
+                .into_iter()
+                .find(|d| d.id == result.id)
+                .unwrap_or(result.descriptor);
+            Ok(json!({
+                "id": result.id,
+                "path": result.path,
+                "sha256": result.sha256,
+                "updated": result.updated,
+                "needs_trust": result.needs_trust,
+                "descriptor": descriptor,
+            }))
+        }
+        "agent_manifest_remove" => {
+            let agent = request.params["agent"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "agent is required"))?;
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            registry.remove_user_manifest(agent)?;
+            let descriptor = registry
+                .list()
+                .into_iter()
+                .find(|d| d.id == registry.canonical_id(agent).unwrap_or_default());
+            Ok(json!({ "removed": true, "descriptor": descriptor }))
+        }
+        "agent_enable" | "agent_disable" => {
+            let agent = request.params["agent"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "agent is required"))?;
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let descriptor = registry.set_enabled(agent, request.method == "agent_enable")?;
+            Ok(json!({ "descriptor": descriptor }))
+        }
+        "agent_catalog_import" => {
+            let raw = if let Some(path) = request.params["path"].as_str() {
+                std::fs::read_to_string(path).map_err(|e| {
+                    AgentError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("cannot read catalog: {e}"),
+                    )
+                })?
+            } else {
+                request.params["raw"]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| {
+                        AgentError::new(ErrorCode::InvalidRequest, "raw or path is required")
+                    })?
+            };
+            let source = request.params["source"].as_str().unwrap_or("local-file");
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let report = registry.import_acp_registry(&raw, source)?;
+            Ok(serde_json::to_value(report).expect("AcpRegistryReport is serializable"))
+        }
+        "agent_catalog_refresh" => {
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let url = request.params["url"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty());
+            let report = registry.refresh_acp_registry_remote(url).await?;
+            Ok(serde_json::to_value(report).expect("AcpRegistryReport is serializable"))
+        }
+        "agent_catalog_rollback" => {
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            let report = registry.rollback_acp_registry();
+            Ok(serde_json::to_value(report).expect("CatalogRollbackReport is serializable"))
+        }
+        "agent_catalog_status" => {
+            let registry = service.registry().ok_or_else(|| {
+                AgentError::new(ErrorCode::AdapterUnavailable, "registry is not available")
+            })?;
+            Ok(json!({
+                "meta": registry.acp_registry_meta(),
+                "revision": registry.revision(),
+            }))
+        }
         "service_status" => {
             let tasks = service.running_task_ids()?;
             Ok(json!({
@@ -505,6 +721,7 @@ async fn dispatch(
                 "running_task_ids": tasks,
                 "agents": service.list(),
                 "features": SERVICE_FEATURES,
+                "registry_revision": service.registry().map(|r| r.revision()),
             }))
         }
         other => Err(AgentError::new(
@@ -703,56 +920,120 @@ pub async fn serve_owned(
 async fn handle_connection<R, W>(
     service: Arc<AgentService>,
     mut reader: R,
-    mut writer: W,
+    writer: W,
     token: String,
     shutdown: watch::Sender<bool>,
 ) -> Result<(), AgentError>
 where
-    R: tokio::io::AsyncBufRead + Unpin,
-    W: tokio::io::AsyncWrite + Unpin,
+    R: tokio::io::AsyncBufRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    let writer = Arc::new(tokio::sync::Mutex::new(writer));
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(64));
     let mut authenticated = false;
+    let mut inflight: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     loop {
         let request: IpcRequest = match read_message(&mut reader).await? {
             Some(request) => request,
-            // 客户端断开：任务属于服务端，继续执行，不受影响。
-            None => return Ok(()),
+            // 客户端断开：取消本连接上的等待请求（agent_wait/events），任务本身继续执行。
+            None => break,
         };
         let id = request.id.clone();
-        let outcome = match tokio::time::timeout(
-            REQUEST_TIMEOUT,
-            dispatch(&service, authenticated, &token, &request),
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => Err(AgentError::new(
-                ErrorCode::Adapter,
-                "agent service did not answer in time",
-            )),
-        };
-        if request.method == "hello" && outcome.is_ok() {
-            authenticated = true;
-        }
-        let wants_shutdown = request.method == "service_shutdown"
-            && outcome
-                .as_ref()
-                .is_ok_and(|value| value["stopping"] == true);
-        let response = match outcome {
-            Ok(result) => IpcResponse::ok(id, result),
-            Err(error) => IpcResponse::failed(id, error),
-        };
-        if let Err(error) = write_message(&mut writer, &response).await {
-            if error.code != ErrorCode::InvalidRequest {
-                return Err(error);
+        let method = request.method.clone();
+        let params = request.params.clone();
+        // 未认证请求、hello、service_shutdown 同步处理，保证握手/停止顺序确定。
+        if !authenticated || method == "hello" || method == "service_shutdown" {
+            let outcome = match tokio::time::timeout(
+                method_timeout(&method, &params),
+                dispatch(&service, authenticated, &token, &request),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(AgentError::new(
+                    ErrorCode::Adapter,
+                    "agent service did not answer in time",
+                )),
+            };
+            if method == "hello" && outcome.is_ok() {
+                authenticated = true;
             }
-            write_message(&mut writer, &IpcResponse::failed(response.id, error)).await?;
+            let wants_shutdown = method == "service_shutdown"
+                && outcome
+                    .as_ref()
+                    .is_ok_and(|value| value["stopping"] == true);
+            let response = match outcome {
+                Ok(result) => IpcResponse::ok(id, result),
+                Err(error) => IpcResponse::failed(id, error),
+            };
+            {
+                let mut guard = writer.lock().await;
+                if let Err(error) = write_message(&mut *guard, &response).await {
+                    if error.code != ErrorCode::InvalidRequest {
+                        return Err(error);
+                    }
+                    write_message(&mut *guard, &IpcResponse::failed(response.id, error)).await?;
+                }
+            }
+            if wants_shutdown {
+                let _ = shutdown.send(true);
+                break;
+            }
+            continue;
         }
-        if wants_shutdown {
-            let _ = shutdown.send(true);
-            return Ok(());
-        }
+        // 已认证的普通请求：并发分发（agent_wait / agent_events 不阻塞 status / cancel）。
+        let Ok(permit) = semaphore.clone().acquire_owned().await else {
+            break;
+        };
+        inflight.retain(|handle| !handle.is_finished());
+        let service = service.clone();
+        let token = token.clone();
+        let writer = writer.clone();
+        let shutdown = shutdown.clone();
+        inflight.push(tokio::spawn(async move {
+            let outcome = match tokio::time::timeout(
+                method_timeout(&method, &params),
+                dispatch(
+                    &service,
+                    true,
+                    &token,
+                    &IpcRequest {
+                        id: id.clone(),
+                        method: method.clone(),
+                        params,
+                    },
+                ),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(AgentError::new(
+                    ErrorCode::Adapter,
+                    "agent service did not answer in time",
+                )),
+            };
+            let response = match outcome {
+                Ok(result) => IpcResponse::ok(id, result),
+                Err(error) => IpcResponse::failed(id, error),
+            };
+            {
+                let mut guard = writer.lock().await;
+                if let Err(error) = write_message(&mut *guard, &response).await {
+                    if error.code == ErrorCode::InvalidRequest {
+                        let _ =
+                            write_message(&mut *guard, &IpcResponse::failed(response.id, error))
+                                .await;
+                    }
+                }
+            }
+            drop(permit);
+            let _ = shutdown;
+        }));
     }
+    for handle in inflight {
+        handle.abort();
+    }
+    Ok(())
 }
 
 fn new_token() -> String {
@@ -842,22 +1123,22 @@ impl IpcClient {
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             .to_string();
+        let wait = method_timeout(method, &params);
         let request = IpcRequest {
             id: id.clone(),
             method: method.to_owned(),
             params,
         };
         write_message(&mut self.writer, &request).await?;
-        let response: IpcResponse =
-            tokio::time::timeout(REQUEST_TIMEOUT, read_message(&mut self.reader))
-                .await
-                .map_err(|_| AgentError::new(ErrorCode::Adapter, "agent service timed out"))??
-                .ok_or_else(|| {
-                    AgentError::new(
-                        ErrorCode::ProcessExited,
-                        "agent service closed the connection",
-                    )
-                })?;
+        let response: IpcResponse = tokio::time::timeout(wait, read_message(&mut self.reader))
+            .await
+            .map_err(|_| AgentError::new(ErrorCode::Adapter, "agent service timed out"))??
+            .ok_or_else(|| {
+                AgentError::new(
+                    ErrorCode::ProcessExited,
+                    "agent service closed the connection",
+                )
+            })?;
         if response.id != id {
             return Err(AgentError::new(
                 ErrorCode::Protocol,
@@ -971,27 +1252,21 @@ pub fn open_store(db_dir: &Path) -> Result<Arc<dyn TaskStore>, AgentError> {
     Ok(SqliteStore::new(pool))
 }
 
-/// 服务端组装：注册可用 Adapter、装载并恢复持久化状态、尝试 provider 对账。
-pub async fn build_service(
-    codex: Option<Arc<dyn AdapterFactory>>,
-    claude: Option<Arc<dyn AdapterFactory>>,
+/// 服务端组装：加载动态 Registry（含自动发现）、装载并恢复持久化状态、尝试 provider 对账。
+pub async fn build_service_from_registry(
+    data_dir: &Path,
     store: Arc<dyn TaskStore>,
-) -> Result<Arc<AgentService>, AgentError> {
-    let mut factories: Vec<Arc<dyn AdapterFactory>> = Vec::new();
-    if let Some(codex) = codex {
-        factories.push(codex);
-    }
-    if let Some(claude) = claude {
-        factories.push(claude);
-    }
-    let service = Arc::new(AgentService::with_store(factories, store)?);
+) -> Result<(Arc<AgentService>, Arc<super::registry::RegistryRuntime>), AgentError> {
+    let registry = super::registry::RegistryRuntime::new(data_dir.to_path_buf(), store.clone())?;
+    let _ = registry.refresh().await?;
+    let service = Arc::new(AgentService::with_registry(registry.clone(), store)?);
     match service.reconcile_interrupted().await {
         Ok(0) => {}
         Ok(count) => tracing::info!(count, "reconciled interrupted agent tasks"),
         // 对账失败不改变已写下的 interrupted 终态，只记录。
         Err(e) => tracing::warn!(error = %e, "agent task reconciliation failed"),
     }
-    Ok(service)
+    Ok((service, registry))
 }
 
 #[cfg(test)]
@@ -1007,6 +1282,8 @@ mod phase_three_tests {
                 permissions: vec![PermissionMode::ReadOnly],
                 supports_continuation: false,
                 supports_cancel: true,
+
+                ..Default::default()
             }
         }
         fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
@@ -1057,6 +1334,8 @@ mod phase_three_tests {
                 prompt: "hold".into(),
                 permission: PermissionMode::ReadOnly,
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {

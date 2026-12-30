@@ -28,7 +28,7 @@ const MANIFEST: &str = "SKILL.md";
 const MANIFEST_DISABLED: &str = "SKILL.md.disabled";
 
 /// 支持的来源客户端。新增来源在这里加一条 + `skills_dir_for` 加分支即可。
-const SOURCES: &[&str] = &["claude", "codex", "opencode", "gemini"];
+const SOURCES: &[&str] = &["claude", "codex", "opencode", "gemini", "pi"];
 
 /// 一个本地 skill（归一后的展示形态）。
 #[derive(Debug, Clone, Serialize, PartialEq, specta::Type)]
@@ -141,11 +141,17 @@ pub struct SkillFile {
 /// (写操作经 `require_dir` 会先报出家目录错误)。
 fn skills_dir_for(source: &str) -> Option<PathBuf> {
     let home = crate::fsutil::home_dir().ok()?;
+    skills_root(&home, source)
+}
+
+/// 某来源在指定 home 下的 skills 根目录（显式 home 便于隔离测试与宿主接入）。
+pub(crate) fn skills_root(home: &Path, source: &str) -> Option<PathBuf> {
     match source {
         "claude" => Some(home.join(".claude").join("skills")),
         "codex" => Some(home.join(".codex").join("skills")),
         "opencode" => Some(home.join(".config").join("opencode").join("skills")),
         "gemini" => Some(home.join(".gemini").join("skills")),
+        "pi" => Some(home.join(".pi").join("agent").join("skills")),
         _ => None,
     }
 }
@@ -157,6 +163,7 @@ fn applicable_clients(source: &str) -> Vec<ClientId> {
         "codex" => vec![ClientId::Codex],
         "opencode" => vec![ClientId::OpenCode],
         "gemini" => vec![ClientId::Gemini],
+        "pi" => Vec::new(),
         _ => Vec::new(),
     }
 }

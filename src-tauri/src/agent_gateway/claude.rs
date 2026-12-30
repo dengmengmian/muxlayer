@@ -38,7 +38,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -75,11 +75,22 @@ fn now_secs() -> u64 {
 #[derive(Default)]
 pub struct ClaudeFactory {
     executable: Option<PathBuf>,
+    descriptor: Option<AgentDescriptor>,
 }
 impl ClaudeFactory {
     /// Construction is lazy; use `discover` to validate the public CLI before registration.
     pub fn new(executable: Option<PathBuf>) -> Self {
-        Self { executable }
+        Self {
+            executable,
+            descriptor: None,
+        }
+    }
+    /// Registry 路径：可执行文件已由自动发现校验；descriptor 来自 Registry 的有效能力视图。
+    pub fn new_at(executable: PathBuf, descriptor: AgentDescriptor) -> Self {
+        Self {
+            executable: Some(executable),
+            descriptor: Some(descriptor),
+        }
     }
     pub async fn discover(executable: Option<PathBuf>) -> Result<Self, AgentError> {
         Ok(Self::new(Some(discover(executable.as_deref()).await?)))
@@ -90,19 +101,46 @@ impl ClaudeFactory {
             ClaudeAdapter::connect(executable, auth_env_present()).await?,
         ))
     }
+    async fn connect_with_options(
+        &self,
+        options: &RunOptions,
+    ) -> Result<Arc<ClaudeAdapter>, AgentError> {
+        let executable = discover(self.executable.as_deref()).await?;
+        Ok(Arc::new(
+            ClaudeAdapter::connect_with_model(
+                executable,
+                auth_env_present(),
+                options.model.clone(),
+            )
+            .await?,
+        ))
+    }
 }
 impl AdapterFactory for ClaudeFactory {
     fn descriptor(&self) -> AgentDescriptor {
-        AgentDescriptor {
+        self.descriptor.clone().unwrap_or_else(|| AgentDescriptor {
             id: "claude-code".into(),
             name: "Claude Code".into(),
             permissions: vec![PermissionMode::ReadOnly],
             supports_continuation: true,
             supports_cancel: true,
-        }
+            aliases: vec!["claude".into()],
+            protocol: "native".into(),
+            adapter: "native-claude".into(),
+            ..AgentDescriptor::default()
+        })
     }
     fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
         Box::pin(async move { Ok(self.connect_adapter().await? as Arc<dyn AgentAdapter>) })
+    }
+    fn connect_with(
+        &self,
+        options: &RunOptions,
+    ) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
+        let options = options.clone();
+        Box::pin(
+            async move { Ok(self.connect_with_options(&options).await? as Arc<dyn AgentAdapter>) },
+        )
     }
     /// Claude Code 没有官方只读终局查询入口（会话数据是 CLI 私有磁盘格式），
     /// 不做猜测式解析：无法查证时返回 `None`，服务保留 `interrupted`。
@@ -232,14 +270,17 @@ pub fn read_only_cli_args(thread_id: &str, resume: bool) -> Vec<String> {
 
 /// Turn 级的只读校验：用 CLI 自报的 init 事件确认真实可用工具与 MCP server。
 fn validate_read_only_init(init: &Value) -> Result<(), AgentError> {
-    let tools: Vec<String> = init["tools"]
+    let tools_raw = init["tools"]
         .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|t| t.as_str().map(str::to_owned))
-                .collect()
+        .ok_or_else(|| protocol("Claude Code init event is missing the tools array"))?;
+    let tools: Vec<String> = tools_raw
+        .iter()
+        .map(|t| {
+            t.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| protocol("Claude Code init tools contains a non-string entry"))
         })
-        .unwrap_or_default();
+        .collect::<Result<_, _>>()?;
     let unexpected: Vec<&String> = tools
         .iter()
         .filter(|t| !READ_ONLY_TOOLS.contains(&t.as_str()))
@@ -249,20 +290,55 @@ fn validate_read_only_init(init: &Value) -> Result<(), AgentError> {
             "Claude Code reported tools outside the read-only allowlist: {unexpected:?}"
         )));
     }
-    let servers = init["mcp_servers"]
+    let servers_raw = init["mcp_servers"]
         .as_array()
-        .map(|list| {
-            list.iter()
-                .filter_map(|s| s["name"].as_str().or_else(|| s.as_str()))
-                .collect::<Vec<_>>()
+        .ok_or_else(|| protocol("Claude Code init event is missing the mcp_servers array"))?;
+    let servers: Vec<&str> = servers_raw
+        .iter()
+        .map(|s| {
+            s["name"]
+                .as_str()
+                .or_else(|| s.as_str())
+                .ok_or_else(|| protocol("Claude Code init mcp_servers contains an invalid entry"))
         })
-        .unwrap_or_default();
+        .collect::<Result<_, _>>()?;
     if !servers.is_empty() {
         return Err(protocol(format!(
             "Claude Code loaded MCP servers despite --strict-mcp-config: {servers:?}"
         )));
     }
+    let mode = init["permissionMode"].as_str().unwrap_or("");
+    if !matches!(mode, "default" | "plan") {
+        return Err(protocol(format!(
+            "Claude Code reported permissionMode `{mode}`, which is not allowed for read_only runs"
+        )));
+    }
     Ok(())
+}
+
+fn classify_claude_error(text: &str) -> AgentError {
+    let lower = text.to_ascii_lowercase();
+    let code = if lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") {
+        ErrorCode::RateLimited
+    } else if lower.contains("401")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("api key")
+        || lower.contains("not logged in")
+    {
+        ErrorCode::AuthRequired
+    } else if lower.contains("model")
+        && (lower.contains("not found")
+            || lower.contains("not available")
+            || lower.contains("not supported"))
+    {
+        ErrorCode::ModelUnavailable
+    } else if lower.contains("no conversation found") || lower.contains("session not found") {
+        ErrorCode::SessionNotFound
+    } else {
+        ErrorCode::Adapter
+    };
+    AgentError::new(code, text.to_string())
 }
 
 fn progress_text(message: &Value) -> String {
@@ -300,10 +376,21 @@ struct ClaudeAdapter {
     /// 被 cancel 终止的 turn：进程 EOF 时据此报告"真实取消"，而不是意外退出。
     interrupt_requested: Mutex<Option<String>>,
     resume_next: AtomicBool,
+    expected_model: Mutex<Option<String>>,
+    identity: Mutex<Option<IdentityReport>>,
+    init_seen_turn: std::sync::Mutex<Option<String>>,
 }
 
 impl ClaudeAdapter {
     async fn connect(executable: PathBuf, env_auth: bool) -> Result<Self, AgentError> {
+        Self::connect_with_model(executable, env_auth, None).await
+    }
+
+    async fn connect_with_model(
+        executable: PathBuf,
+        env_auth: bool,
+        expected_model: Option<String>,
+    ) -> Result<Self, AgentError> {
         verify_authentication(&executable, env_auth).await?;
         let (sender, events) = mpsc::unbounded_channel();
         Ok(Self {
@@ -317,6 +404,9 @@ impl ClaudeAdapter {
             turn: Mutex::new(None),
             interrupt_requested: Mutex::new(None),
             resume_next: AtomicBool::new(false),
+            expected_model: Mutex::new(expected_model),
+            identity: Mutex::new(None),
+            init_seen_turn: std::sync::Mutex::new(None),
         })
     }
 
@@ -332,11 +422,17 @@ impl ClaudeAdapter {
         prompt: &str,
         resume: bool,
     ) -> Result<String, AgentError> {
+        *self.init_seen_turn.lock().unwrap() = None;
         let mut cmd = Command::new(&self.executable);
-        cmd.args(self.read_only_arguments(thread_id, resume))
-            .arg(prompt)
-            .current_dir(cwd)
-            .stdin(Stdio::null())
+        cmd.args(self.read_only_arguments(thread_id, resume));
+        if let Some(model) = self.expected_model.lock().await.as_ref() {
+            // 显式模型选择：由 init 事件校验真实生效值，不静默替换。
+            cmd.arg("--model").arg(model);
+        }
+        super::process::sanitize_child_env(&mut cmd, &[], true);
+        cmd.current_dir(cwd)
+            // Prompt 走 stdin，绝不进入 argv（避免进程列表/日志泄露与参数注入）。
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // 与 Codex Adapter 一致：stderr 不进入错误消息，避免诊断文本泄露凭据。
             .stderr(Stdio::null())
@@ -347,6 +443,15 @@ impl ClaudeAdapter {
             .stdout
             .take()
             .ok_or_else(|| protocol("missing Claude Code stdout"))?;
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| protocol("missing Claude Code stdin"))?;
+        let prompt_bytes = prompt.as_bytes().to_vec();
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&prompt_bytes).await;
+            let _ = stdin.shutdown().await;
+        });
         let turn_id = uuid::Uuid::new_v4().to_string();
         let sender = self.sender.clone();
         let thread = thread_id.to_owned();
@@ -515,14 +620,13 @@ impl AgentAdapter for ClaudeAdapter {
                             )),
                         });
                     }
-                    let status = self
-                        .child
-                        .lock()
-                        .await
-                        .as_mut()
-                        .and_then(|child| child.try_wait().ok().flatten())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| "unknown".into());
+                    let status = match self.child.lock().await.as_mut() {
+                        Some(child) => match child.wait().await {
+                            Ok(s) => s.to_string(),
+                            Err(error) => format!("unknown ({error})"),
+                        },
+                        None => "unknown".into(),
+                    };
                     return Ok(AdapterEvent::ProcessExited {
                         message: format!("Claude Code exited with status {status}"),
                     });
@@ -536,6 +640,25 @@ impl AgentAdapter for ClaudeAdapter {
                             )));
                         }
                         validate_read_only_init(message)?;
+                        let reported_model = message["model"].as_str().map(str::to_string);
+                        if let Some(expected) = self.expected_model.lock().await.as_ref() {
+                            if reported_model.as_deref() != Some(expected.as_str()) {
+                                return Err(AgentError::new(
+                                    ErrorCode::ModelUnavailable,
+                                    format!(
+                                        "Claude Code did not apply the requested model `{expected}` (reported: {})",
+                                        reported_model.as_deref().unwrap_or("none")
+                                    ),
+                                ));
+                            }
+                        }
+                        *self.identity.lock().await = Some(IdentityReport {
+                            model: reported_model,
+                            provider: None,
+                            reasoning_effort: None,
+                            source: "claude.init".into(),
+                        });
+                        *self.init_seen_turn.lock().unwrap() = Some(turn_id.clone());
                         return Ok(AdapterEvent::Progress {
                             thread_id,
                             turn_id,
@@ -552,6 +675,12 @@ impl AgentAdapter for ClaudeAdapter {
                         });
                     }
                     "result" => {
+                        if self.init_seen_turn.lock().unwrap().as_deref() != Some(turn_id.as_str())
+                        {
+                            return Err(protocol(
+                                "Claude Code result arrived before a validated init event",
+                            ));
+                        }
                         let reported = message["session_id"].as_str().unwrap_or("");
                         if reported != thread_id {
                             return Err(protocol(format!(
@@ -574,7 +703,7 @@ impl AgentAdapter for ClaudeAdapter {
                                 turn_id,
                                 outcome: TurnOutcome::Failed,
                                 final_answer: None,
-                                error: Some(AgentError::new(ErrorCode::Adapter, reason)),
+                                error: Some(classify_claude_error(&reason)),
                             });
                         }
                         if text.trim().is_empty() {
@@ -642,6 +771,10 @@ impl AgentAdapter for ClaudeAdapter {
             }
             Ok(())
         })
+    }
+
+    fn reported_identity(&self) -> BoxFuture<'_, Option<IdentityReport>> {
+        Box::pin(async move { self.identity.lock().await.clone() })
     }
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
@@ -811,6 +944,9 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"FINAL AN
             turn: Mutex::new(None),
             interrupt_requested: Mutex::new(None),
             resume_next: AtomicBool::new(false),
+            expected_model: Mutex::new(None),
+            identity: Mutex::new(None),
+            init_seen_turn: std::sync::Mutex::new(None),
         }
     }
 
@@ -891,16 +1027,30 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"FINAL AN
 
     #[test]
     fn init_outside_the_read_only_allowlist_is_rejected() {
-        assert!(
-            validate_read_only_init(&json!({"tools":["Read","Grep","Glob"],"mcp_servers":[]}))
-                .is_ok()
-        );
-        let err = validate_read_only_init(&json!({"tools":["Read","Bash"],"mcp_servers":[]}))
-            .unwrap_err();
+        assert!(validate_read_only_init(
+            &json!({"tools":["Read","Grep","Glob"],"mcp_servers":[],"permissionMode":"default"})
+        )
+        .is_ok());
+        let err = validate_read_only_init(&json!({
+            "tools":["Read","Bash"],"mcp_servers":[],"permissionMode":"default"
+        }))
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Protocol);
-        let err = validate_read_only_init(&json!({"tools":["Read"],"mcp_servers":[{"name":"fs"}]}))
-            .unwrap_err();
+        let err = validate_read_only_init(&json!({
+            "tools":["Read"],"mcp_servers":[{"name":"fs"}],"permissionMode":"default"
+        }))
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::Protocol);
+        for bad in [
+            json!({"mcp_servers":[],"permissionMode":"default"}),
+            json!({"tools":["Read"],"permissionMode":"default"}),
+            json!({"tools":["Read"],"mcp_servers":[],"permissionMode":"bypassPermissions"}),
+        ] {
+            assert_eq!(
+                validate_read_only_init(&bad).unwrap_err().code,
+                ErrorCode::Protocol
+            );
+        }
     }
 
     #[tokio::test]

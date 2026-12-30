@@ -53,6 +53,82 @@ impl Drop for OwnedChild {
         }
     }
 }
+
+/// Rebuild a child process environment from a minimal base instead of inheriting
+/// the full host environment (which may contain unrelated API keys/tokens).
+/// Native adapters additionally receive only provider-related auth variables;
+/// third-party ACP/CLI agents receive only manifest-declared variables.
+pub(crate) fn sanitize_child_env(cmd: &mut Command, extra_allow: &[String], native_auth: bool) {
+    const BASE: &[&str] = &[
+        "HOME",
+        "USERPROFILE",
+        "PATH",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+    ];
+    const NATIVE_EXACT: &[&str] = &[
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+    ];
+    const NATIVE_PREFIXES: &[&str] = &[
+        "ANTHROPIC_",
+        "OPENAI_",
+        "CODEX_",
+        "CLAUDE_",
+        "PI_",
+        "DEEPSEEK_",
+        "GEMINI_",
+        "GOOGLE_",
+        "KIMI_",
+        "MOONSHOT_",
+        "OPENROUTER_",
+        "GLM_",
+        "ZAI_",
+        "GROK_",
+        "XAI_",
+    ];
+    cmd.env_clear();
+    for key in BASE {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    if native_auth {
+        for (key, value) in std::env::vars_os() {
+            let Some(name) = key.to_str() else { continue };
+            if BASE.contains(&name) || NATIVE_EXACT.contains(&name) {
+                continue;
+            }
+            if NATIVE_PREFIXES
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                cmd.env(name, value);
+            }
+        }
+    } else {
+        for key in extra_allow {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+    }
+}
+
 pub(crate) fn spawn(command: &mut Command) -> std::io::Result<OwnedChild> {
     #[cfg(unix)]
     {
@@ -99,6 +175,8 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<OwnedChild> {
                 r#"
 # dash 会把后台任务的 stdin 强制接到 /dev/null，先把调用方 stdin 存到 fd 4，
 # 子进程再从 fd 4 取，避免 Linux 上 CLI 一启动就收到 EOF。
+exit_file="${MUXLAYER_EXIT_STATUS_FILE-}"
+unset MUXLAYER_EXIT_STATUS_FILE
 exec 4<&0
 "$@" <&4 4<&- 3<&- &
 agent=$!
@@ -112,12 +190,18 @@ exec 4<&-
 ) </dev/null >/dev/null 2>&1 &
 exec 0<&- 3<&- 1>&- 2>&-
 wait "$agent"
+rc=$?
+if [ -n "$exit_file" ]; then echo "$rc" > "$exit_file"; fi
 kill -KILL 0
 "#,
             )
             .arg("agentgate-supervisor")
             .arg(original.get_program())
             .args(original.get_args());
+        // Never inherit the host environment implicitly. The caller has already
+        // built the sanitized env on `original`; copy exactly those entries.
+        #[cfg(not(test))]
+        supervisor.env_clear();
         for (key, value) in original.get_envs() {
             if let Some(value) = value {
                 supervisor.env(key, value);

@@ -1,0 +1,1107 @@
+//! 声明式 CLI Runner：仅凭 Manifest 接入常规 CLI Agent。
+//!
+//! - 输入：stdin（默认）/ arg（受控 {{prompt}} + `--` 分隔）；大 Prompt 可走
+//!   {{prompt_file}}（0600 临时文件，任务结束删除）。
+//! - 输出：text 或 jsonl（按字节 LF 分帧 + 受限 JSON Pointer 字段提取）。
+//! - 退出码映射 + error_event 优先；仅 exit 0 但有 error_event 仍算失败。
+//! - 取消/超时真正终止进程树；不经过 shell，不做表达式求值。
+use super::manifest::{self, AgentManifest, RunSection, TemplateValues};
+use super::protocol::*;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::{mpsc, Mutex as AsyncMutex},
+};
+
+const STDERR_TAIL_BYTES: usize = 4096;
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+
+fn protocol_error(message: impl Into<String>) -> AgentError {
+    AgentError::new(ErrorCode::Protocol, message)
+}
+fn adapter_error(message: impl Into<String>) -> AgentError {
+    AgentError::new(ErrorCode::Adapter, message)
+}
+
+fn map_exit_code_name(name: &str) -> (Option<ErrorCode>, Option<TurnOutcome>, bool) {
+    // (error_code, outcome_override, is_ok)
+    match name {
+        "ok" => (None, None, true),
+        "session_not_found" => (Some(ErrorCode::SessionNotFound), None, false),
+        "agent_error" => (Some(ErrorCode::Adapter), None, false),
+        "timeout" => (Some(ErrorCode::TaskTimeout), None, false),
+        "cancelled" => (None, Some(TurnOutcome::Interrupted), false),
+        "rate_limited" => (Some(ErrorCode::RateLimited), None, false),
+        "auth_required" => (Some(ErrorCode::AuthRequired), None, false),
+        "model_unavailable" => (Some(ErrorCode::ModelUnavailable), None, false),
+        "provider_unavailable" => (Some(ErrorCode::ProviderUnavailable), None, false),
+        "output_invalid" => (Some(ErrorCode::OutputInvalid), None, false),
+        "protocol_error" => (Some(ErrorCode::Protocol), None, false),
+        "process_exited" => (Some(ErrorCode::ProcessExited), None, false),
+        _ => (Some(ErrorCode::Adapter), None, false),
+    }
+}
+
+fn map_error_code_text(text: &str) -> ErrorCode {
+    let (code, _, _) = map_exit_code_name(text.trim());
+    code.unwrap_or(ErrorCode::Adapter)
+}
+
+struct StderrTail {
+    bytes: Vec<u8>,
+}
+
+impl StderrTail {
+    fn push(&mut self, chunk: &[u8]) {
+        self.bytes.extend_from_slice(chunk);
+        if self.bytes.len() > STDERR_TAIL_BYTES {
+            let excess = self.bytes.len() - STDERR_TAIL_BYTES;
+            self.bytes.drain(..excess);
+        }
+    }
+    fn tail(&self) -> String {
+        crate::security::redaction::redact_text(String::from_utf8_lossy(&self.bytes).trim())
+            .chars()
+            .take(300)
+            .collect()
+    }
+}
+
+/// 按字节 LF 切分（行尾可选 CR），半行缓冲；单行上限 `max_line`。
+struct ByteLines {
+    buffer: Vec<u8>,
+    overflow: bool,
+    max_line: usize,
+}
+
+impl ByteLines {
+    fn new(max_line: usize) -> Self {
+        Self {
+            buffer: Vec::new(),
+            overflow: false,
+            max_line: max_line.max(4096),
+        }
+    }
+    fn feed(&mut self, chunk: &[u8]) -> Vec<Result<Vec<u8>, ()>> {
+        let mut out = Vec::new();
+        for &b in chunk {
+            if b == b'\n' {
+                let mut line = std::mem::take(&mut self.buffer);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if self.overflow {
+                    self.overflow = false;
+                    out.push(Err(()));
+                } else {
+                    out.push(Ok(line));
+                }
+                continue;
+            }
+            if self.overflow {
+                continue;
+            }
+            if self.buffer.len() >= self.max_line {
+                self.buffer.clear();
+                self.overflow = true;
+                continue;
+            }
+            self.buffer.push(b);
+        }
+        out
+    }
+    fn take_partial(&mut self) -> Vec<u8> {
+        let mut line = std::mem::take(&mut self.buffer);
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        self.overflow = false;
+        line
+    }
+}
+
+#[derive(Default)]
+struct CliTurnState {
+    text: String,
+    native_session_id: Option<String>,
+    requested_thread: Option<String>,
+    error: Option<AgentError>,
+    error_seen: bool,
+    truncated: bool,
+    parse_errors: u32,
+    event_count: usize,
+    lines: usize,
+    model: Option<String>,
+    provider: Option<String>,
+}
+
+struct CliAdapter {
+    manifest: AgentManifest,
+    executable: PathBuf,
+    options: RunOptions,
+    child: AsyncMutex<Option<super::process::OwnedChild>>,
+    events: AsyncMutex<mpsc::UnboundedReceiver<Value>>,
+    sender: mpsc::UnboundedSender<Value>,
+    reader: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stderr_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    stderr_tail: std::sync::Arc<Mutex<StderrTail>>,
+    thread: Mutex<Option<String>>,
+    cwd: Mutex<Option<PathBuf>>,
+    turn: Mutex<Option<String>>,
+    resume_next: Mutex<bool>,
+    interrupt_requested: Mutex<Option<String>>,
+    state: Mutex<CliTurnState>,
+    prompt_file: Mutex<Option<PathBuf>>,
+    exit_status_file: Mutex<Option<PathBuf>>,
+    session_dir: PathBuf,
+}
+
+impl Drop for CliAdapter {
+    fn drop(&mut self) {
+        if let Ok(mut reader) = self.reader.try_lock() {
+            if let Some(task) = reader.take() {
+                task.abort();
+            }
+        }
+        if let Ok(mut stderr) = self.stderr_task.try_lock() {
+            if let Some(task) = stderr.take() {
+                task.abort();
+            }
+        }
+        if let Ok(mut child) = self.child.try_lock() {
+            if let Some(child) = child.as_mut() {
+                let _ = child.start_kill();
+            }
+        }
+        if let Ok(mut file) = self.prompt_file.try_lock() {
+            if let Some(path) = file.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        if let Ok(mut file) = self.exit_status_file.try_lock() {
+            if let Some(path) = file.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+pub struct CliRunnerFactory {
+    manifest: AgentManifest,
+    executable: PathBuf,
+    descriptor: AgentDescriptor,
+}
+
+impl CliRunnerFactory {
+    pub fn new(manifest: AgentManifest, executable: PathBuf, descriptor: AgentDescriptor) -> Self {
+        Self {
+            manifest,
+            executable,
+            descriptor,
+        }
+    }
+
+    fn connect_impl(
+        &self,
+        options: &RunOptions,
+    ) -> Result<std::sync::Arc<dyn AgentAdapter>, AgentError> {
+        let (sender, events) = mpsc::unbounded_channel();
+        Ok(std::sync::Arc::new(CliAdapter {
+            manifest: self.manifest.clone(),
+            executable: self.executable.clone(),
+            options: options.clone(),
+            child: AsyncMutex::new(None),
+            events: AsyncMutex::new(events),
+            sender,
+            reader: Mutex::new(None),
+            stderr_task: Mutex::new(None),
+            stderr_tail: std::sync::Arc::new(Mutex::new(StderrTail { bytes: Vec::new() })),
+            thread: Mutex::new(None),
+            cwd: Mutex::new(None),
+            turn: Mutex::new(None),
+            resume_next: Mutex::new(false),
+            interrupt_requested: Mutex::new(None),
+            state: Mutex::new(CliTurnState::default()),
+            prompt_file: Mutex::new(None),
+            exit_status_file: Mutex::new(None),
+            session_dir: options.session_dir.clone(),
+        }))
+    }
+}
+
+impl AdapterFactory for CliRunnerFactory {
+    fn descriptor(&self) -> AgentDescriptor {
+        self.descriptor.clone()
+    }
+    fn connect(&self) -> BoxFuture<'_, Result<std::sync::Arc<dyn AgentAdapter>, AgentError>> {
+        Box::pin(async move {
+            let options = RunOptions {
+                agent_id: self.manifest.id.clone(),
+                cwd: std::env::temp_dir(),
+                session_dir: std::env::temp_dir().join("muxlayer-cli"),
+                ..RunOptions::default()
+            };
+            self.connect_impl(&options)
+        })
+    }
+    fn connect_with(
+        &self,
+        options: &RunOptions,
+    ) -> BoxFuture<'_, Result<std::sync::Arc<dyn AgentAdapter>, AgentError>> {
+        let result = self.connect_impl(options);
+        Box::pin(async move { result })
+    }
+}
+
+impl CliAdapter {
+    fn section(&self, resume: bool) -> Result<&RunSection, AgentError> {
+        let result = if resume {
+            self.manifest.resume.as_ref()
+        } else {
+            self.manifest.run.as_ref()
+        };
+        result.ok_or_else(|| protocol_error("CLI manifest section is missing"))
+    }
+
+    fn input_mode(section: &RunSection) -> &str {
+        section.input.as_deref().unwrap_or("stdin")
+    }
+
+    fn render_values(&self, prompt: &str, prompt_file: &str, resume: bool) -> TemplateValues {
+        TemplateValues {
+            cwd: self
+                .cwd
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string(),
+            session_id: if resume {
+                self.thread.lock().unwrap().clone().unwrap_or_default()
+            } else {
+                String::new()
+            },
+            session_dir: self.session_dir.to_string_lossy().to_string(),
+            model: self.options.model.clone().unwrap_or_default(),
+            provider: self.options.provider.clone().unwrap_or_default(),
+            agent_id: self.manifest.id.clone(),
+            prompt: prompt.to_string(),
+            prompt_file: prompt_file.to_string(),
+            reasoning_effort: self.options.reasoning_effort.clone().unwrap_or_default(),
+            add_dirs: Vec::new(),
+        }
+    }
+
+    fn cleanup_prompt_file(&self) {
+        if let Some(path) = self.prompt_file.lock().unwrap().take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    async fn spawn_turn(&self, thread_id: &str, prompt: &str) -> Result<String, AgentError> {
+        let resume = std::mem::take(&mut *self.resume_next.lock().unwrap());
+        let section = self.section(resume)?;
+        let cwd = self
+            .cwd
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "cwd is not set"))?;
+        let prompt_limit = self.manifest.limits.prompt_bytes();
+        if prompt.len() > prompt_limit {
+            return Err(AgentError::new(
+                ErrorCode::InvalidRequest,
+                format!("prompt exceeds {prompt_limit} bytes"),
+            ));
+        }
+        if prompt.contains('\0') {
+            return Err(AgentError::new(
+                ErrorCode::InvalidRequest,
+                "prompt must not contain NUL",
+            ));
+        }
+        let input = Self::input_mode(section);
+        let uses_prompt_file = section.args.iter().any(|a| a.contains("{{prompt_file}}"));
+        let prompt_file_path = if uses_prompt_file {
+            std::fs::create_dir_all(&self.session_dir)
+                .map_err(|e| adapter_error(format!("cannot create session dir: {e}")))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    &self.session_dir,
+                    std::fs::Permissions::from_mode(0o700),
+                );
+            }
+            let path = self
+                .session_dir
+                .join(format!("prompt-{}.txt", uuid::Uuid::new_v4().simple()));
+            let mut options = std::fs::OpenOptions::new();
+            options.create_new(true).write(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(&path)
+                .map_err(|e| adapter_error(format!("cannot create prompt file: {e}")))?;
+            use std::io::Write;
+            file.write_all(prompt.as_bytes())
+                .map_err(|e| adapter_error(format!("cannot write prompt file: {e}")))?;
+            *self.prompt_file.lock().unwrap() = Some(path.clone());
+            Some(path)
+        } else {
+            None
+        };
+        let prompt_file_str = prompt_file_path
+            .as_ref()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let values = self.render_values(prompt, &prompt_file_str, resume);
+        let mut allowed = vec![
+            "cwd",
+            "session_dir",
+            "model",
+            "provider",
+            "agent_id",
+            "reasoning_effort",
+            "add_dir",
+        ];
+        if input == "arg" {
+            allowed.push("prompt");
+        } else {
+            allowed.push("prompt_file");
+        }
+        if resume {
+            allowed.push("session_id");
+        }
+        let mut args = manifest::render_args(&self.manifest.args, &allowed, &values)
+            .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
+        if input == "arg" {
+            if prompt.starts_with('-') {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    "prompt passed as an argument must not start with `-`",
+                ));
+            }
+            // {{prompt}} 必须是最后一个参数（manifest 校验保证）：前面插入 `--` 防选项注入。
+            let last = section.args.last().cloned().unwrap_or_default();
+            if last.trim() != "{{prompt}}" {
+                return Err(protocol_error(
+                    "input = \"arg\" requires {{prompt}} as the last arg",
+                ));
+            }
+            let prefix =
+                manifest::render_args(&section.args[..section.args.len() - 1], &allowed, &values)
+                    .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
+            args.extend(prefix);
+            args.push("--".into());
+            args.push(prompt.to_string());
+        } else {
+            let rendered = manifest::render_args(&section.args, &allowed, &values)
+                .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
+            args.extend(rendered);
+        }
+        std::fs::create_dir_all(&self.session_dir)
+            .map_err(|e| adapter_error(format!("cannot create session dir: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ =
+                std::fs::set_permissions(&self.session_dir, std::fs::Permissions::from_mode(0o700));
+        }
+        let exit_status_path = self
+            .session_dir
+            .join(format!("exit-{}.status", uuid::Uuid::new_v4().simple()));
+        let _ = std::fs::remove_file(&exit_status_path);
+        *self.exit_status_file.lock().unwrap() = Some(exit_status_path.clone());
+        // 清空上一轮状态；续跑时记录请求的 session id，输出必须与之一致。
+        *self.state.lock().unwrap() = CliTurnState {
+            requested_thread: if resume {
+                Some(thread_id.to_string())
+            } else {
+                None
+            },
+            ..Default::default()
+        };
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        *self.turn.lock().unwrap() = Some(turn_id.clone());
+
+        let mut cmd = tokio::process::Command::new(&self.executable);
+        cmd.args(&args)
+            .current_dir(&cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let allow: Vec<String> = self
+            .manifest
+            .env
+            .as_ref()
+            .map(|env| env.allow.clone())
+            .unwrap_or_default();
+        super::process::sanitize_child_env(&mut cmd, &allow, false);
+        cmd.env(
+            "MUXLAYER_AGENT_DEPTH",
+            self.options.depth.saturating_add(1).to_string(),
+        );
+        cmd.env("MUXLAYER_AGENT_TASK_ID", &self.options.task_id);
+        cmd.env("MUXLAYER_EXIT_STATUS_FILE", &exit_status_path);
+        let mut child = super::process::spawn(&mut cmd).map_err(|e| {
+            adapter_error(format!(
+                "could not launch CLI agent `{}`: {e}",
+                self.manifest.id
+            ))
+        })?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| protocol_error("missing CLI stdout"))?;
+        // macOS process owner 将子进程 stderr 固定到 /dev/null；可用时采集截断脱敏。
+        let stderr = child.stderr.take();
+        let sender = self.sender.clone();
+        let send_stdin = !uses_prompt_file && input == "stdin";
+        let prompt_bytes = prompt.as_bytes().to_vec();
+        tokio::spawn(async move {
+            if let Some(mut stdin) = stdin {
+                if send_stdin {
+                    let _ = stdin.write_all(&prompt_bytes).await;
+                    let _ = stdin.flush().await;
+                }
+                let _ = stdin.shutdown().await;
+            }
+        });
+        let tail = self.stderr_tail.clone();
+        let stderr_task = stderr.map(|mut stderr| {
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                loop {
+                    match stderr.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => tail.lock().unwrap().push(&buf[..n]),
+                    }
+                }
+            })
+        });
+        let max_output = self.manifest.limits.output_bytes();
+        let max_line = max_output;
+        let reader = tokio::spawn(async move {
+            let mut stdout = stdout;
+            let mut lines = ByteLines::new(max_line);
+            let mut chunk = [0u8; 8192];
+            let mut total = 0usize;
+            loop {
+                let n = match stdout.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                total += n;
+                let chunk_data = &chunk[..n];
+                if total > max_output {
+                    let _ = sender.send(serde_json::json!({"kind": "_truncated"}));
+                    // 截断后继续排空 stdout 以免子进程阻塞，但不再累积。
+                    let mut sink = [0u8; 8192];
+                    while let Ok(more) = stdout.read(&mut sink).await {
+                        if more == 0 {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                for line in lines.feed(chunk_data) {
+                    let _ = sender.send(serde_json::json!({
+                        "kind": if line.is_ok() { "_line" } else { "_line_overflow" },
+                        "bytes": line.ok().map(base64_encode),
+                    }));
+                }
+            }
+            let partial = lines.take_partial();
+            if !partial.is_empty() {
+                let _ = sender.send(serde_json::json!({
+                    "kind": "_partial",
+                    "bytes": base64_encode(partial),
+                }));
+            }
+            let _ = sender.send(serde_json::json!({"kind": "_stdout_done"}));
+        });
+        *self.reader.lock().unwrap() = Some(reader);
+        *self.stderr_task.lock().unwrap() = stderr_task;
+        *self.child.lock().await = Some(child);
+        Ok(turn_id)
+    }
+
+    fn handle_line(&self, line: &[u8], state: &mut CliTurnState) -> Option<String> {
+        let output = self.manifest.output.as_ref()?;
+        let raw = String::from_utf8_lossy(line).trim().to_string();
+        if raw.is_empty() {
+            return None;
+        }
+        if output.format == "text" {
+            if !state.text.is_empty() {
+                state.text.push('\n');
+            }
+            state.text.push_str(&raw);
+            return Some(raw);
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            state.parse_errors = state.parse_errors.saturating_add(1);
+            return Some(format!(
+                "[parse_error] {}",
+                raw.chars().take(200).collect::<String>()
+            ));
+        };
+        if let Some(session_id) = output
+            .session_id
+            .as_deref()
+            .and_then(|p| manifest::pointer_string(&value, p))
+            .filter(|s| !s.trim().is_empty())
+        {
+            if let Some(requested) = &state.requested_thread {
+                if requested != &session_id {
+                    state.error_seen = true;
+                    state.error = Some(AgentError::new(
+                        ErrorCode::SessionMismatch,
+                        format!(
+                            "CLI resume reported session id {session_id} but {requested} was requested"
+                        ),
+                    ));
+                } else {
+                    state.native_session_id = Some(session_id);
+                }
+            } else {
+                match &state.native_session_id {
+                    Some(previous) if previous != &session_id => {
+                        state.error_seen = true;
+                        state.error = Some(protocol_error(format!(
+                            "CLI output reported session id {session_id} but {previous} was requested"
+                        )));
+                    }
+                    None => state.native_session_id = Some(session_id),
+                    _ => {}
+                }
+            }
+        }
+        if let Some(model) = output
+            .model
+            .as_deref()
+            .and_then(|p| manifest::pointer_string(&value, p))
+        {
+            state.model = Some(model);
+        }
+        if let Some(provider) = output
+            .provider
+            .as_deref()
+            .and_then(|p| manifest::pointer_string(&value, p))
+        {
+            state.provider = Some(provider);
+        }
+        let event_name = output
+            .event
+            .as_deref()
+            .and_then(|p| manifest::pointer_string(&value, p))
+            .unwrap_or_default();
+        if let Some(error_event) = output.error_event.as_deref() {
+            if event_name == error_event {
+                let text = output
+                    .error_message
+                    .as_deref()
+                    .and_then(|p| manifest::pointer_string(&value, p))
+                    .unwrap_or_else(|| "CLI agent reported an error event".to_string());
+                let code = output
+                    .error_code
+                    .as_deref()
+                    .and_then(|p| manifest::pointer_string(&value, p))
+                    .map(|c| map_error_code_text(&c))
+                    .unwrap_or(ErrorCode::Adapter);
+                if !state.error_seen {
+                    state.error_seen = true;
+                    state.error = Some(AgentError::new(code, text.clone()));
+                }
+                return Some(text);
+            }
+        }
+        let mut progress = None;
+        if let Some(message) = output
+            .message
+            .as_deref()
+            .and_then(|p| manifest::pointer_string(&value, p))
+        {
+            state.text.push_str(&message);
+            progress = Some(message);
+        }
+        if progress.is_none() && !event_name.is_empty() {
+            progress = Some(format!("[{event_name}]"));
+        }
+        progress
+    }
+
+    fn finish(&self, exit_code: i32, state: &mut CliTurnState) -> AdapterEvent {
+        let thread_id = self.thread.lock().unwrap().clone().unwrap_or_default();
+        let turn_id = self.turn.lock().unwrap().clone().unwrap_or_default();
+        let interrupted = self.interrupt_requested.lock().unwrap().take().is_some();
+        *self.turn.lock().unwrap() = None;
+        if interrupted {
+            self.cleanup_prompt_file();
+            return AdapterEvent::TurnFinished {
+                thread_id,
+                turn_id,
+                outcome: TurnOutcome::Interrupted,
+                final_answer: None,
+                error: Some(adapter_error(
+                    "CLI process was terminated by the cancel request",
+                )),
+            };
+        }
+        if state.error_seen {
+            self.cleanup_prompt_file();
+            let error = state
+                .error
+                .clone()
+                .unwrap_or_else(|| adapter_error("CLI agent failed"));
+            return AdapterEvent::TurnFinished {
+                thread_id,
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                final_answer: None,
+                error: Some(error),
+            };
+        }
+        let code = exit_code;
+        let mapped = self
+            .manifest
+            .exit_codes
+            .get(&code.to_string())
+            .map(|s| s.as_str());
+        if code != 0 {
+            let tail = self.stderr_tail.lock().unwrap().tail();
+            let fallback = format!(
+                "CLI agent exited with code {code}{}",
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {tail}")
+                }
+            );
+            self.cleanup_prompt_file();
+            match mapped {
+                Some(name) => {
+                    let (err_code, outcome, is_ok) = map_exit_code_name(name);
+                    if let Some(outcome) = outcome {
+                        return AdapterEvent::TurnFinished {
+                            thread_id,
+                            turn_id,
+                            outcome,
+                            final_answer: None,
+                            error: Some(adapter_error(format!("CLI agent cancelled ({name})"))),
+                        };
+                    }
+                    if is_ok {
+                        // manifest 明确把该退出码映射为成功：仍要求真实输出。
+                    } else {
+                        return AdapterEvent::TurnFinished {
+                            thread_id,
+                            turn_id,
+                            outcome: TurnOutcome::Failed,
+                            final_answer: None,
+                            error: Some(AgentError::new(
+                                err_code.unwrap_or(ErrorCode::Adapter),
+                                fallback,
+                            )),
+                        };
+                    }
+                }
+                None => {
+                    return AdapterEvent::TurnFinished {
+                        thread_id,
+                        turn_id,
+                        outcome: TurnOutcome::Failed,
+                        final_answer: None,
+                        error: Some(AgentError::new(ErrorCode::ProcessExited, fallback)),
+                    };
+                }
+            }
+        }
+        if state.requested_thread.is_some() && state.native_session_id.is_none() {
+            self.cleanup_prompt_file();
+            return AdapterEvent::TurnFinished {
+                thread_id,
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                final_answer: None,
+                error: Some(AgentError::new(
+                    ErrorCode::SessionMismatch,
+                    "CLI resume did not report the requested native session id; refusing to treat it as resumed",
+                )),
+            };
+        }
+        let output = self.manifest.output.as_ref();
+        if let Some(requested) = self.options.model.as_deref() {
+            let declares_model = output.is_some_and(|o| o.model.is_some());
+            if declares_model && state.model.as_deref() != Some(requested) {
+                self.cleanup_prompt_file();
+                return AdapterEvent::TurnFinished {
+                    thread_id,
+                    turn_id,
+                    outcome: TurnOutcome::Failed,
+                    final_answer: None,
+                    error: Some(AgentError::new(
+                        ErrorCode::ModelUnavailable,
+                        format!(
+                            "CLI agent did not apply requested model `{requested}` (reported: {})",
+                            state.model.as_deref().unwrap_or("none")
+                        ),
+                    )),
+                };
+            }
+        }
+        if let Some(requested) = self.options.provider.as_deref() {
+            let declares_provider = output.is_some_and(|o| o.provider.is_some());
+            if declares_provider && state.provider.as_deref() != Some(requested) {
+                self.cleanup_prompt_file();
+                return AdapterEvent::TurnFinished {
+                    thread_id,
+                    turn_id,
+                    outcome: TurnOutcome::Failed,
+                    final_answer: None,
+                    error: Some(AgentError::new(
+                        ErrorCode::ProviderUnavailable,
+                        format!(
+                            "CLI agent did not apply requested provider `{requested}` (reported: {})",
+                            state.provider.as_deref().unwrap_or("none")
+                        ),
+                    )),
+                };
+            }
+        }
+        if state.truncated {
+            self.cleanup_prompt_file();
+            return AdapterEvent::TurnFinished {
+                thread_id,
+                turn_id,
+                outcome: TurnOutcome::Failed,
+                final_answer: None,
+                error: Some(AgentError::new(
+                    ErrorCode::OutputInvalid,
+                    "CLI output exceeded the configured output/event limits; the task is marked failed instead of silently truncating",
+                )),
+            };
+        }
+        self.cleanup_prompt_file();
+        let text = state.text.clone();
+        let answer = if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        };
+        AdapterEvent::TurnFinished {
+            thread_id,
+            turn_id,
+            outcome: TurnOutcome::Completed,
+            final_answer: answer,
+            error: None,
+        }
+    }
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap_or_default()
+}
+
+fn base64_encode(bytes: Vec<u8>) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+impl AgentAdapter for CliAdapter {
+    fn start_thread<'a>(&'a self, cwd: &'a Path) -> BoxFuture<'a, Result<String, AgentError>> {
+        Box::pin(async move {
+            let cwd = std::fs::canonicalize(cwd).map_err(|e| {
+                AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}"))
+            })?;
+            if !cwd.is_dir() {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    "cwd must be a directory",
+                ));
+            }
+            let thread_id = uuid::Uuid::new_v4().to_string();
+            *self.thread.lock().unwrap() = Some(thread_id.clone());
+            *self.cwd.lock().unwrap() = Some(cwd);
+            *self.resume_next.lock().unwrap() = false;
+            Ok(thread_id)
+        })
+    }
+
+    fn resume_thread<'a>(
+        &'a self,
+        thread_id: &'a str,
+        cwd: &'a Path,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            if !self.manifest.supports_resume() {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "this agent manifest does not support session resume",
+                ));
+            }
+            if thread_id.trim().is_empty() {
+                return Err(AgentError::new(
+                    ErrorCode::SessionNotFound,
+                    "session id is empty",
+                ));
+            }
+            let cwd = std::fs::canonicalize(cwd).map_err(|e| {
+                AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}"))
+            })?;
+            if !cwd.is_dir() {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    "cwd must be a directory",
+                ));
+            }
+            *self.thread.lock().unwrap() = Some(thread_id.to_string());
+            *self.cwd.lock().unwrap() = Some(cwd);
+            *self.resume_next.lock().unwrap() = true;
+            Ok(())
+        })
+    }
+
+    fn start_turn<'a>(
+        &'a self,
+        thread_id: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<String, AgentError>> {
+        Box::pin(async move {
+            if self.thread.lock().unwrap().as_deref() != Some(thread_id) {
+                return Err(AgentError::new(
+                    ErrorCode::SessionMismatch,
+                    "turn does not belong to the current CLI session",
+                ));
+            }
+            self.spawn_turn(thread_id, prompt).await
+        })
+    }
+
+    fn next_event(&self) -> BoxFuture<'_, Result<AdapterEvent, AgentError>> {
+        Box::pin(async move {
+            loop {
+                let message = self.events.lock().await.recv().await.ok_or_else(|| {
+                    AgentError::new(ErrorCode::ProcessExited, "CLI event stream closed")
+                })?;
+                let kind = message["kind"].as_str().unwrap_or("");
+                match kind {
+                    "_truncated" => {
+                        self.state.lock().unwrap().truncated = true;
+                    }
+                    "_line_overflow" => {
+                        let mut state = self.state.lock().unwrap();
+                        state.parse_errors = state.parse_errors.saturating_add(1);
+                        state.truncated = true;
+                        return Ok(AdapterEvent::Progress {
+                            thread_id: self.thread.lock().unwrap().clone().unwrap_or_default(),
+                            turn_id: self.turn.lock().unwrap().clone().unwrap_or_default(),
+                            kind: "parse_error".into(),
+                            message: "CLI output line exceeded the configured limit".into(),
+                        });
+                    }
+                    "_line" | "_partial" => {
+                        let bytes = base64_decode(message["bytes"].as_str().unwrap_or(""));
+                        let thread_id = self.thread.lock().unwrap().clone().unwrap_or_default();
+                        let turn_id = self.turn.lock().unwrap().clone().unwrap_or_default();
+                        let progress = {
+                            let mut state = self.state.lock().unwrap();
+                            state.lines = state.lines.saturating_add(1);
+                            if state.lines > self.manifest.limits.events() {
+                                state.truncated = true;
+                                None
+                            } else {
+                                let p = self.handle_line(&bytes, &mut state);
+                                state.event_count = state.event_count.saturating_add(1);
+                                p
+                            }
+                        };
+                        if let Some(progress) = progress {
+                            let kind = if self
+                                .manifest
+                                .output
+                                .as_ref()
+                                .is_some_and(|o| o.format == "jsonl")
+                            {
+                                if progress.starts_with("[parse_error]") {
+                                    "parse_error"
+                                } else {
+                                    "message.delta"
+                                }
+                            } else {
+                                "message.delta"
+                            };
+                            return Ok(AdapterEvent::Progress {
+                                thread_id,
+                                turn_id,
+                                kind: kind.into(),
+                                message: progress,
+                            });
+                        }
+                    }
+                    "_stdout_done" => {
+                        let reader = self.reader.lock().unwrap().take();
+                        if let Some(task) = reader {
+                            task.abort();
+                        }
+                        let mut child = self.child.lock().await;
+                        let wait_error = match child.as_mut() {
+                            Some(owned) => match owned.wait().await {
+                                Ok(_) => None,
+                                Err(error) => Some(error.to_string()),
+                            },
+                            None => Some("CLI child was not recorded".to_string()),
+                        };
+                        child.take();
+                        let mut exit_code = None;
+                        if let Some(path) = self.exit_status_file.lock().unwrap().take() {
+                            if let Ok(raw) = std::fs::read_to_string(&path) {
+                                if let Ok(code) = raw.trim().parse::<i32>() {
+                                    exit_code = Some(code);
+                                }
+                            }
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        if let Some(error) = wait_error {
+                            return Err(protocol_error(format!(
+                                "CLI process did not exit cleanly: {error}"
+                            )));
+                        }
+                        let Some(exit_code) = exit_code else {
+                            return Err(protocol_error("CLI agent did not report its exit status"));
+                        };
+                        let mut state = self.state.lock().unwrap();
+                        let event = self.finish(exit_code, &mut state);
+                        return Ok(event);
+                    }
+                    _ => continue,
+                }
+            }
+        })
+    }
+
+    fn interrupt<'a>(
+        &'a self,
+        thread_id: &'a str,
+        turn_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            if self.thread.lock().unwrap().as_deref() != Some(thread_id) {
+                return Err(AgentError::new(
+                    ErrorCode::SessionMismatch,
+                    "interrupt does not belong to the current CLI session",
+                ));
+            }
+            if self.turn.lock().unwrap().as_deref() != Some(turn_id) {
+                return Ok(());
+            }
+            *self.interrupt_requested.lock().unwrap() = Some(turn_id.to_string());
+            if let Some(child) = self.child.lock().await.as_mut() {
+                let _ = child.start_kill();
+            }
+            Ok(())
+        })
+    }
+
+    fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            if let Some(turn) = self.turn.lock().unwrap().clone() {
+                *self.interrupt_requested.lock().unwrap() = Some(turn);
+            }
+            {
+                let mut child = self.child.lock().await;
+                if let Some(owned) = child.as_mut() {
+                    let _ = owned.start_kill();
+                    match tokio::time::timeout(SHUTDOWN_WAIT, owned.wait()).await {
+                        Ok(Ok(_)) => {}
+                        Ok(Err(error)) => {
+                            return Err(protocol_error(format!(
+                                "CLI process cleanup failed: {error}"
+                            )));
+                        }
+                        Err(_) => {
+                            return Err(protocol_error("CLI agent did not exit after termination"));
+                        }
+                    }
+                    child.take();
+                }
+            }
+            if let Some(task) = self.reader.lock().unwrap().take() {
+                task.abort();
+            }
+            if let Some(task) = self.stderr_task.lock().unwrap().take() {
+                task.abort();
+            }
+            self.cleanup_prompt_file();
+            if let Some(path) = self.exit_status_file.lock().unwrap().take() {
+                let _ = std::fs::remove_file(path);
+            }
+            Ok(())
+        })
+    }
+
+    fn reported_identity(&self) -> BoxFuture<'_, Option<IdentityReport>> {
+        Box::pin(async move {
+            let state = self.state.lock().unwrap();
+            if state.model.is_some() || state.provider.is_some() {
+                Some(IdentityReport {
+                    model: state.model.clone(),
+                    provider: state.provider.clone(),
+                    reasoning_effort: None,
+                    source: "cli.output".into(),
+                })
+            } else {
+                None
+            }
+        })
+    }
+
+    fn native_session_id(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async move { self.state.lock().unwrap().native_session_id.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_lines_split_only_on_lf_and_keep_unicode_separators() {
+        let mut lines = ByteLines::new(1024);
+        let mut out = lines.feed("{\"t\":\"a\u{2028}b\"}\n{\"x\":1}\r\npar".as_bytes());
+        out.extend(lines.feed(b"tial"));
+        let decoded: Vec<String> = out
+            .into_iter()
+            .map(|l| String::from_utf8(l.unwrap()).unwrap())
+            .collect();
+        assert_eq!(decoded, vec!["{\"t\":\"a\u{2028}b\"}", "{\"x\":1}"]);
+        assert_eq!(lines.take_partial(), b"partial");
+    }
+
+    #[test]
+    fn exit_code_names_map_to_specific_error_codes() {
+        assert_eq!(
+            map_error_code_text("session_not_found"),
+            ErrorCode::SessionNotFound
+        );
+        assert_eq!(map_error_code_text("rate_limited"), ErrorCode::RateLimited);
+        assert_eq!(map_error_code_text("unknown_thing"), ErrorCode::Adapter);
+        let (code, outcome, _) = map_exit_code_name("cancelled");
+        assert!(code.is_none());
+        assert_eq!(outcome, Some(TurnOutcome::Interrupted));
+    }
+}

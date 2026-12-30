@@ -60,6 +60,10 @@ name = "agentgate-serve"
 path = "src/cli/serve.rs"
 required-features = ["cli"]
 
+[[bin]]
+name = "agentgate-process-owner"
+path = "src/cli/process_owner.rs"
+
 [build-dependencies]
 cc = "1"
 tauri-build = { version = "2", features = [] }
@@ -106,6 +110,9 @@ brotli = "8"
 # 只下次塞回当历史项),AgentGate 用 magic prefix + base64 让自己能可逆还原。
 base64 = "0.22"
 toml_edit = "0.22"
+# Agent Gateway R0: declarative manifest / catalog parsing and bounded version probes.
+toml = "0.8"
+regex = "1"
 # 本地 ZIP 导入 skill 用：从内存字节解压，做 zip-slip 防护。
 zip = { version = "9", default-features = false, features = ["deflate"] }
 open = "5"
