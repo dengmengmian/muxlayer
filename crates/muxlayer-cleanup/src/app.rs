@@ -454,7 +454,10 @@ pub fn collect_group_claims(home: &Path, apps: &[AppInfo]) -> (HashMap<String, V
         .iter()
         .filter(|a| !a.is_system && a.bundle_id.is_some())
         .collect();
-    let probes = parallel_map(&targets, 6, |app| {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 10))
+        .unwrap_or(8);
+    let probes = parallel_map(&targets, workers, |app| {
         probe_app_groups(home, Path::new(&app.path))
     });
     for (app, probe) in targets.iter().zip(probes) {
@@ -958,18 +961,25 @@ fn parallel_map<T: Sync, R: Send>(
     if workers == 1 {
         return items.iter().map(&f).collect();
     }
-    let chunk = items.len().div_ceil(workers);
+    // Dynamic work-stealing index: large bundles (e.g. Xcode) must not pin
+    // an entire contiguous chunk and leave other workers idle.
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
         let f = &f;
+        let next = &next;
         let mut handles = Vec::new();
-        for (ci, part) in items.chunks(chunk).enumerate() {
-            let base = ci * chunk;
+        for _ in 0..workers {
             handles.push(scope.spawn(move || {
-                part.iter()
-                    .enumerate()
-                    .map(|(i, item)| (base + i, f(item)))
-                    .collect::<Vec<(usize, R)>>()
+                let mut local: Vec<(usize, R)> = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    local.push((idx, f(&items[idx])));
+                }
+                local
             }));
         }
         for handle in handles {
@@ -1032,7 +1042,9 @@ pub fn discover_apps(input: &DiscoverInput<'_>) -> AppDiscovery {
         seen.insert(c)
     });
     let self_canon = input.self_path.and_then(|p| fs::canonicalize(p).ok());
-    let workers = 6usize;
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 10))
+        .unwrap_or(8);
     let mut apps = parallel_map(&bundles, workers, |(bundle, from_system)| {
         build_app_info(bundle, *from_system, input, self_canon.as_deref())
     });

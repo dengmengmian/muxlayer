@@ -90,23 +90,55 @@ def popup_value(title):
 
 
 def select_popup(title, option_text):
-    pop = find_popup(title)
-    u.press(e.pid(), pop)
-    item = e.wait(
-        lambda: next(
-            (
-                x
-                for x in e.dump()
-                if x["role"] == "AXMenuItem"
-                and option_text in ((x.get("title") or "") + (x.get("value") or ""))
-            ),
-            None,
-        ),
-        timeout=8,
-        desc=f"menu option {option_text}",
-    )
-    u.press(e.pid(), item)
-    time.sleep(0.7)
+    last = None
+    for _ in range(4):
+        try:
+            menu_item = None
+            for _j in range(8):
+                menu_item = next(
+                    (
+                        x
+                        for x in e.dump()
+                        if x["role"] == "AXMenuItem"
+                        and option_text in ((x.get("title") or "") + (x.get("value") or ""))
+                    ),
+                    None,
+                )
+                if menu_item is not None:
+                    break
+                time.sleep(0.1)
+            if menu_item is None:
+                try:
+                    r.ensure_focus()
+                except Exception:
+                    pass
+                pop = find_popup(title)
+                u.press(e.pid(), pop)
+                time.sleep(0.5)
+                menu_item = e.wait(
+                    lambda: next(
+                        (
+                            x
+                            for x in e.dump()
+                            if x["role"] == "AXMenuItem"
+                            and option_text in ((x.get("title") or "") + (x.get("value") or ""))
+                        ),
+                        None,
+                    ),
+                    timeout=6,
+                    desc=f"menu option {option_text}",
+                )
+            u.press(e.pid(), menu_item)
+            time.sleep(0.7)
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            try:
+                r.ensure_focus()
+            except Exception:
+                pass
+            time.sleep(0.4)
+    raise last
 
 
 def wait_not_scanning_and(timeout=120, must_have="扫描覆盖报告"):
@@ -120,36 +152,60 @@ def wait_not_scanning_and(timeout=120, must_have="扫描覆盖报告"):
     time.sleep(0.4)
 
 
+def _retry_nav(fn, label):
+    last = None
+    for _ in range(3):
+        try:
+            fn()
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            try:
+                r.ensure_focus()
+            except Exception:
+                pass
+            time.sleep(0.5)
+    raise last
+
+
 def goto_disk():
-    e.nav_cleanup()
-    time.sleep(0.5)
-    e.press_nav("磁盘与文件")
-    e.press_nav("磁盘分析")
-    time.sleep(0.8)
+    def go():
+        e.nav_cleanup()
+        time.sleep(0.5)
+        e.press_nav("磁盘与文件")
+        e.press_nav("磁盘分析")
+        time.sleep(0.8)
+    _retry_nav(go, "disk")
 
 
 def goto_large():
-    e.nav_cleanup()
-    time.sleep(0.5)
-    e.press_nav("磁盘与文件")
-    e.press_nav("大文件")
-    time.sleep(0.8)
+    def go():
+        e.nav_cleanup()
+        time.sleep(0.5)
+        e.press_nav("磁盘与文件")
+        e.press_nav("大文件")
+        time.sleep(0.8)
+    _retry_nav(go, "large")
 
 
 def goto_dupes():
-    e.nav_cleanup()
-    time.sleep(0.5)
-    e.press_nav("磁盘与文件")
-    e.press_nav("重复文件")
-    time.sleep(0.8)
+    def go():
+        e.nav_cleanup()
+        time.sleep(0.5)
+        e.press_nav("磁盘与文件")
+        e.press_nav("重复文件")
+        time.sleep(0.8)
+    _retry_nav(go, "dupes")
 
 
 def goto_quarantine():
-    e.nav_cleanup()
-    time.sleep(0.5)
-    e.press_nav("管理")
-    e.press_nav("隔离区")
-    time.sleep(0.8)
+    def go():
+        e.nav_cleanup()
+        time.sleep(0.5)
+        e.press_nav("管理")
+        e.press_nav("隔离区")
+        time.sleep(0.8)
+    _retry_nav(go, "quarantine")
 
 
 def scope_path_field():
