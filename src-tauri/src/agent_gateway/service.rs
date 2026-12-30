@@ -1956,6 +1956,11 @@ async fn execute(
     if cancelled {
         adapter.interrupt(&thread, &turn).await?;
     }
+    // Persist the provider-native session mapping as soon as an adapter
+    // reports it (e.g. the first session_started progress event), so a crash
+    // or abrupt kill before the terminal event does not lose the mapping and
+    // make later continuation fail as session_not_found.
+    let mut native_identity_synced = false;
     loop {
         match adapter.next_event().await? {
             AdapterEvent::Progress {
@@ -1966,6 +1971,10 @@ async fn execute(
             } => {
                 if thread_id != thread || turn_id != turn {
                     continue;
+                }
+                if !native_identity_synced && adapter.native_session_id().await.is_some() {
+                    update_identity_from_adapter(weak, task_id, &adapter).await;
+                    native_identity_synced = true;
                 }
                 with_state(weak, |inner, state| {
                     let redacted = crate::security::redaction::redact_text(&message);
