@@ -85,13 +85,9 @@ pub struct HostIntegrationStatus {
     pub ready: bool,
     /// not_configured | partially_configured | configured | reload_required |
     /// verified | broken
-    #[serde(default)]
     pub verification_state: String,
-    #[serde(default)]
     pub verification_detail: Option<String>,
-    #[serde(default)]
     pub mcp_tools_verified: bool,
-    #[serde(default)]
     pub skill_loadable: Option<bool>,
     pub config_path: Option<String>,
     pub skill_path: Option<String>,
@@ -112,15 +108,10 @@ pub struct HostSetupOutcome {
     pub mcp_changed: bool,
     pub skill_changed: bool,
     pub skill_version: Option<String>,
-    #[serde(default)]
     pub skill_trusted: bool,
-    #[serde(default)]
     pub verification_state: String,
-    #[serde(default)]
     pub verification_detail: Option<String>,
-    #[serde(default)]
     pub mcp_tools_verified: bool,
-    #[serde(default)]
     pub skill_loadable: Option<bool>,
     pub backup_paths: Vec<String>,
     pub warnings: Vec<String>,

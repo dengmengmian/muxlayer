@@ -237,6 +237,7 @@ export function HostIntegrations({
         });
       } finally {
         setBusyFor(host.host_id, false);
+        onChanged();
       }
     })();
   };

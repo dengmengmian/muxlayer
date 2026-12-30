@@ -427,9 +427,16 @@ describe("AgentGateway", () => {
     await waitFor(() =>
       expect(api.verifyAgentGatewayHost).toHaveBeenCalledTimes(0)
     );
+    const overviewCallsBeforeCheck =
+      vi.mocked(api.getAgentGatewayOverview).mock.calls.length;
     await click(within(region).getByRole("group", { name: "Claude Code" }), "Check");
     await waitFor(() =>
       expect(api.verifyAgentGatewayHost).toHaveBeenCalledWith("claude-code")
+    );
+    await waitFor(() =>
+      expect(
+        vi.mocked(api.getAgentGatewayOverview).mock.calls.length
+      ).toBeGreaterThan(overviewCallsBeforeCheck)
     );
   });
 
