@@ -655,7 +655,11 @@ struct WalkCtx<'a> {
     seen_inodes: HashSet<(u64, u64)>,
     visited_dirs: HashSet<(u64, u64)>,
     root_dev: u64,
-    node_limit_hit: bool,
+    /// Navigation-tree materialisation cap (perf/memory guard for UI nodes).
+    /// Reaching it NEVER stops traversal, stats or snapshot collection.
+    tree_node_limit: usize,
+    tree_truncated: bool,
+    tree_nodes_omitted: u64,
     exclusions: &'a [PathBuf],
     snap: Option<SnapshotBuilder>,
     home: Option<PathBuf>,
@@ -866,11 +870,37 @@ fn walk_package(
     node
 }
 
+/// Result of walking one directory: either skipped (duplicate/visited dir),
+/// or a node with its exact aggregate statistics. `id` is `Some` only when the
+/// directory was materialised into the navigation tree; detached directories
+/// still contribute their full totals to the nearest materialised ancestor
+/// and to the shared snapshot / coverage counters.
+struct WalkedDir {
+    skipped: bool,
+    id: Option<usize>,
+    agg: DiskNode,
+}
+
+impl WalkedDir {
+    fn skipped(path: &Path, name: &str, parent: Option<usize>, depth: u32) -> Self {
+        Self {
+            skipped: true,
+            id: None,
+            agg: new_node(path, name.to_string(), parent, depth),
+        }
+    }
+}
+
 /// Scan one directory node recursively. Directory entries are read exactly
 /// once (dev-marker detection reuses the sorted entries). Mount points are
 /// detected from the mount table (same-dev APFS volume groups cannot rely on
 /// `st_dev` alone) plus visited `(dev, ino)` protection against firmlink
 /// aliases.
+///
+/// The traversal is always complete: when the navigation-node cap is reached
+/// (`tree_node_limit`), directories are walked without materialising DiskNode
+/// slots (`id: None`) and their aggregates merge into the parent, so totals,
+/// category bytes, shared snapshot records and coverage counters stay exact.
 #[allow(clippy::too_many_arguments)]
 fn scan_dir_node(
     ctx: &mut WalkCtx<'_>,
@@ -884,19 +914,27 @@ fn scan_dir_node(
     snap_parent: Option<u32>,
     root_index: u16,
     dir_identity: (u64, u64),
-) -> usize {
-    if ctx.nodes.len() >= MAX_NODES {
-        ctx.node_limit_hit = true;
-        ctx.errors.truncated = true;
-        return usize::MAX;
-    }
+    can_materialize: bool,
+) -> WalkedDir {
     if !ctx.visited_dirs.insert(dir_identity) {
-        return usize::MAX;
+        return WalkedDir::skipped(path, name, parent, depth);
     }
-    let my_id = ctx.nodes.len();
-    ctx.nodes
-        .push(new_node(path, name.to_string(), parent, depth));
-    ctx.nodes[my_id].id = my_id;
+    let materialize = can_materialize && ctx.nodes.len() < ctx.tree_node_limit;
+    let my_id = if materialize {
+        let id = ctx.nodes.len();
+        ctx.nodes
+            .push(new_node(path, name.to_string(), parent, depth));
+        ctx.nodes[id].id = id;
+        Some(id)
+    } else {
+        ctx.tree_truncated = true;
+        ctx.tree_nodes_omitted += 1;
+        None
+    };
+    let mut agg = new_node(path, name.to_string(), parent, depth);
+    if let Some(id) = my_id {
+        agg.id = id;
+    }
     let snap_dir = match ctx.snap.as_mut() {
         Some(b) => b.add_dir(path, snap_parent, root_index, 0),
         None => None,
@@ -912,15 +950,17 @@ fn scan_dir_node(
         }
         Err(e) => {
             ctx.record_error(path, &e);
-            ctx.nodes[my_id].inaccessible_count += 1;
-            return my_id;
+            agg.inaccessible_count += 1;
+            return WalkedDir {
+                skipped: false,
+                id: my_id,
+                agg,
+            };
         }
     };
     let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
-    let mut cancelled_here = false;
     for entry in rd {
         if (ctx.cancel)() {
-            cancelled_here = true;
             break;
         }
         let Ok(entry) = entry else {
@@ -946,26 +986,25 @@ fn scan_dir_node(
             b.note_dir_has_git(snap_dir);
         }
     }
-    let _ = cancelled_here;
     for (p, child_name, meta) in entries {
         if (ctx.cancel)() {
             break;
         }
         if ctx.is_excluded(&p) {
             ctx.excluded_items += 1;
-            ctx.tick(0, ctx.nodes[my_id].dir_count);
+            ctx.tick(0, agg.dir_count);
             continue;
         }
         let ft = meta.file_type();
         if ft.is_symlink() {
-            ctx.nodes[my_id].symlink_count += 1;
-            ctx.tick(0, ctx.nodes[my_id].dir_count);
+            agg.symlink_count += 1;
+            ctx.tick(0, agg.dir_count);
             continue;
         }
         if ft.is_dir() {
             if crate::scope::is_system_metadata_dir(&child_name) {
                 ctx.skipped_system_metadata += 1;
-                ctx.tick(0, ctx.nodes[my_id].dir_count);
+                ctx.tick(0, agg.dir_count);
                 continue;
             }
             let p_str = p.to_string_lossy();
@@ -975,51 +1014,53 @@ fn scan_dir_node(
             if mount_boundary {
                 // Mount point / pseudo volume / system support: display as a
                 // leaf node so users see it exists, but never descend.
-                if ctx.nodes.len() < MAX_NODES {
+                let mount_parent = my_id.filter(|_| ctx.nodes.len() < ctx.tree_node_limit);
+                if let Some(parent_id) = mount_parent {
                     let cid = ctx.nodes.len();
-                    let mut n = new_node(&p, child_name, Some(my_id), depth + 1);
+                    let mut n = new_node(&p, child_name, Some(parent_id), depth + 1);
+                    n.id = cid;
                     n.mount_point = true;
                     ctx.nodes.push(n);
-                    ctx.nodes[my_id].children.push(cid);
+                    agg.children.push(cid);
                 } else {
-                    ctx.node_limit_hit = true;
-                    ctx.errors.truncated = true;
+                    ctx.tree_truncated = true;
+                    ctx.tree_nodes_omitted += 1;
                 }
-                ctx.tick(0, ctx.nodes[my_id].dir_count);
+                ctx.tick(0, agg.dir_count);
                 continue;
             }
             let child_in_dev = dev_marker || in_dev;
             if is_package_name(&child_name) {
                 let child_ctx = ctx_child(dctx, &child_name);
-                let pkg = walk_package(
+                let mut pkg = walk_package(
                     ctx,
                     &p,
                     &child_name,
-                    Some(my_id),
+                    my_id,
                     depth + 1,
                     child_ctx,
                     child_in_dev,
                 );
-                if ctx.nodes.len() < MAX_NODES {
+                if my_id.is_some() && ctx.nodes.len() < ctx.tree_node_limit {
                     let cid = ctx.nodes.len();
-                    let mut pkg = pkg;
                     pkg.id = cid;
-                    let pkg_clone = pkg.clone();
+                    let pkg_for_merge = pkg.clone();
                     ctx.nodes.push(pkg);
-                    ctx.nodes[my_id].children.push(cid);
-                    merge_child_into_parent(&mut ctx.nodes[my_id], &pkg_clone);
+                    agg.children.push(cid);
+                    merge_child_into_parent(&mut agg, &pkg_for_merge);
                 } else {
-                    ctx.node_limit_hit = true;
-                    ctx.errors.truncated = true;
+                    ctx.tree_truncated = true;
+                    ctx.tree_nodes_omitted += 1;
+                    merge_child_into_parent(&mut agg, &pkg);
                 }
-                ctx.tick(0, ctx.nodes[my_id].dir_count);
+                ctx.tick(0, agg.dir_count);
                 continue;
             }
-            let cid = scan_dir_node(
+            let child = scan_dir_node(
                 ctx,
                 &p,
                 &child_name,
-                Some(my_id),
+                Some(my_id.unwrap_or(parent.unwrap_or(0))).filter(|_| my_id.is_some()),
                 depth + 1,
                 dctx,
                 child_in_dev,
@@ -1027,13 +1068,17 @@ fn scan_dir_node(
                 snap_dir,
                 root_index,
                 (meta.dev(), meta.ino()),
+                my_id.is_some(),
             );
-            if cid != usize::MAX {
-                let child_snapshot = ctx.nodes[cid].clone();
-                ctx.nodes[my_id].children.push(cid);
-                merge_child_into_parent(&mut ctx.nodes[my_id], &child_snapshot);
+            if !child.skipped {
+                if let Some(cid) = child.id {
+                    if my_id.is_some() {
+                        agg.children.push(cid);
+                    }
+                }
+                merge_child_into_parent(&mut agg, &child.agg);
             }
-            ctx.tick(0, ctx.nodes[my_id].dir_count);
+            ctx.tick(0, agg.dir_count);
             continue;
         }
         if ft.is_file() {
@@ -1060,30 +1105,36 @@ fn scan_dir_node(
                 let alloc = meta.blocks().saturating_mul(512);
                 let logical = meta.len();
                 let cat = categorize_file(&child_name, dctx, dev_marker || in_dev, false);
-                let node = &mut ctx.nodes[my_id];
-                node.allocated_bytes = node.allocated_bytes.saturating_add(alloc);
-                node.logical_bytes = node.logical_bytes.saturating_add(logical);
-                node.file_count += 1;
-                if hardlinked {
-                    node.hardlinked_bytes = node.hardlinked_bytes.saturating_add(alloc);
-                }
-                node.categories[cat] = node.categories[cat].saturating_add(alloc);
-            } else {
-                // Hardlink alias: still recorded in the shared snapshot, but
-                // disk accounting counts the inode once.
+                add_file_to_node(&mut agg, alloc, logical, cat, hardlinked);
             }
-            ctx.tick(
-                meta.blocks().saturating_mul(512),
-                ctx.nodes[my_id].dir_count,
-            );
+            ctx.tick(meta.blocks().saturating_mul(512), agg.dir_count);
         }
     }
-    my_id
+    if let Some(id) = my_id {
+        agg.id = id;
+        let out = agg.clone();
+        ctx.nodes[id] = agg;
+        WalkedDir {
+            skipped: false,
+            id: Some(id),
+            agg: out,
+        }
+    } else {
+        WalkedDir {
+            skipped: false,
+            id: None,
+            agg,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct DiskScanOptions {
     pub exclusions: Vec<PathBuf>,
+    /// Hard cap for materialised directory navigation nodes (default
+    /// `MAX_NODES`). Traversal, totals and the shared snapshot continue past
+    /// the cap; only UI tree nodes are omitted and disclosed honestly.
+    pub tree_node_limit: Option<usize>,
     pub snapshot: Option<SnapshotCollectOptions>,
     pub home: Option<PathBuf>,
     pub scope_kind: String,
@@ -1293,7 +1344,9 @@ pub fn scan_disk_scope(
         seen_inodes: HashSet::new(),
         visited_dirs: HashSet::new(),
         root_dev: 0,
-        node_limit_hit: false,
+        tree_node_limit: opts.tree_node_limit.unwrap_or(MAX_NODES).max(1),
+        tree_truncated: false,
+        tree_nodes_omitted: 0,
         exclusions: &opts.exclusions,
         snap: opts.snapshot.clone().map(SnapshotBuilder::new),
         home: opts.home.clone(),
@@ -1332,7 +1385,7 @@ pub fn scan_disk_scope(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| canon.to_string_lossy().into_owned());
-            let cid = scan_dir_node(
+            let walked = scan_dir_node(
                 &mut ctx,
                 canon,
                 &name,
@@ -1344,11 +1397,13 @@ pub fn scan_disk_scope(
                 None,
                 ri as u16,
                 (meta.dev(), meta.ino()),
+                true,
             );
-            if cid != usize::MAX {
-                let child = ctx.nodes[cid].clone();
-                ctx.nodes[0].children.push(cid);
-                merge_child_into_parent(&mut ctx.nodes[0], &child);
+            if !walked.skipped {
+                if let Some(cid) = walked.id {
+                    ctx.nodes[0].children.push(cid);
+                }
+                merge_child_into_parent(&mut ctx.nodes[0], &walked.agg);
             }
         }
     } else {
@@ -1360,7 +1415,7 @@ pub fn scan_disk_scope(
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| canon.to_string_lossy().into_owned());
-            scan_dir_node(
+            let _ = scan_dir_node(
                 &mut ctx,
                 canon,
                 &root_name,
@@ -1372,6 +1427,7 @@ pub fn scan_disk_scope(
                 None,
                 0,
                 (meta.dev(), meta.ino()),
+                true,
             );
             cancelled = cancel();
         } else if meta.is_file() {
@@ -1404,8 +1460,10 @@ pub fn scan_disk_scope(
         elapsed_ms: duration_ms,
     });
     let permission_denied = ctx.errors.permission_denied;
-    let truncated = ctx.errors.truncated;
     let skipped_special = ctx.skipped_special_paths;
+    let tree_truncated = ctx.tree_truncated;
+    let tree_nodes_omitted = ctx.tree_nodes_omitted;
+    let tree_nodes_materialized = ctx.nodes.len() as u64;
     let permission_groups: Vec<crate::snapshot::PermissionDeniedGroup> = ctx
         .denied
         .iter()
@@ -1470,10 +1528,12 @@ pub fn scan_disk_scope(
     } else {
         None
     };
+    let snapshot_truncated = snap_out
+        .as_ref()
+        .map(|s| s.meta.snapshot_record_truncated)
+        .unwrap_or(false);
     let partial_reason = if cancelled {
         Some("scan_cancelled".to_string())
-    } else if truncated {
-        Some("node_limit_truncated".to_string())
     } else if permission_denied > 0 {
         Some("permission_partial".to_string())
     } else if total_errors > 0 {
@@ -1530,11 +1590,29 @@ pub fn scan_disk_scope(
             .as_ref()
             .map(|s| s.min_record_bytes)
             .unwrap_or(0),
+        recorded_files: snap_out
+            .as_ref()
+            .map(|s| s.meta.recorded_files)
+            .unwrap_or(0),
+        recorded_allocated_bytes: snap_out
+            .as_ref()
+            .map(|s| s.meta.recorded_allocated_bytes)
+            .unwrap_or(0),
+        recorded_logical_bytes: snap_out
+            .as_ref()
+            .map(|s| s.meta.recorded_logical_bytes)
+            .unwrap_or(0),
+        totals_basis: "full_scan".to_string(),
+        tree_truncated,
+        tree_nodes_materialized,
+        tree_nodes_omitted,
+        snapshot_truncated,
         counters: counters.clone(),
     };
     if let Some(s) = snap_out.as_mut() {
-        s.meta.complete = complete;
-        s.meta.partial_reason = partial_reason;
+        let snap_reason = s.meta.partial_reason.clone();
+        s.meta.complete = complete && !snapshot_truncated;
+        s.meta.partial_reason = partial_reason.clone().or(snap_reason);
     }
     let root_display = if multi {
         opts.root_label
@@ -1543,6 +1621,8 @@ pub fn scan_disk_scope(
     } else {
         valid[0].0.to_string_lossy().into_owned()
     };
+    let mut disk_errors = ctx.errors;
+    disk_errors.truncated = snapshot_truncated;
     let disk = DiskScanSnapshot {
         scan_id: snapshot_id,
         root: root_display,
@@ -1552,7 +1632,7 @@ pub fn scan_disk_scope(
         duration_ms,
         state: state.to_string(),
         cancelled,
-        errors: ctx.errors,
+        errors: disk_errors,
         total_logical_bytes: root_node.logical_bytes,
         total_allocated_bytes: root_node.allocated_bytes,
         total_files: root_node.file_count,
@@ -1761,26 +1841,31 @@ fn apply_delta(ancestors: &mut [DiskNode], old: &DiskNode, new: &DiskNode) {
     }
 }
 
-/// Re-scan the subtree rooted at `node_id` and splice the fresh result into
-/// the snapshot. On cancellation the snapshot is left unchanged. Ancestor
-/// totals are adjusted by the measured delta.
-pub fn refresh_disk_subtree(
-    snapshot: &mut DiskScanSnapshot,
-    node_id: usize,
-    cancel: &dyn Fn() -> bool,
-    progress: &dyn Fn(DiskProgress),
-) -> Result<usize, String> {
-    refresh_disk_subtree_with_exclusions(snapshot, node_id, &[], cancel, progress)
-}
-
-/// Same as `refresh_disk_subtree` but honors the active scope exclusions
-/// (refresh must not resurrect directories the user excluded).
-pub fn refresh_disk_subtree_with_exclusions(
-    snapshot: &mut DiskScanSnapshot,
-    node_id: usize,
+/// Scan a fresh subtree rooted at `path` for refresh. Does not mutate or
+/// clone the previous snapshot; memory is bounded by the refreshed subtree.
+pub fn scan_refresh_subtree(
+    path: &Path,
     exclusions: &[PathBuf],
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DiskProgress),
+) -> DiskScanSnapshot {
+    let opts = DiskScanOptions {
+        exclusions: exclusions.to_vec(),
+        ..Default::default()
+    };
+    scan_disk_scope(&[path.to_path_buf()], &opts, cancel, progress).disk
+}
+
+/// Splice a freshly scanned subtree (`scan_refresh_subtree`) into `snapshot`
+/// in place. Ancestor totals are adjusted by the measured delta, the old
+/// subtree is unlinked, fresh nodes are adopted and removed slots are
+/// compacted so repeated refreshes do not grow memory. No full-tree clone is
+/// allocated. `fresh` must not be cancelled; cancellation leaves the previous
+/// snapshot unchanged.
+pub fn splice_refreshed_subtree(
+    snapshot: &mut DiskScanSnapshot,
+    node_id: usize,
+    fresh: DiskScanSnapshot,
 ) -> Result<usize, String> {
     let Some(target) = snapshot.nodes.get(node_id).cloned() else {
         return Err("节点不存在".to_string());
@@ -1791,11 +1876,6 @@ pub fn refresh_disk_subtree_with_exclusions(
     if target.mount_point {
         return Err("挂载点不单独刷新".to_string());
     }
-    let opts = DiskScanOptions {
-        exclusions: exclusions.to_vec(),
-        ..Default::default()
-    };
-    let fresh = scan_disk_scope(&[PathBuf::from(&target.path)], &opts, cancel, progress).disk;
     if fresh.cancelled {
         return Err("已取消".to_string());
     }
@@ -1808,12 +1888,11 @@ pub fn refresh_disk_subtree_with_exclusions(
     let mut old_ids: Vec<usize> = Vec::new();
     collect_descendants(snapshot, node_id, &mut old_ids);
     old_ids.push(node_id);
-    let old_set: HashSet<usize> = old_ids.iter().copied().collect();
 
     // Splice ancestors' children: replace node_id in parent's children with
     // the new root id.
     let new_root_id = offset;
-    if let Some(parent_id) = target.parent {
+    if let Some(parent_id) = old_root.parent {
         if let Some(parent) = snapshot.nodes.get_mut(parent_id) {
             if let Some(slot) = parent.children.iter_mut().find(|c| **c == node_id) {
                 *slot = new_root_id;
@@ -1822,16 +1901,15 @@ pub fn refresh_disk_subtree_with_exclusions(
     }
     // Build ancestors list (parent chain, excluding replaced node).
     let mut ancestor_ids = Vec::new();
-    let mut cur = target.parent;
+    let mut cur = old_root.parent;
     while let Some(id) = cur {
         ancestor_ids.push(id);
         cur = snapshot.nodes.get(id).and_then(|n| n.parent);
     }
-    let ancestors: Vec<DiskNode> = ancestor_ids
+    let mut ancestors_mut: Vec<DiskNode> = ancestor_ids
         .iter()
         .filter_map(|id| snapshot.nodes.get(*id).cloned())
         .collect();
-    let mut ancestors_mut = ancestors.clone();
     let mut new_root_node = fresh_root.clone();
     new_root_node.id = new_root_id;
     new_root_node.parent = old_root.parent;
@@ -1863,6 +1941,7 @@ pub fn refresh_disk_subtree_with_exclusions(
         };
         nn.depth = old_root.depth + n.depth;
         nn.children = n.children.iter().map(|c| offset + c).collect();
+        nn.removed = false;
         snapshot.nodes.push(nn);
     }
     if let Some(updated_root) = snapshot.nodes.get(new_root_id).cloned() {
@@ -1895,15 +1974,109 @@ pub fn refresh_disk_subtree_with_exclusions(
                 .saturating_add(updated_root.dir_count);
         }
     }
-    let _ = old_set;
-    if node_id == snapshot.root_id {
-        // Refreshing the root replaces node 0; keep snapshot.root_id pointing at
-        // the live tree so default lookups (node_id=None) keep working.
-        snapshot.root_id = new_root_id;
+    // Coverage honesty after a partial refresh: exact discounted totals are
+    // updated, baseline traversal counts stay on the baseline basis and are
+    // disclosed via `totals_basis`. New partial coverage is merged, never
+    // hidden.
+    let fresh_cov = &fresh.coverage;
+    snapshot.coverage.total_allocated_bytes = snapshot.total_allocated_bytes;
+    snapshot.coverage.total_logical_bytes = snapshot.total_logical_bytes;
+    snapshot.coverage.totals_basis = "baseline_after_incremental_refresh".to_string();
+    snapshot.coverage.tree_truncated |= fresh_cov.tree_truncated;
+    snapshot.coverage.tree_nodes_omitted = snapshot
+        .coverage
+        .tree_nodes_omitted
+        .saturating_add(fresh_cov.tree_nodes_omitted);
+    if !fresh_cov.complete {
+        snapshot.coverage.complete = false;
+        if snapshot.coverage.partial_reason.is_none() {
+            snapshot.coverage.partial_reason = fresh_cov.partial_reason.clone();
+        }
+        snapshot.coverage.permission_denied_dirs += fresh_cov.permission_denied_dirs;
+        snapshot.coverage.skipped_items += fresh_cov.skipped_items;
+        snapshot.coverage.special_path_skips += fresh_cov.special_path_skips;
+        snapshot
+            .coverage
+            .permission_groups
+            .extend(fresh_cov.permission_groups.iter().cloned());
     }
+    let refreshed_was_root = node_id == snapshot.root_id;
+    // Compact removed slots (in-place move, small temporary index map only).
+    let mut map = vec![usize::MAX; snapshot.nodes.len()];
+    let mut next = 0usize;
+    for (i, n) in snapshot.nodes.iter().enumerate() {
+        if !n.removed {
+            map[i] = next;
+            next += 1;
+        }
+    }
+    let old_len = snapshot.nodes.len();
+    let mut live_nodes = Vec::with_capacity(next);
+    for n in snapshot.nodes.drain(..) {
+        if n.removed {
+            continue;
+        }
+        let mut n = n;
+        let old_id = n.id;
+        n.id = map.get(old_id).copied().unwrap_or(usize::MAX);
+        n.parent = n
+            .parent
+            .and_then(|p| map.get(p).copied())
+            .filter(|x| *x != usize::MAX);
+        n.children = n
+            .children
+            .iter()
+            .filter_map(|c| map.get(*c).copied())
+            .filter(|x| *x != usize::MAX)
+            .collect();
+        live_nodes.push(n);
+    }
+    let _ = old_len;
+    snapshot.nodes = live_nodes;
+    let remapped_root = map[new_root_id];
+    if refreshed_was_root {
+        snapshot.root_id = remapped_root;
+    }
+    snapshot.coverage.tree_nodes_materialized = snapshot.nodes.len() as u64;
     snapshot.refreshed_at_ms = Some(crate::util::now_ms());
     snapshot.version += 1;
-    Ok(new_root_id)
+    Ok(remapped_root)
+}
+
+/// Re-scan the subtree rooted at `node_id` and splice the fresh result into
+/// the snapshot. On cancellation the snapshot is left unchanged. Ancestor
+/// totals are adjusted by the measured delta.
+pub fn refresh_disk_subtree(
+    snapshot: &mut DiskScanSnapshot,
+    node_id: usize,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DiskProgress),
+) -> Result<usize, String> {
+    refresh_disk_subtree_with_exclusions(snapshot, node_id, &[], cancel, progress)
+}
+
+/// Same as `refresh_disk_subtree` but honors the active scope exclusions
+/// (refresh must not resurrect directories the user excluded). Scans the
+/// fresh subtree first without cloning the old snapshot.
+pub fn refresh_disk_subtree_with_exclusions(
+    snapshot: &mut DiskScanSnapshot,
+    node_id: usize,
+    exclusions: &[PathBuf],
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DiskProgress),
+) -> Result<usize, String> {
+    let Some(target) = snapshot.nodes.get(node_id) else {
+        return Err("节点不存在".to_string());
+    };
+    if target.removed {
+        return Err("节点已失效".to_string());
+    }
+    if target.mount_point {
+        return Err("挂载点不单独刷新".to_string());
+    }
+    let target_path = PathBuf::from(&target.path);
+    let fresh = scan_refresh_subtree(&target_path, exclusions, cancel, progress);
+    splice_refreshed_subtree(snapshot, node_id, fresh)
 }
 
 /// Convenience: overview volume data for `path` plus known volumes.

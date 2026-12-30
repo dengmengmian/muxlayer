@@ -134,6 +134,7 @@ export const cleanupR3Api = {
     }),
   diskRefresh: (nodeId: number, sort = "size") =>
     callJson<DiskNodeResponse>("cleanup_disk_refresh", { nodeId, sort }),
+  diskRefreshCancel: () => call<boolean>("cleanup_disk_refresh_cancel"),
   // Large files
   largeScanStart: (
     roots: string[],
@@ -209,6 +210,8 @@ export const cleanupR3Api = {
     callJson<SnapshotStatusView>("cleanup_scope_snapshot_status"),
   scopeIncrementalRefresh: () =>
     callJson<IncrementalRefreshResult>("cleanup_scope_incremental_refresh"),
+  scopeIncrementalRefreshCancel: () =>
+    call<boolean>("cleanup_scope_incremental_refresh_cancel"),
   openFullDiskAccessSettings: () =>
     call<boolean>("cleanup_open_full_disk_access_settings"),
   // Navigation helpers (user-initiated)

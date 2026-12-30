@@ -337,6 +337,17 @@ export function localizeBackendText(text: string, locale: string): string {
   let s = text;
   const exact: Record<string, string> = {
     清空隔离区: "Empty quarantine",
+    "刷新已取消，已保留原有结果": "Refresh cancelled; previous results kept",
+    "刷新已取消，已保留原有快照": "Refresh cancelled; previous snapshot kept",
+    "刷新正在进行中，请稍候": "A refresh is already running; please wait",
+    "扫描快照刷新正在进行中，请稍候":
+      "Snapshot refresh is already running; please wait",
+    "快照已被更新，请重试": "The snapshot changed; please retry",
+    "快照已被其他扫描或刷新更新，请重试":
+      "The snapshot was updated by another scan or refresh; please retry",
+    "扫描快照已过期，请重新扫描": "Snapshot expired; rescan first",
+    "尚无可用扫描快照，请先完成一次磁盘分析":
+      "No scan snapshot yet; run disk analysis first",
     大文件排除规则: "Large-file exclusion",
     扫描排除: "Scan exclusion",
     "这些路径是同一文件的硬链接，不是重复副本；清理任一路径不会释放空间":

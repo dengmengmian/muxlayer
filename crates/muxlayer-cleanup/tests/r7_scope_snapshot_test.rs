@@ -158,6 +158,7 @@ fn scan_with_snapshot(lab: &Lab) -> (muxlayer_cleanup::disk::DiskScanOutput, Pat
             roots_display: resolved.roots_display.clone(),
             volume_ids: resolved.volume_ids.clone(),
             generation: 7,
+            record_limit: 4_000_000,
         }),
         home: Some(lab.home.clone()),
         scope_kind: "directories".into(),

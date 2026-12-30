@@ -177,10 +177,25 @@ impl Drop for OpGuard {
 }
 
 /// Shared scan snapshot produced by disk analysis and reused by large/dupes.
+/// The snapshot lives behind an `RwLock` so incremental refresh commits small
+/// in-memory deltas in place without cloning the whole tree; readers hold a
+/// read guard only while deriving views.
 pub struct SharedScanSnapshot {
-    pub snapshot: Arc<muxlayer_cleanup::snapshot::ScanSnapshot>,
+    pub snapshot: Arc<std::sync::RwLock<muxlayer_cleanup::snapshot::ScanSnapshot>>,
     pub resolved: muxlayer_cleanup::scope::ResolvedScope,
     pub generation: u64,
+}
+
+impl SharedScanSnapshot {
+    pub fn with_snapshot<T>(
+        &self,
+        f: impl FnOnce(&muxlayer_cleanup::snapshot::ScanSnapshot) -> T,
+    ) -> T {
+        match self.snapshot.read() {
+            Ok(guard) => f(&guard),
+            Err(poisoned) => f(&poisoned.into_inner()),
+        }
+    }
 }
 
 pub struct CleanupShared {
@@ -200,6 +215,8 @@ pub struct CleanupShared {
     pub dupes: Mutex<Option<Arc<super::dupesj::DupesCache>>>,
     pub startup: Mutex<Option<super::startupj::StartupCache>>,
     pub scan_snapshot: Mutex<Option<Arc<SharedScanSnapshot>>>,
+    /// Single-flight state + cancel flag for shared-snapshot incremental refresh.
+    pub scope_refresh: JobSlot<()>,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
 }
 
@@ -226,6 +243,7 @@ impl CleanupShared {
             dupes: Mutex::new(None),
             startup: Mutex::new(None),
             scan_snapshot: Mutex::new(None),
+            scope_refresh: JobSlot::new(),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
         }
     }

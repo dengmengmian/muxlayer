@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -13,12 +13,14 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::disk::{
-    disk_children, disk_overview, disk_volumes, refresh_disk_subtree_with_exclusions,
-    scan_disk_scope, DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress, DiskScanOptions,
-    DiskScanSnapshot, DiskSnapshotMeta,
+    disk_children, disk_overview, disk_volumes, scan_disk_scope, scan_refresh_subtree,
+    splice_refreshed_subtree, DiskChildrenView, DiskNodeView, DiskOverview, DiskProgress,
+    DiskScanOptions, DiskScanSnapshot, DiskSnapshotMeta,
 };
 use muxlayer_cleanup::scope::ResolvedScope;
-use muxlayer_cleanup::snapshot::{SnapshotCollectOptions, SNAPSHOT_MIN_RECORD_BYTES};
+use muxlayer_cleanup::snapshot::{
+    SnapshotCollectOptions, SNAPSHOT_MAX_RECORDED_FILES, SNAPSHOT_MIN_RECORD_BYTES,
+};
 
 use super::manager::CleanupManager;
 use super::scope_api;
@@ -26,19 +28,26 @@ use super::shared::{CleanupShared, JobSlot, JobView};
 
 #[derive(Default)]
 pub struct DiskCache {
-    pub slot: JobSlot<Arc<DiskScanSnapshot>>,
-    pub refresh_lock: Mutex<()>,
+    /// Snapshot behind `RwLock`: subtree refresh commits an in-place splice so
+    /// no second full copy of the tree is ever allocated.
+    pub slot: JobSlot<Arc<RwLock<DiskScanSnapshot>>>,
     pub scope: Mutex<Option<ResolvedScope>>,
     /// Volume/statvfs overview cache (TTL 60s): polling disk_state must not
     /// re-probe slow external volumes on every render/poll/revisit.
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
     pub refreshing: AtomicBool,
+    pub refresh_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
-struct RefreshGuard<'a>(&'a AtomicBool);
-impl Drop for RefreshGuard<'_> {
+struct RefreshGuard {
+    cache: Arc<DiskCache>,
+}
+impl Drop for RefreshGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        self.cache.refreshing.store(false, Ordering::SeqCst);
+        if let Ok(mut c) = self.cache.refresh_cancel.lock() {
+            *c = None;
+        }
     }
 }
 
@@ -82,7 +91,9 @@ pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
         job = cache.slot.view_snapshot();
         let snap = cache.slot.result.lock().ok().and_then(|r| r.clone());
         if let Some(s) = snap.as_ref() {
-            meta = Some(s.meta());
+            if let Ok(guard) = s.read() {
+                meta = Some(guard.meta());
+            }
         }
         scope = cache.scope.lock().ok().and_then(|g| g.clone());
     }
@@ -219,9 +230,11 @@ pub fn start_disk_scan(
             roots_display: roots_display.clone(),
             volume_ids: volume_ids.clone(),
             generation,
+            record_limit: SNAPSHOT_MAX_RECORDED_FILES,
         };
         let disk_opts = DiskScanOptions {
             exclusions,
+            tree_node_limit: None,
             snapshot: Some(snap_opts),
             home: Some(shared.home.clone()),
             scope_kind: scope_kind.clone(),
@@ -276,7 +289,7 @@ pub fn start_disk_scan(
             ),
         };
         if let Ok(mut r) = cache_clone.slot.result.lock() {
-            *r = Some(Arc::new(snapshot));
+            *r = Some(Arc::new(RwLock::new(snapshot)));
         }
         cache_clone.slot.update_progress(|v| {
             v.scanned = total_files;
@@ -328,14 +341,19 @@ pub fn disk_node(
         .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
         .clone()
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
-    // Arc only: release locks before constructing the view.
-    let id = node_id.unwrap_or(snapshot.root_id);
-    let view = disk_children(&snapshot, id, offset, limit, sort)
+    // Arc only: release the result mutex, then take a brief read guard.
+    let guard = snapshot
+        .read()
+        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+    let id = node_id.unwrap_or(guard.root_id);
+    let view = disk_children(&guard, id, offset, limit, sort)
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点已过期，请重新加载"))?;
+    let meta = guard.meta();
+    drop(guard);
     Ok(DiskNodeResponse {
         stale: job.generation != 0 && shared.is_stale(job.generation),
         job,
-        meta: snapshot.meta(),
+        meta,
         view,
     })
 }
@@ -350,14 +368,18 @@ pub fn disk_node_view(shared: &CleanupShared, node_id: usize) -> Result<DiskNode
         .ok()
         .and_then(|r| r.clone())
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
-    muxlayer_cleanup::disk::disk_node_view(&snapshot, node_id)
+    let guard = snapshot
+        .read()
+        .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+    muxlayer_cleanup::disk::disk_node_view(&guard, node_id)
         .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))
 }
 
-/// Refresh a subtree. The previous snapshot stays visible to readers during
-/// the scan (no NOT_FOUND window); a refreshing flag + scan_id/version CAS
-/// prevents concurrent scans or stale publication. Active scope exclusions
-/// are honored. (A temporary second tree exists while refreshing a subtree.)
+/// Refresh a subtree. The previous snapshot stays readable while the fresh
+/// subtree is scanned (no NOT_FOUND window, no full-tree clone); the splice is
+/// committed in place under a brief write lock with scan_id/version CAS.
+/// Supports cancellation via `cancel_disk_refresh`; cancellation or failure
+/// leaves the previous snapshot untouched.
 pub fn refresh_node(
     manager: &Arc<CleanupManager>,
     node_id: usize,
@@ -372,24 +394,49 @@ pub fn refresh_node(
             "磁盘扫描进行中，请等待完成后再刷新",
         ));
     }
-    let _refresh = cache
-        .refresh_lock
-        .lock()
-        .map_err(|_| AppError::internal("刷新状态不可用"))?;
-    cache.refreshing.store(true, Ordering::SeqCst);
-    let _refresh_flag = RefreshGuard(&cache.refreshing);
-    let base = cache
+    if cache
+        .refreshing
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "目录刷新进行中，请稍候",
+        ));
+    }
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    if let Ok(mut c) = cache.refresh_cancel.lock() {
+        *c = Some(cancel_flag.clone());
+    }
+    let _guard = RefreshGuard {
+        cache: cache.clone(),
+    };
+    let snapshot_arc = cache
         .slot
         .result
         .lock()
         .map_err(|_| AppError::internal("磁盘分析状态不可用"))?
-        .as_ref()
-        .cloned()
+        .clone()
         .ok_or_else(|| AppError::new("NOT_FOUND", "尚无磁盘分析结果，请先扫描"))?;
-    let base_version = base.version;
-    let base_scan_id = base.scan_id.clone();
-    let mut snapshot = (*base).clone();
-    drop(base);
+    let (base_version, base_scan_id, target_path) = {
+        let guard = snapshot_arc
+            .read()
+            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+        let Some(target) = guard.nodes.get(node_id) else {
+            return Err(AppError::new("NOT_FOUND", "目录节点不存在"));
+        };
+        if target.removed {
+            return Err(AppError::new("NOT_FOUND", "目录节点已过期，请重新加载"));
+        }
+        if target.mount_point {
+            return Err(AppError::new("INVALID_INPUT", "挂载点不单独刷新"));
+        }
+        (
+            guard.version,
+            guard.scan_id.clone(),
+            PathBuf::from(&target.path),
+        )
+    };
     let exclusions: Vec<PathBuf> = cache
         .scope
         .lock()
@@ -412,53 +459,75 @@ pub fn refresh_node(
             v.bytes = p.bytes;
         });
     };
-    let result = refresh_disk_subtree_with_exclusions(
-        &mut snapshot,
-        node_id,
+    // Scan the fresh subtree without holding any lock on the old snapshot.
+    let fresh = scan_refresh_subtree(
+        &target_path,
         &exclusions,
-        &|| false,
+        &|| cancel_flag.load(Ordering::SeqCst),
         &progress,
     );
-    match result {
-        Ok(new_root_id) => {
-            let view = disk_children(&snapshot, new_root_id, 0, 200, sort)
-                .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"))?;
-            let meta = snapshot.meta();
-            let new_arc = Arc::new(snapshot);
-            {
-                let mut r = cache
-                    .slot
-                    .result
-                    .lock()
-                    .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
-                // Version check: another refresh replaced the snapshot.
-                if let Some(cur) = r.as_ref() {
-                    if cur.version != base_version || cur.scan_id != base_scan_id {
-                        return Err(AppError::new(
-                            "REFRESH_RETRY",
-                            "快照已被其他扫描或刷新更新，请重试",
-                        ));
-                    }
-                }
-                *r = Some(new_arc);
-            }
-            cache.slot.update_progress(|v| v.phase = "done".to_string());
-            shared.clear_scan_snapshot();
-            let mut job = cache.slot.view_snapshot();
-            job.stale = job.generation != 0 && shared.is_stale(job.generation);
-            let stale = job.stale;
-            Ok(DiskNodeResponse {
-                job,
-                stale,
-                meta,
-                view,
-            })
-        }
-        Err(msg) => {
-            cache.slot.update_progress(|v| v.phase = "done".to_string());
-            Err(AppError::new("REFRESH_FAILED", msg))
-        }
+    if cancel_flag.load(Ordering::SeqCst) || fresh.cancelled {
+        cache.slot.update_progress(|v| v.phase = "done".to_string());
+        return Err(AppError::new(
+            "REFRESH_CANCELLED",
+            "刷新已取消，已保留原有结果",
+        ));
     }
+    // Commit in place under a brief write lock; readers resume immediately.
+    let committed = {
+        let mut guard = snapshot_arc
+            .write()
+            .map_err(|_| AppError::internal("磁盘分析状态不可用"))?;
+        if guard.version != base_version || guard.scan_id != base_scan_id {
+            Err(AppError::new(
+                "REFRESH_RETRY",
+                "快照已被其他扫描或刷新更新，请重试",
+            ))
+        } else {
+            match splice_refreshed_subtree(&mut guard, node_id, fresh) {
+                Ok(new_root_id) => {
+                    let view = disk_children(&guard, new_root_id, 0, 200, sort)
+                        .ok_or_else(|| AppError::new("NOT_FOUND", "目录节点不存在"));
+                    view.map(|view| (view, guard.meta()))
+                }
+                Err(msg) => Err(if msg == "已取消" {
+                    AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有结果")
+                } else {
+                    AppError::new("REFRESH_FAILED", msg)
+                }),
+            }
+        }
+    };
+    cache.slot.update_progress(|v| v.phase = "done".to_string());
+    let (view, meta) = committed?;
+    shared.clear_scan_snapshot();
+    let mut job = cache.slot.view_snapshot();
+    job.stale = job.generation != 0 && shared.is_stale(job.generation);
+    let stale = job.stale;
+    Ok(DiskNodeResponse {
+        job,
+        stale,
+        meta,
+        view,
+    })
+}
+
+/// Request cancellation of an in-flight subtree refresh. Returns true when a
+/// refresh cancel flag was active.
+pub fn cancel_disk_refresh(shared: &CleanupShared) -> Result<bool, AppError> {
+    let cache = get_cache(shared)?;
+    Ok(cache
+        .map(|c| {
+            c.refresh_cancel
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|f| {
+                    f.store(true, Ordering::SeqCst);
+                    true
+                }))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false))
 }
 
 pub fn volumes_view(

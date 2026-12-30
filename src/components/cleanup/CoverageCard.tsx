@@ -71,12 +71,37 @@ export function CoverageCard({
           </Notice>
         </div>
       )}
+      {coverage.treeTruncated && (
+        <div className="mt-2">
+          <Notice tone="warn">
+            {t("cleanup.coverage.treeTruncated", {
+              n: coverage.treeNodesOmitted ?? 0,
+            })}
+          </Notice>
+        </div>
+      )}
+      {coverage.snapshotTruncated && (
+        <div className="mt-2">
+          <Notice tone="warn">{t("cleanup.coverage.snapshotTruncated")}</Notice>
+        </div>
+      )}
+      {coverage.totalsBasis === "baseline_after_incremental_refresh" && (
+        <div className="mt-2">
+          <Notice tone="wait">{t("cleanup.coverage.baselineTotals")}</Notice>
+        </div>
+      )}
 
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
         <Metric
           label={t("cleanup.coverage.dirs")}
           value={coverage.directoriesChecked.toLocaleString()}
         />
+        {(coverage.recordedFiles ?? 0) > 0 && (
+          <Metric
+            label={t("cleanup.coverage.recordedFiles")}
+            value={(coverage.recordedFiles ?? 0).toLocaleString()}
+          />
+        )}
         <Metric
           label={t("cleanup.coverage.files")}
           value={coverage.filesChecked.toLocaleString()}

@@ -5,6 +5,7 @@ import type {
   DiskNodeResponse,
   DiskStateView,
   DupRemovalRequest,
+  IncrementalRefreshResult,
   DupesView,
   LargeQuery,
   LargeView,
@@ -42,6 +43,10 @@ interface DiskState {
   diskViewMode: "treemap" | "list";
   diskSelectedPath: string | null;
   diskScanning: boolean;
+  diskRefreshing: boolean;
+  scopeRefreshing: boolean;
+  scopeRefreshError: string | null;
+  scopeRefreshResult: IncrementalRefreshResult | null;
 
   loadDiskState(): Promise<void>;
   startDiskScan(root: string | null, scope?: ScanScope): Promise<void>;
@@ -52,6 +57,9 @@ interface DiskState {
   setDiskViewMode(mode: "treemap" | "list"): void;
   setDiskSelectedPath(path: string | null): void;
   refreshDiskNode(nodeId: number, sort?: string): Promise<void>;
+  cancelDiskRefresh(): Promise<void>;
+  incrementalRefreshScope(): Promise<void>;
+  cancelScopeIncrementalRefresh(): Promise<void>;
 
   large: LargeView | null;
   largeLoading: boolean;
@@ -184,6 +192,10 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   diskNode: null,
   diskNodeLoading: false,
   diskNodeError: null,
+  diskRefreshing: false,
+  scopeRefreshing: false,
+  scopeRefreshError: null,
+  scopeRefreshResult: null,
   diskSort: "size",
   diskViewMode: "treemap",
   diskSelectedPath: null,
@@ -303,16 +315,60 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   },
 
   async refreshDiskNode(nodeId, sort) {
-    set({ diskNodeLoading: true, diskNodeError: null });
+    if (get().diskRefreshing) return;
+    set({
+      diskRefreshing: true,
+      diskNodeLoading: true,
+      diskNodeError: null,
+    });
     try {
       const res = await cleanupR3Api.diskRefresh(nodeId, sort ?? "size");
-      set({ diskNode: res, diskNodeLoading: false });
-      const disk = await cleanupR3Api.diskState();
-      set({ disk });
-    } catch (e) {
-      set({ diskNodeError: appErrorText(e), diskNodeLoading: false });
+      set({ diskNode: res, diskNodeLoading: false, diskRefreshing: false });
       const disk = await cleanupR3Api.diskState().catch(() => null);
       if (disk) set({ disk });
+    } catch (e) {
+      set({
+        diskNodeError: appErrorText(e),
+        diskNodeLoading: false,
+        diskRefreshing: false,
+      });
+      const disk = await cleanupR3Api.diskState().catch(() => null);
+      if (disk) set({ disk });
+    }
+  },
+
+  async cancelDiskRefresh() {
+    try {
+      await cleanupR3Api.diskRefreshCancel();
+    } catch {
+      // Backend observes the cancel flag and returns REFRESH_CANCELLED.
+    }
+  },
+
+  async incrementalRefreshScope() {
+    if (get().scopeRefreshing) return;
+    set({ scopeRefreshing: true, scopeRefreshError: null });
+    try {
+      const res = await cleanupR3Api.scopeIncrementalRefresh();
+      set({
+        scopeRefreshing: false,
+        scopeRefreshResult: res,
+        scopeRefreshError: null,
+      });
+      const disk = await cleanupR3Api.diskState().catch(() => null);
+      if (disk) set({ disk });
+      if (get().large) await get().loadLargeView();
+      if (get().dupes) await get().loadDupesView();
+    } catch (e) {
+      set({ scopeRefreshing: false, scopeRefreshError: appErrorText(e) });
+    }
+  },
+
+  async cancelScopeIncrementalRefresh() {
+    try {
+      await cleanupR3Api.scopeIncrementalRefreshCancel();
+    } catch {
+      // Backend returns REFRESH_CANCELLED after the flag is observed.
     }
   },
 

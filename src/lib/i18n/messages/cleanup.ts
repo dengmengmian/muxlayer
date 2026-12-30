@@ -3630,6 +3630,18 @@ export const cleanup: MessageTable = {
     "Unsupported volume type",
   ],
   "cleanup.error.REFRESH_FAILED": ["刷新失败", "Refresh failed"],
+  "cleanup.error.REFRESH_CANCELLED": [
+    "刷新已取消，已保留原有结果",
+    "Refresh cancelled; previous results kept",
+  ],
+  "cleanup.error.REFRESH_IN_PROGRESS": [
+    "刷新正在进行中，请稍候",
+    "A refresh is already running; please wait",
+  ],
+  "cleanup.error.REFRESH_RETRY": [
+    "快照已被更新，请重试",
+    "The snapshot changed; please retry",
+  ],
   "cleanup.error.INVALID_TOKEN": ["确认令牌无效", "Invalid confirmation token"],
   "cleanup.error.PLAN_ALREADY_STARTED": [
     "该计划已开始执行或已失效",
@@ -3650,6 +3662,17 @@ export const cleanup: MessageTable = {
     "Choose a scan scope above and start scanning; Entire Mac is the default.",
   ],
   "cleanup.disk.refreshCurrent": ["刷新当前目录", "Refresh current folder"],
+  "cleanup.disk.refreshCancel": ["取消刷新", "Cancel refresh"],
+  "cleanup.disk.incrementalRefresh": ["增量刷新快照", "Refresh snapshot"],
+  "cleanup.disk.incrementalCancel": ["取消增量刷新", "Cancel snapshot refresh"],
+  "cleanup.disk.incrementalDone": [
+    "快照已增量刷新：新增 {added}、更新 {updated}、移除 {removed}（版本 {version}，{ms} ms）",
+    "Snapshot refreshed: {added} added, {updated} updated, {removed} removed (v{version}, {ms} ms)",
+  ],
+  "cleanup.disk.incrementalBaselineNote": [
+    "基准扫描总量保持不变；已记录文件与版本已更新，派生页面需重新扫描以使用新快照。",
+    "Baseline scan totals are unchanged; only recorded files and version were refreshed. Derived pages rescan to use the new snapshot.",
+  ],
   "cleanup.disk.rescanCurrent": ["重新扫描当前目录", "Rescan current folder"],
 
   // ---------------- R7 unified ScanScope / coverage / cache ----------------
@@ -3837,6 +3860,19 @@ export const cleanup: MessageTable = {
   "cleanup.coverage.snapshotFloor": [
     "快照记录 {size} 以上文件",
     "Snapshot records files ≥ {size}",
+  ],
+  "cleanup.coverage.recordedFiles": ["快照记录文件", "Recorded files"],
+  "cleanup.coverage.treeTruncated": [
+    "目录导航树达到节点上限：忽略 {n} 个节点仅计数，扫描统计与快照完整。",
+    "Directory navigation tree hit its node cap: {n} nodes were counted without navigation entries; scan totals and snapshot are complete.",
+  ],
+  "cleanup.coverage.snapshotTruncated": [
+    "快照文件记录达到存储上限，快照不完整且不会被复用；扫描统计仍为完整遍历结果。",
+    "Snapshot file records hit the storage cap; the snapshot is incomplete and will not be reused. Scan totals still cover the full traversal.",
+  ],
+  "cleanup.coverage.baselineTotals": [
+    "增量刷新后，总量统计保留基准扫描口径；已记录文件数按增量更新。",
+    "After an incremental refresh, aggregate totals stay on the baseline scan basis; recorded-file counts are updated incrementally.",
   ],
   "cleanup.coverage.reason.scan_cancelled": ["扫描已取消", "Scan cancelled"],
   "cleanup.coverage.reason.permission_partial": [

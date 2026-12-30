@@ -3,6 +3,7 @@
 //! backend-authoritative; the frontend never passes raw roots as authorization.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,8 @@ use muxlayer_cleanup::scope::{
     discover_volumes, resolve_scope, ResolvedScope, ScanScope, ScanScopeKind, VolumeView,
 };
 use muxlayer_cleanup::snapshot::{
-    incremental_refresh, validate_snapshot, IncrementalRefreshStats, ScanCounters, ScanSnapshotMeta,
+    apply_incremental_refresh, plan_incremental_refresh, validate_snapshot,
+    IncrementalRefreshStats, ScanCounters, ScanSnapshotMeta,
 };
 
 use super::manager::CleanupManager;
@@ -277,8 +279,19 @@ pub fn snapshot_status(shared: &CleanupShared) -> SnapshotStatusView {
         };
     };
     let gen = shared.generation();
+    let Ok(guard) = cur.snapshot.read() else {
+        return SnapshotStatusView {
+            loaded: true,
+            meta: None,
+            valid: false,
+            invalid_reason: Some("snapshot_unavailable".to_string()),
+            counters: None,
+            resolved: Some(cur.resolved.clone()),
+            record_count: 0,
+        };
+    };
     let invalid = validate_snapshot(
-        &cur.snapshot,
+        &guard,
         &cur.resolved.fingerprint,
         &cur.resolved.roots,
         &cur.resolved.volume_ids,
@@ -286,32 +299,59 @@ pub fn snapshot_status(shared: &CleanupShared) -> SnapshotStatusView {
     )
     .err()
     .map(|s| s.to_string());
-    if cur.generation != gen && invalid.is_none() {
-        return SnapshotStatusView {
-            loaded: true,
-            meta: Some(cur.snapshot.meta.clone()),
-            valid: false,
-            invalid_reason: Some("GENERATION_STALE".to_string()),
-            counters: Some(cur.snapshot.coverage_from_meta().counters),
-            resolved: Some(cur.resolved.clone()),
-            record_count: cur.snapshot.live_file_count() as u64,
-        };
-    }
+    let meta = guard.meta.clone();
+    let counters = guard.coverage_from_meta().counters;
+    let record_count = guard.live_file_count() as u64;
+    drop(guard);
+    let (valid, invalid_reason) = if cur.generation != gen && invalid.is_none() {
+        (false, Some("GENERATION_STALE".to_string()))
+    } else {
+        (invalid.is_none(), invalid)
+    };
     SnapshotStatusView {
         loaded: true,
-        meta: Some(cur.snapshot.meta.clone()),
-        valid: invalid.is_none(),
-        invalid_reason: invalid,
-        counters: Some(cur.snapshot.coverage_from_meta().counters),
+        meta: Some(meta),
+        valid,
+        invalid_reason,
+        counters: Some(counters),
         resolved: Some(cur.resolved.clone()),
-        record_count: cur.snapshot.live_file_count() as u64,
+        record_count,
     }
 }
 
 pub fn incremental_refresh_scope(
     manager: &Arc<CleanupManager>,
 ) -> Result<IncrementalRefreshResult, AppError> {
-    let shared = &manager.shared;
+    incremental_refresh_shared(&manager.shared)
+}
+
+/// Shared-state entry point (also used directly by integration tests).
+pub fn incremental_refresh_shared(
+    shared: &Arc<CleanupShared>,
+) -> Result<IncrementalRefreshResult, AppError> {
+    let cancel = shared
+        .scope_refresh
+        .try_begin(Some(uuid::Uuid::new_v4().to_string()), shared.generation())
+        .ok_or_else(|| AppError::new("REFRESH_IN_PROGRESS", "扫描快照刷新正在进行中，请稍候"))?;
+    let res = incremental_refresh_scope_inner(shared, &cancel);
+    match &res {
+        Ok(_) => shared.scope_refresh.finish("completed", "done", None),
+        Err(e) if e.code == "REFRESH_CANCELLED" => shared.scope_refresh.finish(
+            "cancelled",
+            "cancelled",
+            Some(e.message.clone()),
+        ),
+        Err(e) => shared
+            .scope_refresh
+            .finish("failed", "failed", Some(e.message.clone())),
+    }
+    res
+}
+
+fn incremental_refresh_scope_inner(
+    shared: &Arc<CleanupShared>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<IncrementalRefreshResult, AppError> {
     let cur = shared
         .scan_snapshot
         .lock()
@@ -321,14 +361,33 @@ pub fn incremental_refresh_scope(
     if shared.is_stale(cur.generation) {
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已过期，请重新扫描"));
     }
-    let mut snap = (*cur.snapshot).clone();
     let exclusions: Vec<PathBuf> = cur.resolved.exclusions.iter().map(PathBuf::from).collect();
-    let stats = incremental_refresh(&mut snap, &exclusions, Some(shared.home.as_path()), &|| {
-        false
-    })
-    .map_err(|e| AppError::new("REFRESH_FAILED", e))?;
-    // CAS against the Arc we read: a concurrent scope change/full scan or
-    // another incremental refresh must not be overwritten by stale results.
+    // Read-only planning pass: holds only a shared read lock, does not clone
+    // the snapshot and cancels without touching the previous snapshot.
+    let plan = {
+        let guard = cur
+            .snapshot
+            .read()
+            .map_err(|_| AppError::internal("扫描快照状态不可用"))?;
+        if guard.meta.state != "completed" {
+            return Err(AppError::new(
+                "REFRESH_FAILED",
+                "SNAPSHOT_PARTIAL: 快照不完整，无法增量刷新",
+            ));
+        }
+        plan_incremental_refresh(&guard, &exclusions, Some(shared.home.as_path()), &|| {
+            cancel.load(Ordering::SeqCst)
+        })
+        .map_err(|e| {
+            if e == "cancelled" {
+                AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有快照")
+            } else {
+                AppError::new("REFRESH_FAILED", e)
+            }
+        })?
+    };
+    // CAS against the exact snapshot we planned from: a concurrent scope
+    // change/full scan must not be overwritten by stale results.
     let mut g = shared
         .scan_snapshot
         .lock()
@@ -340,15 +399,26 @@ pub fn incremental_refresh_scope(
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已变化，请重新扫描"));
     }
     let new_generation = shared.bump_generation();
-    snap.meta.generation = new_generation;
-    let meta = snap.meta.clone();
+    let (stats, meta) = {
+        let mut guard = cur
+            .snapshot
+            .write()
+            .map_err(|_| AppError::internal("扫描快照状态不可用"))?;
+        let stats = apply_incremental_refresh(&mut guard, plan);
+        guard.meta.generation = new_generation;
+        (stats, guard.meta.clone())
+    };
     *g = Some(Arc::new(SharedScanSnapshot {
-        snapshot: Arc::new(snap),
+        snapshot: cur.snapshot.clone(),
         resolved: cur.resolved.clone(),
         generation: new_generation,
     }));
     drop(g);
     Ok(IncrementalRefreshResult { stats, meta })
+}
+
+pub fn cancel_incremental_refresh(shared: &CleanupShared) -> bool {
+    shared.scope_refresh.request_cancel()
 }
 
 pub fn coverage_apply_scope(
@@ -385,7 +455,7 @@ pub fn store_shared_snapshot(
     generation: u64,
 ) {
     let cur = Arc::new(SharedScanSnapshot {
-        snapshot: Arc::new(snapshot),
+        snapshot: Arc::new(std::sync::RwLock::new(snapshot)),
         resolved: resolved.clone(),
         generation,
     });
@@ -405,17 +475,20 @@ pub fn reusable_snapshot(
     let Some(cur) = cur else {
         return Ok(None);
     };
-    if cur.snapshot.meta.min_recorded_size_bytes > min_size_bytes {
-        // Snapshot did not record files below its collection floor.
-        return Err("SNAPSHOT_COVERAGE_INSUFFICIENT");
-    }
-    match validate_snapshot(
-        &cur.snapshot,
-        &resolved.fingerprint,
-        &resolved.roots,
-        &resolved.volume_ids,
-        generation,
-    ) {
+    let valid = cur.with_snapshot(|snap| {
+        if snap.meta.min_recorded_size_bytes > min_size_bytes {
+            // Snapshot did not record files below its collection floor.
+            return Err("SNAPSHOT_COVERAGE_INSUFFICIENT");
+        }
+        validate_snapshot(
+            snap,
+            &resolved.fingerprint,
+            &resolved.roots,
+            &resolved.volume_ids,
+            generation,
+        )
+    });
+    match valid {
         Ok(()) => Ok(Some(cur)),
         Err(reason) => Err(reason),
     }

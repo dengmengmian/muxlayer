@@ -192,14 +192,16 @@ pub fn start_dupes_scan(
         };
         let cancel_fn = || cancel.load(Ordering::SeqCst);
         let mut result = if let Some(snap) = shared_snap.as_ref() {
-            scan_duplicates_from_snapshot(
-                &snap.snapshot,
-                &options_clone,
-                Some(&shared.home),
-                &policy,
-                &cancel_fn,
-                &progress,
-            )
+            snap.with_snapshot(|s| {
+                scan_duplicates_from_snapshot(
+                    s,
+                    &options_clone,
+                    Some(&shared.home),
+                    &policy,
+                    &cancel_fn,
+                    &progress,
+                )
+            })
         } else {
             let mut r = scan_duplicates_resolved_roots(
                 &resolved_clone.roots,

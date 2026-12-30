@@ -23,6 +23,9 @@ use crate::util::{fnv1a_hex, now_ms};
 /// Default minimum file size recorded in the shared snapshot.
 pub const SNAPSHOT_MIN_RECORD_BYTES: u64 = 256 * 1024;
 
+/// Hard cap for recorded file entries in one shared snapshot.
+pub const SNAPSHOT_MAX_RECORDED_FILES: usize = 4_000_000;
+
 // Directory flags used by module-specific derivation (large / dupes).
 pub const DIR_HIDDEN: u32 = 1 << 0;
 pub const DIR_LARGE_SKIP: u32 = 1 << 1;
@@ -149,6 +152,28 @@ pub struct ScanCoverage {
     pub permission_groups: Vec<PermissionDeniedGroup>,
     pub snapshot_id: Option<String>,
     pub snapshot_min_recorded_bytes: u64,
+    /// Exact recorded-file aggregates updated by incremental refresh.
+    #[serde(default)]
+    pub recorded_files: u64,
+    #[serde(default)]
+    pub recorded_allocated_bytes: u64,
+    #[serde(default)]
+    pub recorded_logical_bytes: u64,
+    /// "full_scan" for a fresh traversal; "baseline_after_incremental_refresh"
+    /// when aggregate totals stayed on the baseline scan basis.
+    #[serde(default)]
+    pub totals_basis: String,
+    /// Directory navigation tree materialisation state (disk scan only): the
+    /// traversal/snapshot can be complete while navigation nodes hit the cap.
+    #[serde(default)]
+    pub tree_truncated: bool,
+    #[serde(default)]
+    pub tree_nodes_materialized: u64,
+    #[serde(default)]
+    pub tree_nodes_omitted: u64,
+    /// Snapshot file-record storage hit its hard cap (snapshot incomplete).
+    #[serde(default)]
+    pub snapshot_truncated: bool,
     pub counters: ScanCounters,
 }
 
@@ -185,6 +210,17 @@ pub struct ScanSnapshotMeta {
     pub dirs_total: u64,
     pub files_total: u64,
     pub recorded_files: u64,
+    #[serde(default)]
+    pub recorded_allocated_bytes: u64,
+    #[serde(default)]
+    pub recorded_logical_bytes: u64,
+    /// "full_scan" | "baseline_after_incremental_refresh"
+    #[serde(default)]
+    pub totals_basis: String,
+    #[serde(default)]
+    pub snapshot_record_truncated: bool,
+    #[serde(default)]
+    pub incremental_refresh_count: u64,
     pub total_allocated_bytes: u64,
     pub total_logical_bytes: u64,
     pub permission_denied: u64,
@@ -295,11 +331,20 @@ impl ScanSnapshot {
             permission_groups: m.permission_groups.clone(),
             snapshot_id: Some(m.snapshot_id.clone()),
             snapshot_min_recorded_bytes: m.min_recorded_size_bytes,
+            recorded_files: m.recorded_files,
+            recorded_allocated_bytes: m.recorded_allocated_bytes,
+            recorded_logical_bytes: m.recorded_logical_bytes,
+            totals_basis: m.totals_basis.clone(),
+            tree_truncated: false,
+            tree_nodes_materialized: 0,
+            tree_nodes_omitted: 0,
+            snapshot_truncated: m.snapshot_record_truncated,
             counters: ScanCounters {
                 directories_enumerated: m.dirs_total,
                 files_enumerated: m.files_total,
                 metadata_lookups: m.files_total,
                 cache_misses: 1,
+                incremental_refresh_count: m.incremental_refresh_count as u32,
                 elapsed_ms: m.duration_ms,
                 ..Default::default()
             },
@@ -318,6 +363,8 @@ pub struct SnapshotCollectOptions {
     pub roots_display: Vec<String>,
     pub volume_ids: Vec<String>,
     pub generation: u64,
+    /// Maximum recorded file entries (default 4,000,000).
+    pub record_limit: usize,
 }
 
 impl Default for SnapshotCollectOptions {
@@ -332,6 +379,7 @@ impl Default for SnapshotCollectOptions {
             roots_display: Vec::new(),
             volume_ids: Vec::new(),
             generation: 0,
+            record_limit: SNAPSHOT_MAX_RECORDED_FILES,
         }
     }
 }
@@ -442,10 +490,17 @@ pub struct SnapshotBuilder {
     pub excluded_items: u64,
     pub denied: BTreeMap<String, (u64, Vec<String>)>,
     pub denied_samples: Vec<String>,
+    /// Hard file-record cap reached: the snapshot is incomplete and must
+    /// never be advertised as complete or reused.
+    pub record_limit_truncated: bool,
+    /// Maximum recorded file entries (default 4,000,000). Exposed for tests
+    /// and callers that need an explicit bounded budget.
+    pub record_limit: usize,
 }
 
 impl SnapshotBuilder {
     pub fn new(opts: SnapshotCollectOptions) -> Self {
+        let record_limit = opts.record_limit;
         Self {
             opts,
             dirs: Vec::new(),
@@ -457,6 +512,8 @@ impl SnapshotBuilder {
             excluded_items: 0,
             denied: BTreeMap::new(),
             denied_samples: Vec::new(),
+            record_limit_truncated: false,
+            record_limit,
         }
     }
 
@@ -545,8 +602,8 @@ impl SnapshotBuilder {
         if meta.len() < self.opts.min_record_bytes {
             return;
         }
-        if self.files.len() >= 4_000_000 {
-            self.skipped_special_paths += 1;
+        if self.files.len() >= self.record_limit {
+            self.record_limit_truncated = true;
             return;
         }
         let mut flags = 0u32;
@@ -608,7 +665,8 @@ impl SnapshotBuilder {
                 samples: samples.clone(),
             })
             .collect();
-        let complete = state == "completed" && permission_denied == 0;
+        let complete =
+            state == "completed" && permission_denied == 0 && !self.record_limit_truncated;
         let mut coverage_notes = Vec::new();
         if state == "cancelled" {
             coverage_notes.push("scan_cancelled".to_string());
@@ -616,6 +674,11 @@ impl SnapshotBuilder {
         if permission_denied > 0 {
             coverage_notes.push("permission_partial".to_string());
         }
+        if self.record_limit_truncated {
+            coverage_notes.push("snapshot_record_limit_truncated".to_string());
+        }
+        let recorded_allocated_bytes: u64 = self.files.iter().map(|f| f.allocated).sum();
+        let recorded_logical_bytes: u64 = self.files.iter().map(|f| f.size).sum();
         let meta = ScanSnapshotMeta {
             snapshot_id,
             generation,
@@ -641,6 +704,8 @@ impl SnapshotBuilder {
                 None
             } else if state == "cancelled" {
                 Some("scan_cancelled".to_string())
+            } else if self.record_limit_truncated {
+                Some("snapshot_record_limit_truncated".to_string())
             } else {
                 Some("permission_partial".to_string())
             },
@@ -648,6 +713,11 @@ impl SnapshotBuilder {
             dirs_total,
             files_total,
             recorded_files: self.files.len() as u64,
+            recorded_allocated_bytes,
+            recorded_logical_bytes,
+            totals_basis: "full_scan".to_string(),
+            snapshot_record_truncated: self.record_limit_truncated,
+            incremental_refresh_count: 0,
             total_allocated_bytes,
             total_logical_bytes,
             permission_denied,
@@ -687,8 +757,10 @@ pub fn validate_snapshot(
     match m.partial_reason.as_deref() {
         Some("scan_cancelled")
         | Some("node_limit_truncated")
+        | Some("snapshot_record_limit_truncated")
         | Some("special_path_skipped")
         | Some("scan_failed") => return Err("SNAPSHOT_PARTIAL"),
+        _ if m.snapshot_record_truncated => return Err("SNAPSHOT_PARTIAL"),
         _ => {}
     }
     if m.scope_fingerprint != scope_fingerprint {
@@ -742,414 +814,136 @@ pub struct IncrementalRefreshStats {
     pub version: u64,
 }
 
-/// Incrementally refresh a snapshot without re-enumerating unchanged
-/// directories:
-/// - directory metadata changed (entry added/removed/renamed) → re-enumerate
-///   that directory; new subdirectories are walked recursively;
-/// - files in unchanged directories are re-stat'ed (metadata lookup only) so
-///   in-place modifications are detected;
-/// - missing files/directories are removed.
-///
-/// Content changes are NOT verified; execution always revalidates identity.
-pub fn incremental_refresh(
-    snap: &mut ScanSnapshot,
-    exclusions: &[PathBuf],
-    home: Option<&Path>,
-    cancel: &dyn Fn() -> bool,
-) -> Result<IncrementalRefreshStats, &'static str> {
-    let started = std::time::Instant::now();
-    let mut stats = IncrementalRefreshStats::default();
-    if snap.meta.state != "completed" {
-        return Err("SNAPSHOT_PARTIAL");
-    }
-    let min_size = snap.meta.min_recorded_size_bytes;
-    let opts = SnapshotCollectOptions {
-        min_record_bytes: min_size,
-        home: home.map(|p| p.to_path_buf()),
-        exclusions: exclusions.to_vec(),
-        ..Default::default()
-    };
-    let is_excluded = |p: &Path| exclusions.iter().any(|e| p == e || p.starts_with(e));
-
-    // Group file indices by dir index.
-    let mut files_by_dir: HashMap<u32, Vec<usize>> = HashMap::new();
-    for (i, f) in snap.files.iter().enumerate() {
-        files_by_dir.entry(f.dir).or_default().push(i);
-    }
-    let mut drop_file = vec![false; snap.files.len()];
-    let mut dir_count = snap.dirs.len();
-    let mut i = 0usize;
-    while i < dir_count {
-        if cancel() {
-            return Err("cancelled");
-        }
-        let (path_str, removed, stored_mtime_ms, stored_mtime_nsec, root_index, _parent, flags) = {
-            let d = &snap.dirs[i];
-            (
-                d.path.clone(),
-                d.removed,
-                d.mtime_ms,
-                d.mtime_nsec,
-                d.root_index,
-                d.parent,
-                d.flags,
-            )
-        };
-        if removed || is_excluded(Path::new(&path_str)) {
-            i += 1;
-            continue;
-        }
-        let dir_path = PathBuf::from(&path_str);
-        let dir_meta = fs::symlink_metadata(&dir_path);
-        let Ok(dir_meta) = dir_meta else {
-            // Directory disappeared: drop its subtree.
-            remove_dir_subtree(snap, i as u32, &mut drop_file, &mut stats);
-            i += 1;
-            continue;
-        };
-        if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
-            remove_dir_subtree(snap, i as u32, &mut drop_file, &mut stats);
-            i += 1;
-            continue;
-        }
-        let dir_changed = dir_meta.mtime() != stored_mtime_ms / 1000
-            || dir_meta.mtime_nsec() != stored_mtime_nsec
-            || dir_meta.ino() != snap.dirs[i].ino;
-        if dir_changed {
-            let Ok(rd) = fs::read_dir(&dir_path) else {
-                i += 1;
-                continue;
-            };
-            stats.dirs_enumerated += 1;
-            let mut entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
-            let mut saw_git = false;
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name == ".git" && entry.path().is_dir() {
-                    saw_git = true;
-                }
-                let p = entry.path();
-                let Ok(meta) = fs::symlink_metadata(&p) else {
-                    continue;
-                };
-                if meta.file_type().is_symlink() {
-                    continue;
-                }
-                if is_excluded(&p) {
-                    continue;
-                }
-                if meta.is_dir()
-                    && (crate::scope::is_pseudo_scan_path(&p)
-                        || crate::scope::is_system_metadata_dir(&name))
-                {
-                    continue;
-                }
-                entries.push((name, p, meta));
-            }
-            if saw_git {
-                snap.dirs[i].flags |= DIR_HAS_GIT;
-            }
-            snap.dirs[i].mtime_ms = meta_mtime_ms(&dir_meta);
-            snap.dirs[i].mtime_nsec = dir_meta.mtime_nsec();
-            snap.dirs[i].ino = dir_meta.ino();
-
-            let mut seen_file_names: HashSet<String> = HashSet::new();
-            let mut seen_sub_dirs: HashSet<String> = HashSet::new();
-            // Existing recorded files in this directory.
-            for &fi in files_by_dir.get(&(i as u32)).into_iter().flatten() {
-                if drop_file[fi] {
-                    continue;
-                }
-                let fname = snap.files[fi].name.clone();
-                seen_file_names.insert(fname.clone());
-                let entry_meta = entries
-                    .iter()
-                    .find(|(n, _, _)| *n == fname)
-                    .map(|(_, _, m)| m);
-                match entry_meta {
-                    Some(m) if m.is_file() && !m.is_dataless() => {
-                        stats.files_checked += 1;
-                        let cur = &mut snap.files[fi];
-                        if cur.size != m.len()
-                            || cur.mtime_nsec != m.mtime_nsec()
-                            || cur.mtime_ms / 1000 != m.mtime()
-                            || cur.ino != m.ino()
-                            || cur.ctime_ms != m.ctime_ms()
-                        {
-                            cur.size = m.len();
-                            cur.allocated = m.blocks().saturating_mul(512);
-                            cur.mtime_ms = meta_mtime_ms(m);
-                            cur.mtime_nsec = m.mtime_nsec();
-                            cur.ctime_ms = m.ctime_ms();
-                            cur.dev = m.dev();
-                            cur.ino = m.ino();
-                            cur.nlink = m.nlink() as u32;
-                            stats.updated_files += 1;
-                        }
-                    }
-                    Some(m) if m.is_file() && m.is_dataless() => {
-                        let cur = &mut snap.files[fi];
-                        cur.flags |= FILE_DATALESS;
-                        if cur.size != m.len() {
-                            cur.size = m.len();
-                            cur.mtime_ms = meta_mtime_ms(m);
-                            cur.mtime_nsec = m.mtime_nsec();
-                            stats.updated_files += 1;
-                        }
-                    }
-                    _ => {
-                        drop_file[fi] = true;
-                        stats.removed_files += 1;
-                    }
-                }
-            }
-            // New files + existing/new subdirectories.
-            let mut child_flags_map: HashMap<String, u32> = HashMap::new();
-            for (name, p, meta) in &entries {
-                if meta.is_file() {
-                    if seen_file_names.contains(name) {
-                        continue;
-                    }
-                    if meta.len() < min_size {
-                        continue;
-                    }
-                    if p.to_str().is_none() {
-                        continue;
-                    }
-                    let mut fflags = 0u32;
-                    if meta.is_dataless() {
-                        fflags |= FILE_DATALESS;
-                    }
-                    if name.starts_with('.') {
-                        fflags |= FILE_HIDDEN;
-                    }
-                    snap.files.push(SnapFile {
-                        dir: i as u32,
-                        name: name.clone(),
-                        size: meta.len(),
-                        allocated: meta.blocks().saturating_mul(512),
-                        mtime_ms: meta_mtime_ms(meta),
-                        mtime_nsec: meta.mtime_nsec(),
-                        ctime_ms: meta.ctime_ms(),
-                        dev: meta.dev(),
-                        ino: meta.ino(),
-                        nlink: meta.nlink() as u32,
-                        flags: fflags,
-                    });
-                    drop_file.push(false);
-                    stats.added_files += 1;
-                } else if meta.is_dir() {
-                    let expected_flags =
-                        child_dir_flags_with_parent(name, flags, p, home, opts.home.as_deref());
-                    child_flags_map.insert(name.clone(), expected_flags);
-                    seen_sub_dirs.insert(name.clone());
-                }
-            }
-            // Existing child dirs: keep; removed handled by their own pass if
-            // their directory vanished; names gone from this listing are
-            // removed proactively.
-            let existing_children: Vec<usize> = snap
-                .dirs
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| !d.removed && d.parent == Some(i as u32))
-                .map(|(idx, _)| idx)
-                .collect();
-            for ci in existing_children {
-                let cname = Path::new(&snap.dirs[ci].path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if !seen_sub_dirs.contains(&cname) {
-                    remove_dir_subtree(snap, ci as u32, &mut drop_file, &mut stats);
-                }
-            }
-            // New child dirs: walk their subtree and append.
-            for (name, p, meta) in entries {
-                if !meta.is_dir() {
-                    continue;
-                }
-                let is_existing = snap.dirs.iter().any(|d| {
-                    !d.removed && d.parent == Some(i as u32) && d.path == p.to_string_lossy()
-                });
-                if is_existing {
-                    continue;
-                }
-                if let Some(fflags) = child_flags_map.get(&name).copied() {
-                    walk_new_dir(
-                        snap,
-                        &p,
-                        Some(i as u32),
-                        root_index,
-                        fflags,
-                        min_size,
-                        home,
-                        exclusions,
-                        cancel,
-                        &mut stats,
-                        &mut drop_file,
-                    );
-                }
-            }
-        } else {
-            // Directory listing unchanged: stat recorded files only.
-            for &fi in files_by_dir.get(&(i as u32)).into_iter().flatten() {
-                if drop_file[fi] {
-                    continue;
-                }
-                if cancel() {
-                    return Err("cancelled");
-                }
-                stats.files_checked += 1;
-                let fpath = dir_path.join(&snap.files[fi].name);
-                match fs::symlink_metadata(&fpath) {
-                    Ok(m) if m.is_file() => {
-                        let cur = &mut snap.files[fi];
-                        let dataless = m.is_dataless();
-                        if dataless != (cur.flags & FILE_DATALESS != 0) {
-                            if dataless {
-                                cur.flags |= FILE_DATALESS;
-                            } else {
-                                cur.flags &= !FILE_DATALESS;
-                            }
-                            stats.updated_files += 1;
-                        }
-                        if cur.size != m.len()
-                            || cur.mtime_ms / 1000 != m.mtime()
-                            || cur.mtime_nsec != m.mtime_nsec()
-                            || cur.ino != m.ino()
-                            || cur.ctime_ms != m.ctime_ms()
-                        {
-                            cur.size = m.len();
-                            cur.allocated = m.blocks().saturating_mul(512);
-                            cur.mtime_ms = meta_mtime_ms(&m);
-                            cur.mtime_nsec = m.mtime_nsec();
-                            cur.ctime_ms = m.ctime_ms();
-                            cur.dev = m.dev();
-                            cur.ino = m.ino();
-                            cur.nlink = m.nlink() as u32;
-                            stats.updated_files += 1;
-                        }
-                    }
-                    _ => {
-                        drop_file[fi] = true;
-                        stats.removed_files += 1;
-                    }
-                }
-            }
-        }
-        i += 1;
-        dir_count = snap.dirs.len();
-    }
-    // Apply file removals and recompute recorded count.
-    let mut keep = Vec::with_capacity(snap.files.len());
-    for (i, f) in snap.files.drain(..).enumerate() {
-        if !drop_file.get(i).copied().unwrap_or(false) {
-            keep.push(f);
-        }
-    }
-    snap.files = keep;
-    snap.meta.recorded_files = snap.files.len() as u64;
-    snap.meta.version += 1;
-    snap.meta.refreshed_at_ms = Some(now_ms());
-    snap.meta.duration_ms += started.elapsed().as_millis() as i64;
-    stats.duration_ms = started.elapsed().as_millis() as i64;
-    stats.version = snap.meta.version;
-    Ok(stats)
+#[derive(Clone)]
+struct DirUpdate {
+    mtime_ms: i64,
+    mtime_nsec: i64,
+    ino: u64,
+    flags: u32,
 }
 
-fn child_dir_flags_with_parent(
-    name: &str,
-    parent_flags: u32,
-    path: &Path,
-    _home_from_snap: Option<&Path>,
-    home: Option<&Path>,
-) -> u32 {
-    child_dir_flags(name, parent_flags, path, home)
+/// Changes computed by a read-only validation pass. Nothing is applied until
+/// the whole pass finishes without cancellation, so a cancelled/failed refresh
+/// never leaves a half-updated snapshot and never needs a clone of the old
+/// snapshot (bounded extra memory = only changed/new records).
+#[derive(Default)]
+struct RefreshPlan {
+    stats: IncrementalRefreshStats,
+    dir_updates: HashMap<u32, DirUpdate>,
+    file_updates: HashMap<usize, SnapFile>,
+    dropped_files: HashSet<usize>,
+    removed_dirs: HashSet<u32>,
+    added_dirs: Vec<SnapDir>,
+    added_files: Vec<(u32, SnapFile)>,
 }
 
-#[allow(clippy::ptr_arg)]
-fn remove_dir_subtree(
-    snap: &mut ScanSnapshot,
-    dir_id: u32,
-    drop_file: &mut Vec<bool>,
-    stats: &mut IncrementalRefreshStats,
-) {
-    let mut stack = vec![dir_id];
-    let mut removed: HashSet<u32> = HashSet::new();
+fn collect_children_map(snap: &ScanSnapshot) -> HashMap<u32, Vec<u32>> {
+    let mut map: HashMap<u32, Vec<u32>> = HashMap::new();
+    for (i, d) in snap.dirs.iter().enumerate() {
+        if d.removed {
+            continue;
+        }
+        if let Some(p) = d.parent {
+            map.entry(p).or_default().push(i as u32);
+        }
+    }
+    map
+}
+
+fn collect_subtree(children: &HashMap<u32, Vec<u32>>, root: u32) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut stack = vec![root];
     while let Some(id) = stack.pop() {
-        if !removed.insert(id) {
-            continue;
-        }
-        if let Some(d) = snap.dirs.get_mut(id as usize) {
-            if !d.removed {
-                d.removed = true;
-                stats.removed_dirs += 1;
-            }
-        }
-        for (idx, d) in snap.dirs.iter().enumerate() {
-            if !d.removed && d.parent == Some(id) {
-                stack.push(idx as u32);
-            }
+        out.push(id);
+        if let Some(kids) = children.get(&id) {
+            stack.extend(kids.iter().copied());
         }
     }
-    for (fi, f) in snap.files.iter().enumerate() {
-        if removed.contains(&f.dir) && !drop_file[fi] {
-            drop_file[fi] = true;
-            stats.removed_files += 1;
+    out
+}
+
+fn mark_removed_subtree(
+    plan: &mut RefreshPlan,
+    children: &HashMap<u32, Vec<u32>>,
+    files_by_dir: &HashMap<u32, Vec<usize>>,
+    snap: &ScanSnapshot,
+    root: u32,
+) {
+    for id in collect_subtree(children, root) {
+        let already = snap
+            .dirs
+            .get(id as usize)
+            .map(|d| d.removed)
+            .unwrap_or(true);
+        if already || !plan.removed_dirs.insert(id) {
+            continue;
+        }
+        plan.stats.removed_dirs += 1;
+        if let Some(fis) = files_by_dir.get(&id) {
+            for &fi in fis {
+                if plan.dropped_files.insert(fi) {
+                    plan.stats.removed_files += 1;
+                }
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::ptr_arg)]
-fn walk_new_dir(
-    snap: &mut ScanSnapshot,
+#[allow(clippy::too_many_arguments)]
+fn plan_walk_new_dir(
+    old_dir_len: u32,
+    plan: &mut RefreshPlan,
     path: &Path,
     parent: Option<u32>,
     root_index: u16,
-    flags: u32,
+    own_flags: u32,
     min_size: u64,
     home: Option<&Path>,
     exclusions: &[PathBuf],
     cancel: &dyn Fn() -> bool,
-    stats: &mut IncrementalRefreshStats,
-    drop_file: &mut Vec<bool>,
-) {
+) -> Result<(), &'static str> {
+    if cancel() {
+        return Err("cancelled");
+    }
     if path.to_str().is_none() {
-        return;
+        return Ok(());
     }
     let Ok(meta) = fs::symlink_metadata(path) else {
-        return;
+        return Ok(());
     };
     if !meta.is_dir() || meta.file_type().is_symlink() {
-        return;
+        return Ok(());
     }
-    let idx = snap.dirs.len() as u32;
-    snap.dirs.push(SnapDir {
+    let idx = old_dir_len + plan.added_dirs.len() as u32;
+    plan.added_dirs.push(SnapDir {
         path: path.to_string_lossy().into_owned(),
         parent,
         root_index,
-        flags,
+        flags: own_flags,
         mtime_ms: meta_mtime_ms(&meta),
         mtime_nsec: meta.mtime_nsec(),
         dev: meta.dev(),
         ino: meta.ino(),
         removed: false,
     });
-    stats.added_dirs += 1;
-    if flags & DIR_PACKAGE != 0 {
-        return;
+    let slot = (idx - old_dir_len) as usize;
+    plan.stats.added_dirs += 1;
+    if own_flags & DIR_PACKAGE != 0 {
+        return Ok(());
     }
     let Ok(rd) = fs::read_dir(path) else {
-        return;
+        return Ok(());
     };
-    stats.dirs_enumerated += 1;
+    plan.stats.dirs_enumerated += 1;
     let mut entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
     let mut saw_git = false;
-    for entry in rd.flatten() {
+    for entry in rd {
         if cancel() {
-            return;
+            return Err("cancelled");
         }
+        let Ok(entry) = entry else {
+            continue;
+        };
         let name = entry.file_name().to_string_lossy().into_owned();
         let p = entry.path();
         if name == ".git" && p.is_dir() {
@@ -1173,13 +967,17 @@ fn walk_new_dir(
         entries.push((name, p, m));
     }
     if saw_git {
-        snap.dirs[idx as usize].flags |= DIR_HAS_GIT;
+        plan.added_dirs[slot].flags |= DIR_HAS_GIT;
     }
     for (name, p, m) in entries {
+        if cancel() {
+            return Err("cancelled");
+        }
         if m.is_dir() {
-            let cf = child_dir_flags(&name, flags, &p, home);
-            walk_new_dir(
-                snap,
+            let cf = child_dir_flags(&name, own_flags, &p, home);
+            plan_walk_new_dir(
+                old_dir_len,
+                plan,
                 &p,
                 Some(idx),
                 root_index,
@@ -1188,9 +986,7 @@ fn walk_new_dir(
                 home,
                 exclusions,
                 cancel,
-                stats,
-                drop_file,
-            );
+            )?;
         } else if m.is_file() {
             if m.len() < min_size || p.to_str().is_none() {
                 continue;
@@ -1202,23 +998,412 @@ fn walk_new_dir(
             if name.starts_with('.') {
                 fflags |= FILE_HIDDEN;
             }
-            snap.files.push(SnapFile {
-                dir: idx,
-                name,
-                size: m.len(),
-                allocated: m.blocks().saturating_mul(512),
-                mtime_ms: meta_mtime_ms(&m),
-                mtime_nsec: m.mtime_nsec(),
-                ctime_ms: m.ctime_ms(),
-                dev: m.dev(),
-                ino: m.ino(),
-                nlink: m.nlink() as u32,
-                flags: fflags,
-            });
-            drop_file.push(false);
-            stats.added_files += 1;
+            plan.added_files.push((
+                idx,
+                SnapFile {
+                    dir: idx,
+                    name,
+                    size: m.len(),
+                    allocated: m.blocks().saturating_mul(512),
+                    mtime_ms: meta_mtime_ms(&m),
+                    mtime_nsec: m.mtime_nsec(),
+                    ctime_ms: m.ctime_ms(),
+                    dev: m.dev(),
+                    ino: m.ino(),
+                    nlink: m.nlink() as u32,
+                    flags: fflags,
+                },
+            ));
+            plan.stats.added_files += 1;
         }
     }
+    Ok(())
+}
+
+fn drop_record(plan: &mut RefreshPlan, fi: usize) {
+    if plan.dropped_files.insert(fi) {
+        plan.stats.removed_files += 1;
+    }
+}
+
+fn updated_record(cur: &SnapFile, m: &fs::Metadata, dataless: bool) -> SnapFile {
+    let mut flags = cur.flags;
+    if dataless {
+        flags |= FILE_DATALESS;
+    } else {
+        flags &= !FILE_DATALESS;
+    }
+    SnapFile {
+        dir: cur.dir,
+        name: cur.name.clone(),
+        size: m.len(),
+        allocated: m.blocks().saturating_mul(512),
+        mtime_ms: meta_mtime_ms(m),
+        mtime_nsec: m.mtime_nsec(),
+        ctime_ms: m.ctime_ms(),
+        dev: m.dev(),
+        ino: m.ino(),
+        nlink: m.nlink() as u32,
+        flags,
+    }
+}
+
+/// Opaque change plan produced by `plan_incremental_refresh`; applying it is
+/// fast and in-memory, so callers can do the filesystem validation pass
+/// without exclusive access and only take the write lock for the commit.
+pub struct IncrementalRefreshPlan {
+    plan: RefreshPlan,
+    elapsed_ms: i64,
+}
+
+/// Read-only validation pass of an incremental refresh: enumerates changed
+/// directories, re-stats recorded files in unchanged directories and records
+/// additions/removals/updates. Never mutates the snapshot; cancellation
+/// returns `Err("cancelled")` and leaves nothing to commit.
+pub fn plan_incremental_refresh(
+    snap: &ScanSnapshot,
+    exclusions: &[PathBuf],
+    home: Option<&Path>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<IncrementalRefreshPlan, &'static str> {
+    let started = std::time::Instant::now();
+    if snap.meta.state != "completed" {
+        return Err("SNAPSHOT_PARTIAL");
+    }
+    let min_size = snap.meta.min_recorded_size_bytes;
+    let is_excluded = |p: &Path| exclusions.iter().any(|e| p == *e || p.starts_with(e));
+    let old_dir_len = snap.dirs.len() as u32;
+    let mut plan = RefreshPlan::default();
+    {
+        let snap_ref: &ScanSnapshot = snap;
+        let mut files_by_dir: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, f) in snap_ref.files.iter().enumerate() {
+            files_by_dir.entry(f.dir).or_default().push(i);
+        }
+        let children_map = collect_children_map(snap_ref);
+        let dir_count = snap_ref.dirs.len();
+        let mut i = 0usize;
+        while i < dir_count {
+            if cancel() {
+                return Err("cancelled");
+            }
+            let d = &snap_ref.dirs[i];
+            let dir_id = i as u32;
+            if d.removed || plan.removed_dirs.contains(&dir_id) || is_excluded(Path::new(&d.path)) {
+                i += 1;
+                continue;
+            }
+            let stored_mtime_ms = d.mtime_ms;
+            let stored_mtime_nsec = d.mtime_nsec;
+            let root_index = d.root_index;
+            let parent_for_children = Some(dir_id);
+            let flags = d.flags;
+            let dir_path = PathBuf::from(&d.path);
+            let Ok(dir_meta) = fs::symlink_metadata(&dir_path) else {
+                mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
+                i += 1;
+                continue;
+            };
+            if !dir_meta.is_dir() || dir_meta.file_type().is_symlink() {
+                mark_removed_subtree(&mut plan, &children_map, &files_by_dir, snap_ref, dir_id);
+                i += 1;
+                continue;
+            }
+            let dir_changed = dir_meta.mtime() != stored_mtime_ms / 1000
+                || dir_meta.mtime_nsec() != stored_mtime_nsec
+                || dir_meta.ino() != d.ino;
+            if dir_changed {
+                let Ok(rd) = fs::read_dir(&dir_path) else {
+                    i += 1;
+                    continue;
+                };
+                plan.stats.dirs_enumerated += 1;
+                let mut entries: Vec<(String, PathBuf, fs::Metadata)> = Vec::new();
+                let mut saw_git = false;
+                for entry in rd {
+                    if cancel() {
+                        return Err("cancelled");
+                    }
+                    let Ok(entry) = entry else {
+                        continue;
+                    };
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let p = entry.path();
+                    if name == ".git" && p.is_dir() {
+                        saw_git = true;
+                    }
+                    let Ok(meta) = fs::symlink_metadata(&p) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() {
+                        continue;
+                    }
+                    if is_excluded(&p) {
+                        continue;
+                    }
+                    if meta.is_dir()
+                        && (crate::scope::is_pseudo_scan_path(&p)
+                            || crate::scope::is_system_metadata_dir(&name))
+                    {
+                        continue;
+                    }
+                    entries.push((name, p, meta));
+                }
+                plan.dir_updates.insert(
+                    dir_id,
+                    DirUpdate {
+                        mtime_ms: meta_mtime_ms(&dir_meta),
+                        mtime_nsec: dir_meta.mtime_nsec(),
+                        ino: dir_meta.ino(),
+                        flags: flags | if saw_git { DIR_HAS_GIT } else { 0 },
+                    },
+                );
+
+                let mut seen_file_names: HashSet<String> = HashSet::new();
+                let mut seen_sub_dirs: HashSet<String> = HashSet::new();
+                // Existing recorded files in this directory.
+                for &fi in files_by_dir.get(&dir_id).into_iter().flatten() {
+                    if plan.dropped_files.contains(&fi) {
+                        continue;
+                    }
+                    let cur = &snap_ref.files[fi];
+                    let fname = cur.name.clone();
+                    seen_file_names.insert(fname.clone());
+                    let entry_meta = entries
+                        .iter()
+                        .find(|(n, _, _)| *n == fname)
+                        .map(|(_, _, m)| m);
+                    match entry_meta {
+                        Some(m) if m.is_file() => {
+                            plan.stats.files_checked += 1;
+                            let dataless = m.is_dataless();
+                            let was_dataless = cur.flags & FILE_DATALESS != 0;
+                            if cur.size != m.len()
+                                || cur.mtime_nsec != m.mtime_nsec()
+                                || cur.mtime_ms / 1000 != m.mtime()
+                                || cur.ino != m.ino()
+                                || cur.ctime_ms != m.ctime_ms()
+                                || dataless != was_dataless
+                            {
+                                plan.file_updates
+                                    .insert(fi, updated_record(cur, m, dataless));
+                                plan.stats.updated_files += 1;
+                            }
+                        }
+                        _ => drop_record(&mut plan, fi),
+                    }
+                }
+                // New files + subdirectory bookkeeping.
+                for (name, p, meta) in &entries {
+                    if meta.is_file() {
+                        if seen_file_names.contains(name) {
+                            continue;
+                        }
+                        if meta.len() < min_size {
+                            continue;
+                        }
+                        if p.to_str().is_none() {
+                            continue;
+                        }
+                        let mut fflags = 0u32;
+                        if meta.is_dataless() {
+                            fflags |= FILE_DATALESS;
+                        }
+                        if name.starts_with('.') {
+                            fflags |= FILE_HIDDEN;
+                        }
+                        plan.added_files.push((
+                            dir_id,
+                            SnapFile {
+                                dir: dir_id,
+                                name: name.clone(),
+                                size: meta.len(),
+                                allocated: meta.blocks().saturating_mul(512),
+                                mtime_ms: meta_mtime_ms(meta),
+                                mtime_nsec: meta.mtime_nsec(),
+                                ctime_ms: meta.ctime_ms(),
+                                dev: meta.dev(),
+                                ino: meta.ino(),
+                                nlink: meta.nlink() as u32,
+                                flags: fflags,
+                            },
+                        ));
+                        plan.stats.added_files += 1;
+                    } else if meta.is_dir() {
+                        seen_sub_dirs.insert(name.clone());
+                    }
+                }
+                // Existing child dirs: names gone from this listing are removed.
+                if let Some(existing_children) = children_map.get(&dir_id) {
+                    for &ci in existing_children {
+                        if snap_ref.dirs[ci as usize].removed || plan.removed_dirs.contains(&ci) {
+                            continue;
+                        }
+                        let cname = Path::new(&snap_ref.dirs[ci as usize].path)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        if !seen_sub_dirs.contains(&cname) {
+                            mark_removed_subtree(
+                                &mut plan,
+                                &children_map,
+                                &files_by_dir,
+                                snap_ref,
+                                ci,
+                            );
+                        }
+                    }
+                }
+                // New child dirs: walk their subtree and record the changes.
+                for (name, p, meta) in &entries {
+                    if !meta.is_dir() {
+                        continue;
+                    }
+                    let already_existing = children_map
+                        .get(&dir_id)
+                        .map(|kids| {
+                            kids.iter().any(|&ci| {
+                                !snap_ref.dirs[ci as usize].removed
+                                    && !plan.removed_dirs.contains(&ci)
+                                    && snap_ref.dirs[ci as usize].path == p.to_string_lossy()
+                            })
+                        })
+                        .unwrap_or(false);
+                    if already_existing {
+                        continue;
+                    }
+                    let cf = child_dir_flags(name, flags, p, home);
+                    plan_walk_new_dir(
+                        old_dir_len,
+                        &mut plan,
+                        p,
+                        parent_for_children,
+                        root_index,
+                        cf,
+                        min_size,
+                        home,
+                        exclusions,
+                        cancel,
+                    )?;
+                }
+            } else {
+                // Directory listing unchanged: stat recorded files only.
+                for &fi in files_by_dir.get(&dir_id).into_iter().flatten() {
+                    if plan.dropped_files.contains(&fi) {
+                        continue;
+                    }
+                    if cancel() {
+                        return Err("cancelled");
+                    }
+                    plan.stats.files_checked += 1;
+                    let cur = &snap_ref.files[fi];
+                    let fpath = dir_path.join(&cur.name);
+                    match fs::symlink_metadata(&fpath) {
+                        Ok(m) if m.is_file() => {
+                            let dataless = m.is_dataless();
+                            let was_dataless = cur.flags & FILE_DATALESS != 0;
+                            if cur.size != m.len()
+                                || cur.mtime_ms / 1000 != m.mtime()
+                                || cur.mtime_nsec != m.mtime_nsec()
+                                || cur.ino != m.ino()
+                                || cur.ctime_ms != m.ctime_ms()
+                                || dataless != was_dataless
+                            {
+                                plan.file_updates
+                                    .insert(fi, updated_record(cur, &m, dataless));
+                                plan.stats.updated_files += 1;
+                            }
+                        }
+                        _ => drop_record(&mut plan, fi),
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if cancel() {
+        return Err("cancelled");
+    }
+    Ok(IncrementalRefreshPlan {
+        plan,
+        elapsed_ms: started.elapsed().as_millis() as i64,
+    })
+}
+
+/// Apply a validated change plan to the snapshot (in-memory, no I/O).
+/// Aggregate baseline totals (`files_total`, `total_allocated_bytes`,
+/// `total_logical_bytes`) stay on the baseline scan basis while exact
+/// recorded-file aggregates are recomputed and `totals_basis` is marked
+/// explicitly ("baseline_after_incremental_refresh").
+pub fn apply_incremental_refresh(
+    snap: &mut ScanSnapshot,
+    plan: IncrementalRefreshPlan,
+) -> IncrementalRefreshStats {
+    let IncrementalRefreshPlan { plan, elapsed_ms } = plan;
+    for id in &plan.removed_dirs {
+        if let Some(d) = snap.dirs.get_mut(*id as usize) {
+            d.removed = true;
+        }
+    }
+    for (id, upd) in plan.dir_updates {
+        if let Some(d) = snap.dirs.get_mut(id as usize) {
+            d.mtime_ms = upd.mtime_ms;
+            d.mtime_nsec = upd.mtime_nsec;
+            d.ino = upd.ino;
+            d.flags = upd.flags;
+        }
+    }
+    for (fi, rec) in plan.file_updates {
+        if let Some(slot) = snap.files.get_mut(fi) {
+            *slot = rec;
+        }
+    }
+    if !plan.dropped_files.is_empty() {
+        let mut idx = 0usize;
+        snap.files.retain(|_| {
+            let keep = !plan.dropped_files.contains(&idx);
+            idx += 1;
+            keep
+        });
+    }
+    for (_dir, rec) in plan.added_files {
+        snap.files.push(rec);
+    }
+    snap.dirs.extend(plan.added_dirs);
+    snap.meta.version += 1;
+    snap.meta.refreshed_at_ms = Some(now_ms());
+    snap.meta.duration_ms += elapsed_ms;
+    snap.meta.incremental_refresh_count += 1;
+    snap.meta.totals_basis = "baseline_after_incremental_refresh".to_string();
+    snap.meta.recorded_files = snap.files.len() as u64;
+    snap.meta.recorded_allocated_bytes = snap.files.iter().map(|f| f.allocated).sum();
+    snap.meta.recorded_logical_bytes = snap.files.iter().map(|f| f.size).sum();
+    snap.meta
+        .coverage_notes
+        .push("incremental_refresh_metadata_only".to_string());
+    let mut stats = plan.stats;
+    stats.duration_ms = elapsed_ms;
+    stats.version = snap.meta.version;
+    stats
+}
+
+/// Incrementally refresh a snapshot without re-enumerating unchanged
+/// directories:
+/// - directory metadata changed (entry added/removed/renamed) → re-enumerate
+///   that directory; new subdirectories are walked recursively;
+/// - files in unchanged directories are re-stat'ed (metadata lookup only) so
+///   in-place modifications are detected;
+/// - missing files/directories are removed.
+///
+/// Content changes are NOT verified; execution always revalidates identity.
+pub fn incremental_refresh(
+    snap: &mut ScanSnapshot,
+    exclusions: &[PathBuf],
+    home: Option<&Path>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<IncrementalRefreshStats, &'static str> {
+    let plan = plan_incremental_refresh(snap, exclusions, home, cancel)?;
+    Ok(apply_incremental_refresh(snap, plan))
 }
 
 /// Persisted metadata for snapshot validity across app restarts. Only the

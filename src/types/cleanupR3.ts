@@ -935,6 +935,14 @@ export interface ScanCoverage {
   permissionGroups: PermissionDeniedGroup[];
   snapshotId: string | null;
   snapshotMinRecordedBytes: number;
+  recordedFiles?: number;
+  recordedAllocatedBytes?: number;
+  recordedLogicalBytes?: number;
+  totalsBasis?: string;
+  treeTruncated?: boolean;
+  treeNodesMaterialized?: number;
+  treeNodesOmitted?: number;
+  snapshotTruncated?: boolean;
   counters: ScanCounters;
 }
 

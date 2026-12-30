@@ -340,3 +340,150 @@ fn reconcile_fixes_purging_restoring_and_failed_states_and_propagates_db_errors(
     let err = reconcile_quarantine(&ro_shared).unwrap_err();
     assert!(err.message.to_lowercase().contains("readonly") || err.code.len() > 3);
 }
+
+// ---------------------------------------------------------------------------
+// R7 closure: shared snapshot incremental refresh (plan/commit, single-flight,
+// cancel plumbing, version/generation and honest baseline totals)
+// ---------------------------------------------------------------------------
+
+mod incremental_refresh_closure {
+    use super::*;
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    use muxlayer_cleanup::disk::{scan_disk_scope, DiskScanOptions};
+    use muxlayer_cleanup::scope::ScanScope;
+    use muxlayer_cleanup::snapshot::{SnapshotCollectOptions, SNAPSHOT_MAX_RECORDED_FILES};
+
+    fn build_shared(shared: &Arc<CleanupShared>, root: &Path) {
+        let scope = ScanScope::directories(vec![root.to_string_lossy().into_owned()]);
+        let resolved = scope_api::resolve_for_shared(shared, &scope).unwrap();
+        let roots: Vec<PathBuf> = resolved.roots.iter().map(PathBuf::from).collect();
+        let exclusions: Vec<PathBuf> =
+            resolved.exclusions.iter().map(PathBuf::from).collect();
+        let generation = shared.generation();
+        let opts = DiskScanOptions {
+            exclusions: exclusions.clone(),
+            tree_node_limit: None,
+            snapshot: Some(SnapshotCollectOptions {
+                min_record_bytes: 256,
+                home: Some(shared.home.clone()),
+                exclusions,
+                scope_kind: "directories".into(),
+                scope_label_key: resolved.label_key.clone(),
+                scope_fingerprint: resolved.fingerprint.clone(),
+                roots_display: resolved.roots_display.clone(),
+                volume_ids: resolved.volume_ids.clone(),
+                generation,
+                record_limit: SNAPSHOT_MAX_RECORDED_FILES,
+            }),
+            home: Some(shared.home.clone()),
+            scope_kind: "directories".into(),
+            scope_label_key: resolved.label_key.clone(),
+            scope_fingerprint: resolved.fingerprint.clone(),
+            volume_ids: resolved.volume_ids.clone(),
+            roots_display: resolved.roots_display.clone(),
+            volumes_discovered: 1,
+            skipped_volumes: Vec::new(),
+            root_label: None,
+        };
+        let out = scan_disk_scope(&roots, &opts, &|| false, &|_| {});
+        let snap = out.scan_snapshot.expect("snapshot collected");
+        assert!(snap.meta.complete);
+        scope_api::store_shared_snapshot(shared, snap, &resolved, generation);
+    }
+
+    #[test]
+    fn incremental_refresh_updates_meta_generation_and_keeps_baseline_totals_explicit() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, data) = setup_home();
+        let (shared, _pool, _db) = shared_with_db(&data);
+        let shared = Arc::new(shared);
+        let root = tmp.path().join("scanroot");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("a.bin"), vec![1u8; 300]).unwrap();
+        fs::write(root.join("sub/b.bin"), vec![2u8; 300]).unwrap();
+        fs::write(root.join("small.txt"), vec![3u8; 10]).unwrap();
+        build_shared(&shared, &root);
+        let before = scope_api::snapshot_status(&shared);
+        assert!(before.loaded && before.valid);
+        assert_eq!(before.record_count, 2);
+        let base_meta = before.meta.clone().unwrap();
+        assert_eq!(base_meta.version, 1);
+        assert_eq!(base_meta.totals_basis, "full_scan");
+        let base_generation = shared.generation();
+
+        // Filesystem changes: modify, delete, add file, add directory.
+        fs::write(root.join("a.bin"), vec![1u8; 400]).unwrap();
+        fs::remove_file(root.join("sub/b.bin")).unwrap();
+        fs::write(root.join("c.bin"), vec![4u8; 500]).unwrap();
+        fs::create_dir_all(root.join("newdir")).unwrap();
+        fs::write(root.join("newdir/d.bin"), vec![5u8; 600]).unwrap();
+
+        let res = scope_api::incremental_refresh_shared(&shared).expect("refresh");
+        assert_eq!(res.stats.added_files, 2);
+        assert_eq!(res.stats.removed_files, 1);
+        assert_eq!(res.stats.updated_files, 1);
+        assert_eq!(res.stats.added_dirs, 1);
+        assert_eq!(res.meta.version, 2);
+        assert_eq!(res.meta.incremental_refresh_count, 1);
+        assert_eq!(res.meta.totals_basis, "baseline_after_incremental_refresh");
+        assert_eq!(res.meta.recorded_files, 3);
+        assert_eq!(res.meta.recorded_logical_bytes, 400 + 500 + 600);
+        // Baseline aggregate totals are not recomputed from records.
+        assert_eq!(res.meta.files_total, base_meta.files_total);
+        assert_eq!(res.meta.total_allocated_bytes, base_meta.total_allocated_bytes);
+        assert_eq!(res.meta.total_logical_bytes, base_meta.total_logical_bytes);
+        let new_generation = shared.generation();
+        assert!(new_generation > base_generation);
+        assert_eq!(res.meta.generation, new_generation);
+
+        let after = scope_api::snapshot_status(&shared);
+        assert!(after.loaded && after.valid, "status: {:?}", after.invalid_reason);
+        assert_eq!(after.record_count, 3);
+        assert_eq!(after.meta.unwrap().generation, new_generation);
+        assert_eq!(
+            after.counters.unwrap().incremental_refresh_count,
+            1,
+            "refreshed counters propagate to status"
+        );
+
+        // Derived large/dupes reuse validates against the refreshed snapshot.
+        let scope = ScanScope::directories(vec![root.to_string_lossy().into_owned()]);
+        let resolved = scope_api::resolve_for_shared(&shared, &scope).unwrap();
+        let reusable = scope_api::reusable_snapshot(
+            &shared,
+            &resolved,
+            new_generation,
+            256,
+        );
+        assert!(reusable.is_ok(), "reusable: {:?}", reusable.err());
+    }
+
+    #[test]
+    fn incremental_refresh_is_single_flight_and_cancel_is_wired() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, data) = setup_home();
+        let (shared, _pool, _db) = shared_with_db(&data);
+        let shared = Arc::new(shared);
+        let root = tmp.path().join("scanroot");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.bin"), vec![1u8; 300]).unwrap();
+        build_shared(&shared, &root);
+
+        assert!(!scope_api::cancel_incremental_refresh(&shared));
+        // Occupy the single-flight slot exactly as an in-flight refresh would.
+        let cancel = shared.scope_refresh.try_begin(Some("test".into()), 0).unwrap();
+        assert!(scope_api::cancel_incremental_refresh(&shared));
+        assert!(cancel.load(Ordering::SeqCst));
+        let err = scope_api::incremental_refresh_shared(&shared).unwrap_err();
+        assert_eq!(err.code, "REFRESH_IN_PROGRESS");
+        let before = scope_api::snapshot_status(&shared);
+        assert_eq!(before.meta.unwrap().version, 1, "rejected refresh mutated nothing");
+        shared.scope_refresh.finish("completed", "done", None);
+        assert!(!scope_api::cancel_incremental_refresh(&shared));
+        // After the slot is released a refresh can run again.
+        let ok = scope_api::incremental_refresh_shared(&shared).expect("retry works");
+        assert_eq!(ok.meta.version, 2);
+    }
+}

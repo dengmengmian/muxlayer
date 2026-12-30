@@ -747,6 +747,14 @@ fn scan_large_inner(
         permission_groups: Vec::new(),
         snapshot_id: None,
         snapshot_min_recorded_bytes: 0,
+        recorded_files: 0,
+        recorded_allocated_bytes: 0,
+        recorded_logical_bytes: 0,
+        totals_basis: "full_scan".to_string(),
+        tree_truncated: false,
+        tree_nodes_materialized: 0,
+        tree_nodes_omitted: 0,
+        snapshot_truncated: false,
         counters: counters.clone(),
     };
     LargeScanResult {

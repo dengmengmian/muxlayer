@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import {
   ChevronRight,
   FolderSearch,
@@ -83,10 +83,20 @@ export function DiskAnalysisPage() {
   const setViewMode = useCleanupDisk((s) => s.setDiskViewMode);
   const setSelected = useCleanupDisk((s) => s.setDiskSelectedPath);
   const refreshNode = useCleanupDisk((s) => s.refreshDiskNode);
+  const diskRefreshing = useCleanupDisk((s) => s.diskRefreshing);
+  const cancelDiskRefresh = useCleanupDisk((s) => s.cancelDiskRefresh);
+  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
+  const scopeRefreshError = useCleanupDisk((s) => s.scopeRefreshError);
+  const scopeRefreshResult = useCleanupDisk((s) => s.scopeRefreshResult);
+  const incrementalRefreshScope = useCleanupDisk(
+    (s) => s.incrementalRefreshScope
+  );
+  const cancelScopeIncrementalRefresh = useCleanupDisk(
+    (s) => s.cancelScopeIncrementalRefresh
+  );
   const scanScope = useCleanupDisk((s) => s.scanScope);
   const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
   const loadScope = useCleanupDisk((s) => s.loadScope);
-  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
@@ -138,13 +148,8 @@ export function DiskAnalysisPage() {
   };
 
   const doRefresh = async () => {
-    if (!currentNode) return;
-    setRefreshing(true);
-    try {
-      await refreshNode(currentNode.id, sort);
-    } finally {
-      setRefreshing(false);
-    }
+    if (!currentNode || diskRefreshing) return;
+    await refreshNode(currentNode.id, sort);
   };
 
   const reveal = (path: string) => {
@@ -172,12 +177,35 @@ export function DiskAnalysisPage() {
               <>
                 <Button
                   kind="default"
-                  busy={refreshing || nodeLoading}
+                  busy={diskRefreshing || nodeLoading}
                   onClick={() => void doRefresh()}
                 >
                   <RotateCw className="size-3.5" />
                   {t("cleanup.disk.refreshCurrent")}
                 </Button>
+                {diskRefreshing && (
+                  <Button
+                    kind="default"
+                    onClick={() => void cancelDiskRefresh()}
+                  >
+                    {t("cleanup.disk.refreshCancel")}
+                  </Button>
+                )}
+                {meta.state === "completed" && !meta.cancelled && (
+                  <Button
+                    kind="default"
+                    busy={scopeRefreshing}
+                    onClick={() =>
+                      scopeRefreshing
+                        ? void cancelScopeIncrementalRefresh()
+                        : void incrementalRefreshScope()
+                    }
+                  >
+                    {scopeRefreshing
+                      ? t("cleanup.disk.incrementalCancel")
+                      : t("cleanup.disk.incrementalRefresh")}
+                  </Button>
+                )}
                 <Button
                   kind="primary"
                   busy={scanning}
@@ -210,6 +238,29 @@ export function DiskAnalysisPage() {
         {error && (
           <div className="mt-3">
             <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
+          </div>
+        )}
+        {scopeRefreshError && (
+          <div className="mt-3">
+            <Notice tone="warn">
+              {localizeBackendText(scopeRefreshError, locale)}
+            </Notice>
+          </div>
+        )}
+        {scopeRefreshResult && (
+          <div className="mt-3">
+            <Notice tone="live">
+              {t("cleanup.disk.incrementalDone", {
+                added: scopeRefreshResult.stats.addedFiles,
+                updated: scopeRefreshResult.stats.updatedFiles,
+                removed: scopeRefreshResult.stats.removedFiles,
+                version: scopeRefreshResult.stats.version,
+                ms: scopeRefreshResult.stats.durationMs,
+              })}
+              <span className="mt-1 block text-[11px] opacity-80">
+                {t("cleanup.disk.incrementalBaselineNote")}
+              </span>
+            </Notice>
           </div>
         )}
 

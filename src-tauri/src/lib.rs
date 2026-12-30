@@ -559,6 +559,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_disk_scan_cancel,
             commands::cleanup_disk_node,
             commands::cleanup_disk_refresh,
+            commands::cleanup_disk_refresh_cancel,
             commands::cleanup_large_scan_start,
             commands::cleanup_large_status,
             commands::cleanup_large_cancel,
@@ -589,6 +590,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_scope_resolve,
             commands::cleanup_scope_snapshot_status,
             commands::cleanup_scope_incremental_refresh,
+            commands::cleanup_scope_incremental_refresh_cancel,
             commands::cleanup_open_full_disk_access_settings,
         ])
         // tauri-specta removes the placeholder Channel type when registering events.

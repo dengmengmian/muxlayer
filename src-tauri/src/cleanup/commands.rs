@@ -542,6 +542,13 @@ pub async fn cleanup_disk_refresh(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cleanup_disk_refresh_cancel(manager: Manager<'_>) -> Result<bool, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || crate::cleanup::diskj::cancel_disk_refresh(&manager.shared)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cleanup_large_scan_start(
     roots: Vec<String>,
     min_size_mb: Option<u32>,
@@ -914,6 +921,13 @@ pub async fn cleanup_scope_incremental_refresh(manager: Manager<'_>) -> Result<S
         to_json(&view)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_scope_incremental_refresh_cancel(manager: Manager<'_>) -> Result<bool, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(crate::cleanup::scope_api::cancel_incremental_refresh(&manager.shared))).await
 }
 
 #[tauri::command]
