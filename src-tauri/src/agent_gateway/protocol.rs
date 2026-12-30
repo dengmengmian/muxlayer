@@ -25,6 +25,35 @@ pub enum ErrorCode {
     Storage,
     /// 本地 IPC 未通过认证（第二阶段新增）。
     Unauthorized,
+    // ---- R0：动态 Registry / 能力 / 会话 / 等待（只增不改）----
+    AgentNotInstalled,
+    AgentDisabled,
+    AgentNotTrusted,
+    AgentUnavailable,
+    AdapterUnavailable,
+    UnsupportedCapability,
+    UnsupportedProtocol,
+    ManifestInvalid,
+    AuthRequired,
+    ModelUnavailable,
+    ProviderUnavailable,
+    PermissionDenied,
+    WorkspaceDenied,
+    SessionNotFound,
+    SessionBusy,
+    SessionMismatch,
+    TaskNotFound,
+    TaskCancelled,
+    TaskTimeout,
+    OutputInvalid,
+    RateLimited,
+    IdempotencyConflict,
+    RegistryConflict,
+    RecursionDetected,
+    TrustRequired,
+    VersionMismatch,
+    UnsupportedPlatform,
+    BinaryMissing,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 pub struct AgentError {
@@ -34,6 +63,52 @@ pub struct AgentError {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
 }
+impl ErrorCode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::UnsupportedPermission => "unsupported_permission",
+            Self::UnknownAgent => "unknown_agent",
+            Self::NotFound => "not_found",
+            Self::Busy => "busy",
+            Self::Closed => "closed",
+            Self::Adapter => "adapter",
+            Self::Protocol => "protocol",
+            Self::ProcessExited => "process_exited",
+            Self::Storage => "storage",
+            Self::Unauthorized => "unauthorized",
+            Self::AgentNotInstalled => "agent_not_installed",
+            Self::AgentDisabled => "agent_disabled",
+            Self::AgentNotTrusted => "agent_not_trusted",
+            Self::AgentUnavailable => "agent_unavailable",
+            Self::AdapterUnavailable => "adapter_unavailable",
+            Self::UnsupportedCapability => "unsupported_capability",
+            Self::UnsupportedProtocol => "unsupported_protocol",
+            Self::ManifestInvalid => "manifest_invalid",
+            Self::AuthRequired => "auth_required",
+            Self::ModelUnavailable => "model_unavailable",
+            Self::ProviderUnavailable => "provider_unavailable",
+            Self::PermissionDenied => "permission_denied",
+            Self::WorkspaceDenied => "workspace_denied",
+            Self::SessionNotFound => "session_not_found",
+            Self::SessionBusy => "session_busy",
+            Self::SessionMismatch => "session_mismatch",
+            Self::TaskNotFound => "task_not_found",
+            Self::TaskCancelled => "task_cancelled",
+            Self::TaskTimeout => "task_timeout",
+            Self::OutputInvalid => "output_invalid",
+            Self::RateLimited => "rate_limited",
+            Self::IdempotencyConflict => "idempotency_conflict",
+            Self::RegistryConflict => "registry_conflict",
+            Self::RecursionDetected => "recursion_detected",
+            Self::TrustRequired => "trust_required",
+            Self::VersionMismatch => "version_mismatch",
+            Self::UnsupportedPlatform => "unsupported_platform",
+            Self::BinaryMissing => "binary_missing",
+        }
+    }
+}
+
 impl AgentError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
@@ -56,15 +131,17 @@ impl std::fmt::Display for AgentError {
     }
 }
 impl std::error::Error for AgentError {}
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
+    #[default]
     ReadOnly,
     Execute,
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
+    #[default]
     Queued,
     Running,
     Completed,
@@ -77,15 +154,253 @@ impl TaskState {
         !matches!(self, Self::Queued | Self::Running)
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// 对外暴露的有效能力。只有 Adapter 协商/观测 + Gateway 策略交集后才置 true。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct AgentCapabilities {
+    pub run: bool,
+    pub read_only: bool,
+    pub resume: bool,
+    #[serde(rename = "continue")]
+    pub continue_session: bool,
+    pub cancel: bool,
+    pub interrupt: bool,
+    pub steer: bool,
+    pub stream_events: bool,
+    pub structured_output: bool,
+    pub model_selection: bool,
+    pub provider_selection: bool,
+    pub reasoning_effort: bool,
+    pub native_session: bool,
+    pub background_execution: bool,
+    pub permission_request: bool,
+    pub workspace_write: bool,
+}
+
+impl AgentCapabilities {
+    pub fn enabled_names(&self) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        let mut add = |on: bool, name: &'static str| {
+            if on {
+                names.push(name);
+            }
+        };
+        add(self.run, "run");
+        add(self.read_only, "read_only");
+        add(self.resume, "resume");
+        add(self.continue_session, "continue");
+        add(self.cancel, "cancel");
+        add(self.interrupt, "interrupt");
+        add(self.steer, "steer");
+        add(self.stream_events, "stream_events");
+        add(self.structured_output, "structured_output");
+        add(self.model_selection, "model_selection");
+        add(self.provider_selection, "provider_selection");
+        add(self.reasoning_effort, "reasoning_effort");
+        add(self.native_session, "native_session");
+        add(self.background_execution, "background_execution");
+        add(self.permission_request, "permission_request");
+        add(self.workspace_write, "workspace_write");
+        names
+    }
+}
+
+/// 能力来源：声明 / 发现 / 协商 / 验证 / 生效 / 不支持 / 未知。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilityState {
+    Declared,
+    Discovered,
+    Negotiated,
+    Verified,
+    Effective,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct AgentProfileSummary {
+    pub id: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct AgentProfile {
+    pub id: String,
+    pub agent: String,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+impl AgentProfile {
+    pub fn summary(&self) -> AgentProfileSummary {
+        AgentProfileSummary {
+            id: self.id.clone(),
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            reasoning_effort: self.reasoning_effort.clone(),
+        }
+    }
+}
+
+/// 实际执行身份证据：请求参数、解析后参数、Agent 回报值、验证结论。
+/// 绝不把请求参数当成实际运行参数，也不把模型自述当成独立身份证据。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct IdentityRecord {
+    #[serde(default)]
+    pub requested: serde_json::Value,
+    #[serde(default)]
+    pub resolved: serde_json::Value,
+    #[serde(default)]
+    pub reported: serde_json::Value,
+    /// "verified" | "native_config" | "unverified" | "mismatch"
+    #[serde(default)]
+    pub verification: String,
+}
+
+impl IdentityRecord {
+    pub fn new() -> Self {
+        Self {
+            requested: serde_json::json!({}),
+            resolved: serde_json::json!({}),
+            reported: serde_json::json!({}),
+            verification: "unverified".into(),
+        }
+    }
+}
+
+/// Adapter 向服务回报的真实运行身份（来自 Agent 官方响应，不是请求回显）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct IdentityReport {
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub source: String,
+}
+
+/// 每次任务提交时由 Gateway 计算并传给 Adapter 的非敏感运行参数。
+#[derive(Debug, Clone, Default)]
+pub struct RunOptions {
+    pub agent_id: String,
+    pub task_id: String,
+    /// 续跑已有 Session 时传入已持久化的原生 Session ID（首次运行为 None）。
+    pub thread_id: Option<String>,
+    pub cwd: PathBuf,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub session_dir: PathBuf,
+    /// 本次任务由哪个 Agent 触发（仅作递归深度/观测，不作授权）。
+    pub depth: u32,
+}
+
+/// ACP 客户端从 `initialize` 协商出的能力（供 Registry 计算 Effective 能力）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NegotiatedCaps {
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+    #[serde(default)]
+    pub load_session: bool,
+    #[serde(default)]
+    pub agent_name: Option<String>,
+    #[serde(default)]
+    pub agent_version: Option<String>,
+    #[serde(default)]
+    pub auth_required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct AgentDescriptor {
     pub id: String,
     pub name: String,
     pub permissions: Vec<PermissionMode>,
     pub supports_continuation: bool,
     pub supports_cancel: bool,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    /// "native" | "acp" | "cli"
+    #[serde(default)]
+    pub protocol: String,
+    /// "native-claude" | "native-codex" | "native-pi-rpc" | "acp" | "declarative-cli" | ...
+    #[serde(default)]
+    pub adapter: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub discovery_status: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub trusted: bool,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub capabilities: AgentCapabilities,
+    #[serde(default)]
+    pub capability_sources: std::collections::BTreeMap<String, CapabilityState>,
+    #[serde(default)]
+    pub profiles: Vec<AgentProfileSummary>,
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+
+impl Default for AgentDescriptor {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            permissions: vec![PermissionMode::ReadOnly],
+            supports_continuation: false,
+            supports_cancel: true,
+            aliases: vec![],
+            description: String::new(),
+            protocol: String::new(),
+            adapter: String::new(),
+            version: None,
+            installed: false,
+            discovery_status: String::new(),
+            enabled: true,
+            trusted: false,
+            source: String::new(),
+            capabilities: AgentCapabilities::default(),
+            capability_sources: std::collections::BTreeMap::new(),
+            profiles: vec![],
+            executable: None,
+            icon: None,
+            website: None,
+            install_hint: None,
+            error: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RunRequest {
     pub agent: String,
     pub cwd: PathBuf,
@@ -94,25 +409,54 @@ pub struct RunRequest {
     /// 整个任务最多跑多少秒。不填就不限时，和旧版本一致。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    /// 调用来源提示（如 "mcp" / "cli" / "desktop"）。仅作观测，绝不用于授权。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// 调用链深度，由 Gateway 在启动 Adapter 子进程时注入、由 MCP/CLI 读取并回传。
+    /// 仅用于阻止无限递归；伪造它只能放宽自己的深度上限，不能提权。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_depth: Option<u32>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContinueRequest {
     pub session_id: String,
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_depth: Option<u32>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submission {
     pub task_id: String,
     pub session_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub state: TaskState,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEvent {
     pub kind: String,
     pub message: String,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TaskRecord {
     pub task_id: String,
     pub session_id: String,
@@ -131,6 +475,25 @@ pub struct TaskRecord {
     pub finished_at: Option<String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    // ---- R0 追加（全部有默认值，旧数据可读）----
+    #[serde(default)]
+    pub run_id: String,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub caller: Option<String>,
+    #[serde(default)]
+    pub caller_depth: Option<u32>,
+    #[serde(default)]
+    pub identity: Option<IdentityRecord>,
 }
 
 /// 任务列表的查询条件。都不填就是全部，新的在前。
@@ -249,7 +612,7 @@ pub fn page_tasks(tasks: impl Iterator<Item = TaskSummary>, query: &TaskQuery) -
         running,
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionRecord {
     pub session_id: String,
     pub agent: String,
@@ -259,6 +622,18 @@ pub struct SessionRecord {
     pub active_task_id: Option<String>,
     pub task_ids: Vec<String>,
     pub created_at: String,
+    #[serde(default)]
+    pub installation_id: Option<String>,
+    #[serde(default)]
+    pub adapter_id: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnOutcome {
@@ -308,6 +683,15 @@ pub trait AgentAdapter: Send + Sync {
         turn_id: &'a str,
     ) -> BoxFuture<'a, Result<(), AgentError>>;
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>>;
+    /// Agent 通过官方协议回报的真实运行身份（模型 / Provider）。默认无法查证。
+    fn reported_identity(&self) -> BoxFuture<'_, Option<IdentityReport>> {
+        Box::pin(async { None })
+    }
+    /// 原生 Session ID（若有）。CLI / Pi 等在首次 Turn 后才拿到的实现用它回报，
+    /// 服务据此更新持久化的原生 Session 映射；未实现/无变化返回 None。
+    fn native_session_id(&self) -> BoxFuture<'_, Option<String>> {
+        Box::pin(async { None })
+    }
 }
 /// 服务重启后对账时，由 Adapter 通过官方协议查到的真实终局。
 /// `None` 表示无法查证（例如 provider 进程随服务一起退出且没有耐久查询入口）。
@@ -320,6 +704,14 @@ pub struct RecoveredTurn {
 pub trait AdapterFactory: Send + Sync {
     fn descriptor(&self) -> AgentDescriptor;
     fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>>;
+    /// 带本次任务非敏感运行参数的连接入口。默认退化为 `connect`。
+    fn connect_with(
+        &self,
+        options: &RunOptions,
+    ) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
+        let _ = options;
+        self.connect()
+    }
     /// 只读对账：查证一个未被服务观察到终局的 Turn 的真实状态。
     /// 默认实现返回 `None`（无法查证），调用方必须退化为 `interrupted`。
     /// 实现不得借对账重新执行任务。
@@ -331,6 +723,102 @@ pub trait AdapterFactory: Send + Sync {
     ) -> BoxFuture<'a, Result<Option<RecoveredTurn>, AgentError>> {
         Box::pin(async { Ok(None) })
     }
+}
+
+/// 持久化事件（`agent_events` 表）。seq 在每个 task 内单调递增，作为增量游标。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct RegistryAgentState {
+    pub agent_id: String,
+    pub enabled: bool,
+    /// 用户确认信任时该来源内容的 sha256；内容变化后需重新确认。
+    pub trusted_sha256: Option<String>,
+    pub trusted_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct DiscoveryCacheRecord {
+    pub agent_id: String,
+    pub status: String,
+    pub path: Option<String>,
+    pub realpath: Option<String>,
+    pub version: Option<String>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+    pub probed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct RequestRecord {
+    pub request_id: String,
+    pub task_id: String,
+    pub session_id: String,
+    pub fingerprint: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+pub struct AgentEventRecord {
+    pub event_id: String,
+    pub task_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub run_id: String,
+    pub seq: u64,
+    pub ts: String,
+    /// task.created / task.started / message.delta / message.completed / task.completed ...
+    pub kind: String,
+    pub payload: serde_json::Value,
+    /// raw | normalized | inferred | unavailable
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct EventsQuery {
+    pub task_id: String,
+    #[serde(default)]
+    pub after_seq: u64,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
+    pub wait_ms: Option<u64>,
+    #[serde(default)]
+    pub types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventsPage {
+    pub task_id: String,
+    pub events: Vec<AgentEventRecord>,
+    pub next_seq: u64,
+    pub has_more: bool,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WaitRequest {
+    pub task_id: String,
+    #[serde(default)]
+    pub wait_secs: Option<u64>,
+    #[serde(default)]
+    pub return_on_progress: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WaitResponse {
+    pub task_id: String,
+    pub state: TaskState,
+    pub terminal: bool,
+    /// 等待期间状态或事件是否发生变化。
+    pub changed: bool,
+    #[serde(default)]
+    pub state_changed: bool,
+    pub last_seq: u64,
+    /// 等待超时而不是任务终态。等待超时不取消底层任务。
+    pub wait_timed_out: bool,
 }
 
 /// `agent_status` 的分页查询参数。单位是 Unicode 标量值（chars），
@@ -422,6 +910,8 @@ mod tests {
             started_at: None,
             timeout_secs: None,
             finished_at: Some("2026-01-01T00:01:00Z".into()),
+
+            ..Default::default()
         }
     }
 

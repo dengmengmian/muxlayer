@@ -15,6 +15,8 @@
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 
+mod agent;
+
 use agentgate_lib::storage::db::{DbConn, DbPool};
 
 #[derive(Parser)]
@@ -191,9 +193,12 @@ enum Commands {
         idle_timeout: u64,
     },
     /// Run the MCP stdio server that exposes the Agent Service tools
-    /// (agent_list, agent_run, agent_continue, agent_status, agent_cancel).
+    /// (agent_list, agent_run, agent_continue, agent_wait, agent_status, agent_cancel).
     #[command(name = "mcp-agent")]
     McpAgent,
+    /// Unified Agent Gateway CLI (list/inspect/discover/run/continue/wait/status/events/
+    /// result/cancel/sessions/manifest/catalog/enable/disable/profiles).
+    Agent(agent::AgentArgs),
 }
 
 fn get_db_dir(cli: &Cli) -> PathBuf {
@@ -354,8 +359,9 @@ fn main() {
 }
 
 async fn async_main() {
-    // mcp-agent 的 stdout 是 MCP 协议流，日志必须先于解析切到 stderr。
-    let mcp_mode = std::env::args().any(|arg| arg == "mcp-agent");
+    // mcp-agent / agent CLI 的 stdout 是协议流或机器可读结果，日志必须先于解析切到 stderr。
+    let mcp_mode = std::env::args()
+        .any(|arg| matches!(arg.as_str(), "mcp-agent" | "agent" | "--json" | "--jsonl"));
     init_tracing(mcp_mode);
     let cli = Cli::parse();
 
@@ -446,6 +452,11 @@ async fn async_main() {
             cmd_agent_service(&cli, *idle_timeout).await
         }
         Some(Commands::McpAgent) => cmd_mcp_agent(&cli).await,
+        Some(Commands::Agent(args)) => {
+            let db_dir = get_db_dir(&cli);
+            let code = agent::run(&db_dir, args.clone()).await;
+            std::process::exit(code);
+        }
         None => {
             // Default: serve. env-based TLS（用户不传子命令 + 仅靠 env 配置 TLS）。
             let host = agentgate_lib::compat::env_value("MUXLAYER_HOST", "AGENTGATE_HOST")
@@ -494,12 +505,9 @@ fn resolve_provider_api_key(cli_value: Option<&str>, use_env: bool) -> String {
     }
 }
 
-/// 启动 MuxLayer Agent Service：注册可用 Adapter、恢复持久化状态、监听本地 IPC。
+/// 启动 MuxLayer Agent Service：加载动态 Registry（含自动发现）、恢复持久化状态、监听本地 IPC。
 async fn cmd_agent_service(cli: &Cli, idle_timeout: u64) {
-    use agentgate_lib::agent_gateway::claude::ClaudeFactory;
-    use agentgate_lib::agent_gateway::codex::CodexFactory;
     use agentgate_lib::agent_gateway::ipc;
-    use std::sync::Arc;
 
     let db_dir = get_db_dir(cli);
     let paths = ipc::ServicePaths::new(&db_dir);
@@ -511,27 +519,6 @@ async fn cmd_agent_service(cli: &Cli, idle_timeout: u64) {
             std::process::exit(1);
         }
     };
-    let configured = match agentgate_lib::agent_gateway::settings::load(&db_dir) {
-        Ok(paths) => paths,
-        Err(e) => {
-            eprintln!("Failed to load Agent Gateway settings: {}", e.message);
-            std::process::exit(1);
-        }
-    };
-    let mut codex: Option<Arc<dyn agentgate_lib::agent_gateway::AdapterFactory>> = None;
-    let mut claude: Option<Arc<dyn agentgate_lib::agent_gateway::AdapterFactory>> = None;
-    match CodexFactory::discover(configured.codex_bin.clone()).await {
-        Ok(factory) => codex = Some(Arc::new(factory)),
-        Err(e) => eprintln!("Codex agent unavailable: {}", e.message),
-    }
-    match ClaudeFactory::discover(configured.claude_bin.clone()).await {
-        Ok(factory) => claude = Some(Arc::new(factory)),
-        Err(e) => eprintln!("Claude Code agent unavailable: {}", e.message),
-    }
-    if codex.is_none() && claude.is_none() {
-        eprintln!("No coding agent CLI available (Codex / Claude Code); nothing to serve.");
-        std::process::exit(1);
-    }
     let store = match ipc::open_store(&db_dir) {
         Ok(store) => store,
         Err(e) => {
@@ -539,13 +526,15 @@ async fn cmd_agent_service(cli: &Cli, idle_timeout: u64) {
             std::process::exit(1);
         }
     };
-    let service = match ipc::build_service(codex, claude, store).await {
+    let (service, registry) = match ipc::build_service_from_registry(&db_dir, store).await {
         Ok(service) => service,
         Err(e) => {
             eprintln!("Failed to start agent service: {}", e.message);
             std::process::exit(1);
         }
     };
+    let revision = registry.revision();
+    eprintln!("Agent service registry loaded (revision {revision}).");
     let idle = (idle_timeout > 0).then(|| std::time::Duration::from_secs(idle_timeout));
     match ipc::serve_owned(
         service,

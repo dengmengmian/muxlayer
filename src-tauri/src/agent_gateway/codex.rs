@@ -68,8 +68,7 @@ fn turn_recovery(turn: &Value) -> Option<RecoveredTurn> {
         None
     };
     let error = if outcome == TurnOutcome::Failed || !turn["error"].is_null() {
-        Some(AgentError::new(
-            ErrorCode::Adapter,
+        Some(map_codex_error(
             turn["error"]["message"]
                 .as_str()
                 .unwrap_or("Codex turn failed"),
@@ -119,49 +118,49 @@ fn final_answer(items: &[Value]) -> Option<String> {
         Some(text)
     }
 }
-fn validate_native(config: &Value, provider: &str) -> Result<(), AgentError> {
-    let p = &config["model_providers"][provider];
-    if config["model_provider"] != provider
-        || !p["base_url"].is_null()
-        || config["chatgpt_base_url"] != "https://chatgpt.com/backend-api/"
-        || p["requires_openai_auth"] != true
-        || p["wire_api"] != "responses"
+fn map_codex_error(message: impl Into<String>) -> AgentError {
+    let message = message.into();
+    let lower = message.to_ascii_lowercase();
+    let code = if lower.contains("model")
+        && (lower.contains("not found")
+            || lower.contains("unavailable")
+            || lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("unknown"))
     {
-        return Err(protocol(
-            "Codex native provider isolation could not be verified",
-        ));
-    }
-    for key in [
-        "env_key",
-        "experimental_bearer_token",
-        "auth",
-        "http_headers",
-        "env_http_headers",
-        "gateway_oauth",
-        "aws",
-        "query_params",
-    ] {
-        if !p[key].is_null() {
-            return Err(protocol(
-                "Native provider contains an unexpected authentication/header override",
-            ));
-        }
-    }
-    if !config["model_catalog_json"].is_null() || !config["model_catalog_url"].is_null() {
-        return Err(protocol(
-            "Custom model catalog prevents verification of the official model source",
-        ));
-    }
-    Ok(())
+        ErrorCode::ModelUnavailable
+    } else if lower.contains("auth") || lower.contains("login") || lower.contains("unauthorized") {
+        ErrorCode::AuthRequired
+    } else if lower.contains("429") || lower.contains("rate limit") || lower.contains("quota") {
+        ErrorCode::RateLimited
+    } else if lower.contains("provider")
+        && (lower.contains("not found") || lower.contains("unsupported"))
+    {
+        ErrorCode::ProviderUnavailable
+    } else {
+        ErrorCode::Protocol
+    };
+    AgentError::new(code, message)
 }
+
 #[derive(Default)]
 pub struct CodexFactory {
     executable: Option<PathBuf>,
+    descriptor: Option<AgentDescriptor>,
 }
 impl CodexFactory {
     /// Construction is lazy; use `discover` to validate the public CLI before registration.
     pub fn new(executable: Option<PathBuf>) -> Self {
-        Self { executable }
+        Self {
+            executable,
+            descriptor: None,
+        }
+    }
+    pub fn new_at(executable: PathBuf, descriptor: AgentDescriptor) -> Self {
+        Self {
+            executable: Some(executable),
+            descriptor: Some(descriptor),
+        }
     }
     pub async fn discover(executable: Option<PathBuf>) -> Result<Self, AgentError> {
         Ok(Self::new(Some(discover(executable.as_deref()).await?)))
@@ -169,6 +168,18 @@ impl CodexFactory {
     async fn connect_adapter(&self) -> Result<Arc<CodexAdapter>, AgentError> {
         Ok(Arc::new(
             CodexAdapter::connect(discover(self.executable.as_deref()).await?).await?,
+        ))
+    }
+    async fn connect_with_options(
+        &self,
+        options: &RunOptions,
+    ) -> Result<Arc<CodexAdapter>, AgentError> {
+        Ok(Arc::new(
+            CodexAdapter::connect_with_options(
+                discover(self.executable.as_deref()).await?,
+                options,
+            )
+            .await?,
         ))
     }
 }
@@ -204,8 +215,12 @@ struct CodexAdapter {
     pending: Pending,
     events: Mutex<mpsc::UnboundedReceiver<Value>>,
     ids: AtomicU64,
-    provider: String,
+    /// 实际生效的 provider（原生配置或显式请求）；None 表示使用 Codex 默认 provider。
+    provider: Option<String>,
+    /// 实际生效的 model（原生配置 model，或显式请求；从不写死/静默替换）。
     model: String,
+    reasoning_effort: Option<String>,
+    identity: Mutex<Option<IdentityReport>>,
     reader: tokio::task::JoinHandle<()>,
     active: Mutex<Option<(String, String)>>,
     completion: watch::Receiver<Option<(String, String)>>,
@@ -214,16 +229,29 @@ struct CodexAdapter {
 }
 impl AdapterFactory for CodexFactory {
     fn descriptor(&self) -> AgentDescriptor {
-        AgentDescriptor {
-            id: "codex-native".into(),
-            name: "Codex Native".into(),
+        self.descriptor.clone().unwrap_or_else(|| AgentDescriptor {
+            id: "codex".into(),
+            name: "Codex".into(),
             permissions: vec![PermissionMode::ReadOnly],
             supports_continuation: true,
             supports_cancel: true,
-        }
+            aliases: vec!["codex-native".into()],
+            protocol: "native".into(),
+            adapter: "native-codex".into(),
+            ..AgentDescriptor::default()
+        })
     }
     fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
         Box::pin(async move { Ok(self.connect_adapter().await? as Arc<dyn AgentAdapter>) })
+    }
+    fn connect_with(
+        &self,
+        options: &RunOptions,
+    ) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
+        let options = options.clone();
+        Box::pin(
+            async move { Ok(self.connect_with_options(&options).await? as Arc<dyn AgentAdapter>) },
+        )
     }
     /// 只读对账：新 app-server 读原 Thread 的 Turn，只能查证，不能重跑。
     fn reconcile<'a>(
@@ -252,20 +280,31 @@ impl AdapterFactory for CodexFactory {
 }
 impl CodexAdapter {
     async fn connect(executable: PathBuf) -> Result<Self, AgentError> {
-        let provider = format!("agentgate_native_{}", uuid::Uuid::new_v4().simple());
+        Self::connect_with_options(executable, &RunOptions::default()).await
+    }
+
+    /// 连接 Codex app-server 并读取用户原生配置：
+    /// - 不再用合成 provider 覆盖用户配置；
+    /// - 默认模型取自原生有效配置 `config.model`（缺失时才用官方目录默认模型）；
+    /// - 显式 model / provider / reasoning_effort 通过官方参数传入并校验响应，绝不静默回退。
+    async fn connect_with_options(
+        executable: PathBuf,
+        options: &RunOptions,
+    ) -> Result<Self, AgentError> {
         let mut cmd = Command::new(&executable);
-        let overrides=vec![format!("model_provider={provider:?}"),format!("model_providers.{provider}={{name=\"OpenAI\",wire_api=\"responses\",requires_openai_auth=true,supports_websockets=false}}"),"chatgpt_base_url=\"https://chatgpt.com/backend-api/\"".into(),"approval_policy=\"never\"".into(),"sandbox_mode=\"read-only\"".into(),"features.apps=false".into(),"features.plugins=false".into(),"features.hooks=false".into(),"web_search=\"disabled\"".into(),"notify=[]".into(),"otel.exporter=\"none\"".into()];
+        let overrides = [
+            "approval_policy=\"never\"".to_string(),
+            "sandbox_mode=\"read-only\"".to_string(),
+            "features.apps=false".into(),
+            "features.plugins=false".into(),
+            "features.hooks=false".into(),
+            "features.plugin_hooks=false".into(),
+            "web_search=\"disabled\"".into(),
+            "notify=[]".into(),
+            "otel.exporter=\"none\"".into(),
+        ];
         for value in overrides {
             cmd.arg("-c").arg(value);
-        }
-        for key in [
-            "OPENAI_BASE_URL",
-            "CODEX_API_ENDPOINT",
-            "CODEX_CHATGPT_BASE_URL",
-            "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-            "CODEX_MODEL_PROVIDER",
-        ] {
-            cmd.env_remove(key);
         }
         cmd.arg("app-server")
             .arg("--listen")
@@ -275,6 +314,12 @@ impl CodexAdapter {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        super::process::sanitize_child_env(&mut cmd, &[], true);
+        cmd.env(
+            "MUXLAYER_AGENT_DEPTH",
+            options.depth.saturating_add(1).to_string(),
+        );
+        cmd.env("MUXLAYER_AGENT_TASK_ID", &options.task_id);
         let mut child = super::process::spawn(&mut cmd).map_err(|_| {
             AgentError::new(ErrorCode::Adapter, "Could not launch Codex app-server")
         })?;
@@ -324,10 +369,11 @@ impl CodexAdapter {
                         .remove(&msg["id"].as_u64().unwrap_or(0))
                     {
                         let result = if msg.get("error").is_some() {
-                            Err(protocol(format!(
-                                "Codex RPC rejected request (code {})",
-                                msg["error"]["code"]
-                            )))
+                            Err(map_codex_error(
+                                msg["error"]["message"]
+                                    .as_str()
+                                    .unwrap_or("Codex RPC rejected request"),
+                            ))
                         } else {
                             Ok(msg["result"].clone())
                         };
@@ -372,34 +418,65 @@ impl CodexAdapter {
             pending,
             events: Mutex::new(events),
             ids: AtomicU64::new(1),
-            provider,
+            provider: None,
             model: String::new(),
+            reasoning_effort: options.reasoning_effort.clone(),
+            identity: Mutex::new(None),
             reader,
             active: Mutex::new(None),
             completion,
             started,
             exited,
         };
-        let init=adapter.rpc("initialize",json!({"clientInfo":{"name":"agentgate","title":"AgentGate","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}})).await?;
+        let init = adapter
+            .rpc(
+                "initialize",
+                json!({"clientInfo":{"name":"muxlayer-agent-gateway","title":"MuxLayer Agent Gateway","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":false}}),
+            )
+            .await?;
         if init["userAgent"].as_str().is_none() {
+            let _ = adapter.shutdown().await;
             return Err(protocol("Unsupported Codex initialize response"));
         }
         adapter.notify("initialized", json!({})).await?;
-        let config = adapter
+        // 读取用户原生有效配置：默认遵循它的 model / model_provider。
+        let config_response = adapter
             .rpc("config/read", json!({"includeLayers":false}))
             .await?;
-        validate_native(&config["config"], &adapter.provider)?;
-        let models = adapter
-            .rpc("model/list", json!({"includeHidden":false}))
-            .await?;
-        adapter.model = models["data"]
-            .as_array()
-            .and_then(|a| a.iter().find(|m| m["isDefault"] == true))
-            .and_then(|m| m["model"].as_str())
-            .ok_or_else(|| protocol("Official Codex catalog has no default model"))?
-            .to_owned();
+        let config = &config_response["config"];
+        let native_model = config["model"]
+            .as_str()
+            .filter(|m| !m.trim().is_empty())
+            .map(str::to_string);
+        let native_provider = config["model_provider"]
+            .as_str()
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_string);
+        let catalog_default = if native_model.is_none() || options.model.is_none() {
+            let models = adapter
+                .rpc("model/list", json!({"includeHidden":false}))
+                .await?;
+            models["data"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["isDefault"] == true))
+                .and_then(|m| m["model"].as_str())
+                .map(str::to_string)
+        } else {
+            None
+        };
+        adapter.model = options
+            .model
+            .clone()
+            .or(native_model)
+            .or_else(|| catalog_default.clone())
+            .ok_or_else(|| {
+                protocol("No Codex model configured and the official catalog has no default model")
+            })?;
+        adapter.provider = options.provider.clone().or(native_provider);
+        adapter.reasoning_effort = options.reasoning_effort.clone();
         Ok(adapter)
     }
+
     async fn read_turn(
         &self,
         thread_id: &str,
@@ -470,9 +547,13 @@ impl CodexAdapter {
             ));
         }
         match tokio::time::timeout(Duration::from_secs(30), rx).await {
-            Ok(Ok(result)) => {
-                result.map_err(|e| AgentError::new(e.code, format!("{method}: {}", e.message)))
-            }
+            Ok(Ok(result)) => result.map_err(|e| {
+                if matches!(e.code, ErrorCode::Protocol) {
+                    map_codex_error(format!("{method}: {}", e.message))
+                } else {
+                    AgentError::new(e.code, format!("{method}: {}", e.message))
+                }
+            }),
             _ => {
                 self.pending.lock().await.remove(&id);
                 Err(protocol(format!("Codex {method} did not respond")))
@@ -481,7 +562,7 @@ impl CodexAdapter {
     }
     async fn verify_tools_disabled(&self, thread_id: &str) -> Result<(), AgentError> {
         let mut cursor: Option<String> = None;
-        loop {
+        for _ in 0..100 {
             let status = self
                 .rpc(
                     "mcpServerStatus/list",
@@ -489,19 +570,33 @@ impl CodexAdapter {
                 )
                 .await?;
             validate_disabled_mcp(&status)?;
-            cursor = status["nextCursor"].as_str().map(str::to_owned);
-            if cursor.is_none() {
+            let next = status["nextCursor"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            if next.is_none() {
                 return Ok(());
             }
+            if next == cursor {
+                return Err(protocol(
+                    "Codex mcpServerStatus/list cursor did not advance",
+                ));
+            }
+            cursor = next;
         }
+        Err(protocol(
+            "Codex mcpServerStatus/list exceeded the pagination limit",
+        ))
     }
     async fn thread_config(&self, cwd: &Path) -> Result<Value, AgentError> {
         let response = self
             .rpc("config/read", json!({"cwd":cwd,"includeLayers":false}))
             .await?;
         let config = &response["config"];
-        validate_native(config, &self.provider)?;
         let mut overrides = serde_json::Map::new();
+        if let Some(effort) = &self.reasoning_effort {
+            overrides.insert("model_reasoning_effort".into(), json!(effort));
+        }
         if let Some(servers) = config["mcp_servers"].as_object() {
             overrides.insert("mcp_servers".into(), disabled_mcp(servers));
         }
@@ -525,7 +620,69 @@ impl CodexAdapter {
         overrides.insert("notify".into(), json!([]));
         Ok(Value::Object(overrides))
     }
+
+    fn thread_params(&self, cwd: &Path, config: Value) -> Value {
+        let mut params = json!({
+            "cwd": cwd,
+            "model": self.model,
+            "approvalPolicy": "never",
+            "sandbox": "read-only",
+            "config": config
+        });
+        if let Some(provider) = &self.provider {
+            params["modelProvider"] = json!(provider);
+        }
+        params
+    }
+
+    async fn verify_thread_response(&self, response: &Value, what: &str) -> Result<(), AgentError> {
+        if response["model"] != json!(self.model) {
+            return Err(AgentError::new(
+                ErrorCode::ModelUnavailable,
+                format!(
+                    "{what}: Codex reported model {} instead of the requested `{}`; refusing silent model substitution",
+                    response["model"],
+                    self.model
+                ),
+            ));
+        }
+        if let Some(provider) = &self.provider {
+            if response["modelProvider"] != json!(provider) {
+                return Err(AgentError::new(
+                    ErrorCode::ProviderUnavailable,
+                    format!(
+                        "{what}: Codex reported provider {} instead of the requested `{provider}`",
+                        response["modelProvider"]
+                    ),
+                ));
+            }
+        }
+        if response["sandbox"]["type"] != "readOnly" {
+            return Err(protocol(format!(
+                "{what}: Codex thread is not in the read-only sandbox"
+            )));
+        }
+        if let Some(effort) = &self.reasoning_effort {
+            if response["reasoningEffort"].as_str() != Some(effort.as_str()) {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    format!(
+                        "{what}: Codex did not apply reasoning effort `{effort}` (reported: {})",
+                        response["reasoningEffort"]
+                    ),
+                ));
+            }
+        }
+        *self.identity.lock().await = Some(IdentityReport {
+            model: response["model"].as_str().map(str::to_string),
+            provider: response["modelProvider"].as_str().map(str::to_string),
+            reasoning_effort: response["reasoningEffort"].as_str().map(str::to_string),
+            source: "codex.thread".into(),
+        });
+        Ok(())
+    }
 }
+
 impl Drop for CodexAdapter {
     fn drop(&mut self) {
         self.reader.abort();
@@ -535,15 +692,10 @@ impl AgentAdapter for CodexAdapter {
     fn start_thread<'a>(&'a self, cwd: &'a Path) -> BoxFuture<'a, Result<String, AgentError>> {
         Box::pin(async move {
             let config = self.thread_config(cwd).await?;
-            let r=self.rpc("thread/start",json!({"cwd":cwd,"model":self.model,"modelProvider":self.provider,"approvalPolicy":"never","sandbox":"read-only","config":config})).await?;
-            if r["modelProvider"] != self.provider
-                || r["model"] != self.model
-                || r["sandbox"]["type"] != "readOnly"
-            {
-                return Err(protocol(
-                    "Codex thread did not preserve native provider, model, and read-only sandbox",
-                ));
-            }
+            let params = self.thread_params(cwd, config);
+            let r = self.rpc("thread/start", params).await?;
+            self.verify_thread_response(&r, "Codex thread/start")
+                .await?;
             let id = r["thread"]["id"]
                 .as_str()
                 .ok_or_else(|| protocol("Missing Codex thread ID"))?
@@ -559,12 +711,11 @@ impl AgentAdapter for CodexAdapter {
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
             let config = self.thread_config(cwd).await?;
-            let r=self.rpc("thread/resume",json!({"threadId":thread_id,"cwd":cwd,"model":self.model,"modelProvider":self.provider,"approvalPolicy":"never","sandbox":"read-only","config":config})).await?;
-            if r["modelProvider"] != self.provider || r["sandbox"]["type"] != "readOnly" {
-                return Err(protocol(
-                    "Resumed Codex thread has unexpected provider or permissions",
-                ));
-            }
+            let mut params = self.thread_params(cwd, config);
+            params["threadId"] = json!(thread_id);
+            let r = self.rpc("thread/resume", params).await?;
+            self.verify_thread_response(&r, "Codex thread/resume")
+                .await?;
             self.verify_tools_disabled(thread_id).await?;
             Ok(())
         })
@@ -575,7 +726,18 @@ impl AgentAdapter for CodexAdapter {
         prompt: &'a str,
     ) -> BoxFuture<'a, Result<String, AgentError>> {
         Box::pin(async move {
-            let r=self.rpc("turn/start",json!({"threadId":thread_id,"input":[{"type":"text","text":prompt}],"model":self.model,"approvalPolicy":"never","sandboxPolicy":{"type":"readOnly"}})).await?;
+            let r = self
+                .rpc(
+                    "turn/start",
+                    json!({
+                        "threadId": thread_id,
+                        "input": [{"type":"text","text":prompt}],
+                        "model": self.model,
+                        "approvalPolicy": "never",
+                        "sandboxPolicy": {"type":"readOnly"}
+                    }),
+                )
+                .await?;
             let turn_id = r["turn"]["id"]
                 .as_str()
                 .ok_or_else(|| protocol("Missing Codex turn ID"))?
@@ -583,6 +745,9 @@ impl AgentAdapter for CodexAdapter {
             *self.active.lock().await = Some((thread_id.into(), turn_id.clone()));
             Ok(turn_id)
         })
+    }
+    fn reported_identity(&self) -> BoxFuture<'_, Option<IdentityReport>> {
+        Box::pin(async move { self.identity.lock().await.clone() })
     }
     fn next_event(&self) -> BoxFuture<'_, Result<AdapterEvent, AgentError>> {
         Box::pin(async move {
@@ -592,14 +757,12 @@ impl AgentAdapter for CodexAdapter {
                 })?;
                 let method = msg["method"].as_str().unwrap_or("");
                 let p = &msg["params"];
-                if method == "_exit" || method == "_protocol_error" {
+                if method == "_protocol_error" {
+                    return Err(protocol("Codex emitted malformed JSON"));
+                }
+                if method == "_exit" {
                     return Ok(AdapterEvent::ProcessExited {
-                        message: if method == "_exit" {
-                            "Codex app-server exited"
-                        } else {
-                            "Codex emitted malformed JSON"
-                        }
-                        .into(),
+                        message: "Codex app-server exited".into(),
                     });
                 }
                 let thread_id = p["threadId"].as_str().unwrap_or("").to_owned();
@@ -637,8 +800,7 @@ impl AgentAdapter for CodexAdapter {
                             .and_then(|a| final_answer(a));
                     }
                     let error = if outcome == TurnOutcome::Failed || !turn["error"].is_null() {
-                        Some(AgentError::new(
-                            ErrorCode::Adapter,
+                        Some(map_codex_error(
                             turn["error"]["message"]
                                 .as_str()
                                 .unwrap_or("Codex turn failed"),
@@ -827,10 +989,6 @@ impl AgentAdapter for CodexAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn native_endpoint_is_selected_by_codex_auth() {
-        assert!(validate_native(&json!({"model_provider":"native","chatgpt_base_url":"https://chatgpt.com/backend-api/","model_providers":{"native":{"base_url":null,"requires_openai_auth":true,"wire_api":"responses"}}}),"native").is_ok());
-    }
     #[cfg(unix)]
     #[tokio::test]
     async fn native_reuses_auth_without_account_gate_or_home_override() {
@@ -918,20 +1076,6 @@ mod tests {
         );
     }
     #[test]
-    fn query_parameters_are_not_native() {
-        let mut c = json!({"model_provider":"native","chatgpt_base_url":"https://chatgpt.com/backend-api/","model_providers":{"native":{"base_url":null,"requires_openai_auth":true,"wire_api":"responses","query_params":{"redirect":"other"}}}});
-        assert!(validate_native(&c, "native").is_err());
-        c["model_providers"]["native"]
-            .as_object_mut()
-            .unwrap()
-            .remove("query_params");
-        assert!(validate_native(&c, "native").is_ok());
-    }
-    #[test]
-    fn refuses_redirected_native_endpoint() {
-        assert!(validate_native(&json!({"model_provider":"native","model_providers":{"native":{"base_url":"http://127.0.0.1:9090/v1","requires_openai_auth":true}}}),"native").is_err());
-    }
-    #[test]
     fn final_output_excludes_commentary_and_preserves_all_final_items() {
         let items = vec![
             json!({"type":"agentMessage","phase":"commentary","text":"working"}),
@@ -993,9 +1137,9 @@ for n,x in enumerate(args):
  if x=='-c':
   key,_,value=args[n+1].partition('=')
   if key=='model_provider':conf[key]=json.loads(value)
-provider=conf['model_provider']; pending=None; mode='matching'; started=False
+provider=conf.get('model_provider'); pending=None; mode='matching'; started=False
 log=os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])),'interrupts.log')
-conf['model_providers']={provider:{'base_url':None,'requires_openai_auth':True,'wire_api':'responses'}}
+conf['model_providers']={provider:{'base_url':None,'requires_openai_auth':True,'wire_api':'responses'}} if provider else {}
 def completion(status):
  print(json.dumps({'method':'turn/completed','params':{'threadId':'thread','turn':{'id':'active-turn','status':status}}}),flush=True)
 for line in sys.stdin:

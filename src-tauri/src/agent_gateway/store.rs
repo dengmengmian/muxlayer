@@ -29,6 +29,51 @@ pub trait TaskStore: Send + Sync {
     fn session(&self, session_id: &str) -> Result<Option<SessionRecord>, AgentError>;
     /// 全量装载（服务启动恢复用），按创建顺序返回。
     fn load(&self) -> Result<(Vec<SessionRecord>, Vec<TaskRecord>), AgentError>;
+
+    // ---- R0 追加能力：默认实现让旧测试 double 无需改动 ----
+    /// 追加一条持久化事件；`seq == 0` 时由存储分配下一个 task 内单调序号。
+    fn append_event(&self, event: &AgentEventRecord) -> Result<AgentEventRecord, AgentError> {
+        Ok(event.clone())
+    }
+    fn events(
+        &self,
+        task_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<AgentEventRecord>, AgentError> {
+        let _ = (task_id, after_seq, limit);
+        Ok(Vec::new())
+    }
+    fn max_event_seq(&self, task_id: &str) -> Result<u64, AgentError> {
+        let _ = task_id;
+        Ok(0)
+    }
+    fn request(&self, request_id: &str) -> Result<Option<RequestRecord>, AgentError> {
+        let _ = request_id;
+        Ok(None)
+    }
+    fn save_request(&self, record: &RequestRecord) -> Result<(), AgentError> {
+        let _ = record;
+        Ok(())
+    }
+    fn registry_state(&self, agent_id: &str) -> Result<Option<RegistryAgentState>, AgentError> {
+        let _ = agent_id;
+        Ok(None)
+    }
+    fn registry_states(&self) -> Result<Vec<RegistryAgentState>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn set_registry_state(&self, state: &RegistryAgentState) -> Result<(), AgentError> {
+        let _ = state;
+        Ok(())
+    }
+    fn discovery_cache(&self) -> Result<Vec<DiscoveryCacheRecord>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn save_discovery_cache(&self, records: &[DiscoveryCacheRecord]) -> Result<(), AgentError> {
+        let _ = records;
+        Ok(())
+    }
 }
 
 fn now() -> String {
@@ -108,17 +153,37 @@ fn decode_error(raw: Option<String>) -> Result<Option<AgentError>, AgentError> {
     }
 }
 
+fn encode_identity(identity: &Option<IdentityRecord>) -> Result<Option<String>, AgentError> {
+    match identity {
+        Some(identity) => serde_json::to_string(identity)
+            .map(Some)
+            .map_err(|e| store_error("encode identity", e)),
+        None => Ok(None),
+    }
+}
+
+fn decode_identity(raw: Option<String>) -> Result<Option<IdentityRecord>, AgentError> {
+    match raw {
+        Some(raw) if !raw.is_empty() => {
+            serde_json::from_str(&raw).map_err(|e| store_error("decode identity", e))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// 共享的列写入逻辑；`insert` 与 `update` 的列集合完全一致，避免两条路径漂移。
 fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), AgentError> {
     let error_json = encode_error(&task.error)?;
     let events_json = encode_events(&task.events)?;
+    let identity_json = encode_identity(&task.identity)?;
     let updated = now();
     if insert {
         conn.execute(
             "INSERT INTO agent_tasks (task_id, session_id, provider_turn_id, status, prompt,
                  final_answer, error_json, events_json, cancel_requested, created_at, updated_at,
-                 completed_at, started_at, timeout_secs)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                 completed_at, started_at, timeout_secs, run_id, request_id, profile_id, model,
+                 provider, reasoning_effort, caller, caller_depth, identity_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![
                 task.task_id,
                 task.session_id,
@@ -134,6 +199,15 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 task.finished_at,
                 task.started_at,
                 task.timeout_secs.map(|secs| secs as i64),
+                task.run_id,
+                task.request_id,
+                task.profile_id,
+                task.model,
+                task.provider,
+                task.reasoning_effort,
+                task.caller,
+                task.caller_depth.map(|d| d as i64),
+                identity_json,
             ],
         )
         .map_err(|e| store_error("insert task", e))?;
@@ -141,7 +215,9 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
         conn.execute(
             "UPDATE agent_tasks SET provider_turn_id=?2, status=?3, prompt=?4, final_answer=?5,
                  error_json=?6, events_json=?7, cancel_requested=?8, updated_at=?9, completed_at=?10,
-                 started_at=?11
+                 started_at=?11, timeout_secs=?12, run_id=?13, request_id=?14, profile_id=?15,
+                 model=?16, provider=?17, reasoning_effort=?18, caller=?19, caller_depth=?20,
+                 identity_json=?21
              WHERE task_id=?1",
             params![
                 task.task_id,
@@ -155,6 +231,16 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 updated,
                 task.finished_at,
                 task.started_at,
+                task.timeout_secs.map(|secs| secs as i64),
+                task.run_id,
+                task.request_id,
+                task.profile_id,
+                task.model,
+                task.provider,
+                task.reasoning_effort,
+                task.caller,
+                task.caller_depth.map(|d| d as i64),
+                identity_json,
             ],
         )
         .map_err(|e| store_error("update task", e))?;
@@ -172,8 +258,9 @@ fn write_session(
     if insert {
         conn.execute(
             "INSERT INTO agent_sessions (session_id, agent, provider_session_id, cwd, mode,
-                 active_task_id, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                 active_task_id, created_at, updated_at, installation_id, adapter_id, profile_id,
+                 model, provider, reasoning_effort)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
             params![
                 session.session_id,
                 session.agent,
@@ -183,13 +270,21 @@ fn write_session(
                 session.active_task_id,
                 session.created_at,
                 updated,
+                session.installation_id,
+                session.adapter_id,
+                session.profile_id,
+                session.model,
+                session.provider,
+                session.reasoning_effort,
             ],
         )
         .map_err(|e| store_error("insert session", e))?;
     } else {
         conn.execute(
             "UPDATE agent_sessions SET agent=?2, provider_session_id=?3, cwd=?4, mode=?5,
-                 active_task_id=?6, updated_at=?7 WHERE session_id=?1",
+                 active_task_id=?6, updated_at=?7, installation_id=?8, adapter_id=?9, profile_id=?10,
+                 model=?11, provider=?12, reasoning_effort=?13
+             WHERE session_id=?1",
             params![
                 session.session_id,
                 session.agent,
@@ -198,6 +293,12 @@ fn write_session(
                 mode_str(session.permission),
                 session.active_task_id,
                 updated,
+                session.installation_id,
+                session.adapter_id,
+                session.profile_id,
+                session.model,
+                session.provider,
+                session.reasoning_effort,
             ],
         )
         .map_err(|e| store_error("update session", e))?;
@@ -217,6 +318,11 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         active_task_id: row.get("active_task_id")?,
         task_ids: vec![],
         created_at: row.get("created_at")?,
+        installation_id: added_column(row, "installation_id")?,
+        adapter_id: added_column(row, "adapter_id")?,
+        profile_id: added_column(row, "profile_id")?,
+
+        ..Default::default()
     })
 }
 
@@ -341,6 +447,15 @@ fn read_task(row: &rusqlite::Row<'_>, thread_id: Option<String>) -> rusqlite::Re
         finished_at: row.get("completed_at")?,
         started_at: added_column(row, "started_at")?,
         timeout_secs: added_column::<i64>(row, "timeout_secs")?.map(|secs| secs.max(0) as u64),
+        run_id: added_column(row, "run_id")?.unwrap_or_default(),
+        request_id: added_column(row, "request_id")?,
+        profile_id: added_column(row, "profile_id")?,
+        model: added_column(row, "model")?,
+        provider: added_column(row, "provider")?,
+        reasoning_effort: added_column(row, "reasoning_effort")?,
+        caller: added_column(row, "caller")?,
+        caller_depth: added_column::<i64>(row, "caller_depth")?.map(|d| d.max(0) as u32),
+        identity: decode_identity(added_column(row, "identity_json")?).map_err(to_sql_error)?,
     })
 }
 
@@ -493,6 +608,255 @@ impl TaskStore for SqliteStore {
         }
         Ok((sessions, tasks))
     }
+
+    fn append_event(&self, event: &AgentEventRecord) -> Result<AgentEventRecord, AgentError> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| store_error("begin event tx", e))?;
+        let next_seq: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM agent_events WHERE task_id=?1",
+                params![event.task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| store_error("next event seq", e))?;
+        let seq = if event.seq == 0 {
+            next_seq.max(1) as u64
+        } else {
+            // 调用方明确指定序号：使用 MAX(现有序号)+1 保证单调，避免主键/唯一键冲突。
+            next_seq.max(event.seq as i64) as u64
+        };
+        let mut stored = event.clone();
+        stored.seq = seq;
+        if stored.event_id.is_empty() {
+            stored.event_id = uuid::Uuid::new_v4().to_string();
+        }
+        if stored.ts.is_empty() {
+            stored.ts = now();
+        }
+        let payload = serde_json::to_string(&stored.payload)
+            .map_err(|e| store_error("encode event payload", e))?;
+        tx.execute(
+            "INSERT INTO agent_events (event_id, task_id, session_id, run_id, seq, ts, kind,
+                 payload_json, source, truncated)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![
+                stored.event_id,
+                stored.task_id,
+                stored.session_id,
+                stored.run_id,
+                stored.seq as i64,
+                stored.ts,
+                stored.kind,
+                payload,
+                stored.source,
+                stored.truncated as i64,
+            ],
+        )
+        .map_err(|e| store_error("insert event", e))?;
+        tx.commit().map_err(|e| store_error("commit event tx", e))?;
+        Ok(stored)
+    }
+
+    fn events(
+        &self,
+        task_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<AgentEventRecord>, AgentError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT event_id, task_id, session_id, run_id, seq, ts, kind, payload_json,
+                        source, truncated
+                   FROM agent_events WHERE task_id=?1 AND seq>?2 ORDER BY seq ASC LIMIT ?3",
+            )
+            .map_err(|e| store_error("prepare events", e))?;
+        let rows = stmt
+            .query_map(params![task_id, after_seq as i64, limit as i64], read_event)
+            .map_err(|e| store_error("query events", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read events", e))
+    }
+
+    fn max_event_seq(&self, task_id: &str) -> Result<u64, AgentError> {
+        let conn = self.conn()?;
+        let seq: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM agent_events WHERE task_id=?1",
+                params![task_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| store_error("max event seq", e))?;
+        Ok(seq.max(0) as u64)
+    }
+
+    fn request(&self, request_id: &str) -> Result<Option<RequestRecord>, AgentError> {
+        let conn = self.conn()?;
+        conn.query_row(
+            "SELECT request_id, task_id, session_id, fingerprint, created_at
+               FROM agent_requests WHERE request_id=?1",
+            params![request_id],
+            |row| {
+                Ok(RequestRecord {
+                    request_id: row.get(0)?,
+                    task_id: row.get(1)?,
+                    session_id: row.get(2)?,
+                    fingerprint: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| store_error("read request", e))
+    }
+
+    fn save_request(&self, record: &RequestRecord) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT OR IGNORE INTO agent_requests (request_id, task_id, session_id, fingerprint, created_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                record.request_id,
+                record.task_id,
+                record.session_id,
+                record.fingerprint,
+                record.created_at
+            ],
+        )
+        .map_err(|e| store_error("save request", e))?;
+        Ok(())
+    }
+
+    fn registry_state(&self, agent_id: &str) -> Result<Option<RegistryAgentState>, AgentError> {
+        let states = self.registry_states()?;
+        Ok(states.into_iter().find(|s| s.agent_id == agent_id))
+    }
+
+    fn registry_states(&self) -> Result<Vec<RegistryAgentState>, AgentError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT agent_id, enabled, trusted_sha256, trusted_at, updated_at
+                   FROM agent_registry_state ORDER BY agent_id",
+            )
+            .map_err(|e| store_error("prepare registry states", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(RegistryAgentState {
+                    agent_id: row.get(0)?,
+                    enabled: row.get::<_, i64>(1)? != 0,
+                    trusted_sha256: row.get(2)?,
+                    trusted_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })
+            .map_err(|e| store_error("query registry states", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read registry states", e))
+    }
+
+    fn set_registry_state(&self, state: &RegistryAgentState) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_registry_state
+                (agent_id, enabled, trusted_sha256, trusted_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![
+                state.agent_id,
+                state.enabled as i64,
+                state.trusted_sha256,
+                state.trusted_at,
+                state.updated_at
+            ],
+        )
+        .map_err(|e| store_error("save registry state", e))?;
+        Ok(())
+    }
+
+    fn discovery_cache(&self) -> Result<Vec<DiscoveryCacheRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_discovery_cache'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect discovery cache", e))?
+            .is_some();
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT agent_id, status, path, realpath, version, source, error, probed_at
+                   FROM agent_discovery_cache ORDER BY agent_id",
+            )
+            .map_err(|e| store_error("prepare discovery cache", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(DiscoveryCacheRecord {
+                    agent_id: row.get(0)?,
+                    status: row.get(1)?,
+                    path: row.get(2)?,
+                    realpath: row.get(3)?,
+                    version: row.get(4)?,
+                    source: row.get(5)?,
+                    error: row.get(6)?,
+                    probed_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| store_error("query discovery cache", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read discovery cache", e))
+    }
+
+    fn save_discovery_cache(&self, records: &[DiscoveryCacheRecord]) -> Result<(), AgentError> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| store_error("begin discovery cache tx", e))?;
+        for record in records {
+            tx.execute(
+                "INSERT OR REPLACE INTO agent_discovery_cache
+                    (agent_id, status, path, realpath, version, source, error, probed_at)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    record.agent_id,
+                    record.status,
+                    record.path,
+                    record.realpath,
+                    record.version,
+                    record.source,
+                    record.error,
+                    record.probed_at
+                ],
+            )
+            .map_err(|e| store_error("save discovery cache", e))?;
+        }
+        tx.commit()
+            .map_err(|e| store_error("commit discovery cache tx", e))
+    }
+}
+
+fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentEventRecord> {
+    let payload_json: String = row.get("payload_json")?;
+    let payload = serde_json::from_str(&payload_json)
+        .map_err(|e| to_sql_error(store_error("decode event payload", e)))?;
+    Ok(AgentEventRecord {
+        event_id: row.get("event_id")?,
+        task_id: row.get("task_id")?,
+        session_id: row.get("session_id")?,
+        run_id: row.get("run_id")?,
+        seq: row.get::<_, i64>("seq")?.max(0) as u64,
+        ts: row.get("ts")?,
+        kind: row.get("kind")?,
+        payload,
+        source: row.get("source")?,
+        truncated: row.get::<_, i64>("truncated")? != 0,
+    })
 }
 
 /// 纯内存实现：用于 `AgentService::new` 与单元测试。生产服务必须使用 SqliteStore。
@@ -500,6 +864,10 @@ impl TaskStore for SqliteStore {
 pub struct MemoryStore {
     sessions: Mutex<HashMap<String, SessionRecord>>,
     tasks: Mutex<HashMap<String, TaskRecord>>,
+    events: Mutex<Vec<AgentEventRecord>>,
+    requests: Mutex<HashMap<String, RequestRecord>>,
+    registry_states: Mutex<HashMap<String, RegistryAgentState>>,
+    discovery_cache: Mutex<HashMap<String, DiscoveryCacheRecord>>,
 }
 
 impl MemoryStore {
@@ -563,6 +931,112 @@ impl TaskStore for MemoryStore {
         }
         Ok((sessions, tasks))
     }
+
+    fn append_event(&self, event: &AgentEventRecord) -> Result<AgentEventRecord, AgentError> {
+        let mut events = self.events.lock().unwrap();
+        let max_seq = events
+            .iter()
+            .filter(|e| e.task_id == event.task_id)
+            .map(|e| e.seq)
+            .max()
+            .unwrap_or(0);
+        let mut stored = event.clone();
+        stored.seq = if event.seq == 0 {
+            max_seq + 1
+        } else {
+            max_seq.max(event.seq)
+        };
+        if stored.event_id.is_empty() {
+            stored.event_id = uuid::Uuid::new_v4().to_string();
+        }
+        if stored.ts.is_empty() {
+            stored.ts = now();
+        }
+        events.push(stored.clone());
+        Ok(stored)
+    }
+
+    fn events(
+        &self,
+        task_id: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<Vec<AgentEventRecord>, AgentError> {
+        let events = self.events.lock().unwrap();
+        let mut found: Vec<_> = events
+            .iter()
+            .filter(|e| e.task_id == task_id && e.seq > after_seq)
+            .cloned()
+            .collect();
+        found.sort_by_key(|e| e.seq);
+        found.truncate(limit);
+        Ok(found)
+    }
+
+    fn max_event_seq(&self, task_id: &str) -> Result<u64, AgentError> {
+        Ok(self
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.task_id == task_id)
+            .map(|e| e.seq)
+            .max()
+            .unwrap_or(0))
+    }
+
+    fn request(&self, request_id: &str) -> Result<Option<RequestRecord>, AgentError> {
+        Ok(self.requests.lock().unwrap().get(request_id).cloned())
+    }
+
+    fn save_request(&self, record: &RequestRecord) -> Result<(), AgentError> {
+        self.requests
+            .lock()
+            .unwrap()
+            .entry(record.request_id.clone())
+            .or_insert_with(|| record.clone());
+        Ok(())
+    }
+
+    fn registry_state(&self, agent_id: &str) -> Result<Option<RegistryAgentState>, AgentError> {
+        Ok(self.registry_states.lock().unwrap().get(agent_id).cloned())
+    }
+
+    fn registry_states(&self) -> Result<Vec<RegistryAgentState>, AgentError> {
+        Ok(self
+            .registry_states
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    fn set_registry_state(&self, state: &RegistryAgentState) -> Result<(), AgentError> {
+        self.registry_states
+            .lock()
+            .unwrap()
+            .insert(state.agent_id.clone(), state.clone());
+        Ok(())
+    }
+
+    fn discovery_cache(&self) -> Result<Vec<DiscoveryCacheRecord>, AgentError> {
+        Ok(self
+            .discovery_cache
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect())
+    }
+
+    fn save_discovery_cache(&self, records: &[DiscoveryCacheRecord]) -> Result<(), AgentError> {
+        let mut cache = self.discovery_cache.lock().unwrap();
+        for record in records {
+            cache.insert(record.agent_id.clone(), record.clone());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -583,6 +1057,8 @@ mod tests {
             active_task_id: None,
             task_ids: vec![],
             created_at: "2026-01-01T00:00:00Z".into(),
+
+            ..Default::default()
         }
     }
 
@@ -602,6 +1078,8 @@ mod tests {
             started_at: None,
             timeout_secs: None,
             finished_at: None,
+
+            ..Default::default()
         }
     }
 

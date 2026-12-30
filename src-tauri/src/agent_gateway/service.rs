@@ -2,21 +2,41 @@
 //! adapters, workers, locks, channels and JoinHandles must never be persisted.
 //! SQLite (see `store.rs`) is the single source of truth for Task / Session state.
 use super::protocol::*;
+use super::registry::{AgentProvider, RegistryRuntime, ResolvedAgent, MAX_RECURSION_DEPTH};
 use super::store::{MemoryStore, TaskStore};
+use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
+
+pub const MAX_WAIT_SECS: u64 = 45;
+pub const MAX_EVENTS_WAIT_MS: u64 = 30_000;
+pub const MAX_EVENT_PAGE: u32 = 500;
+pub const DEFAULT_EVENT_PAGE: u32 = 100;
+const MAX_PROMPT_BYTES: usize = 1024 * 1024;
+const MAX_LEGACY_MEMORY_EVENTS: usize = 2000;
+const MAX_PERSISTED_EVENTS_PER_TASK: u32 = 10_000;
 
 pub struct AgentService {
     inner: Arc<Inner>,
 }
 struct Inner {
-    factories: HashMap<String, Arc<dyn AdapterFactory>>,
+    provider: Arc<dyn AgentProvider>,
+    registry: Option<Arc<RegistryRuntime>>,
     store: Arc<dyn TaskStore>,
     state: Mutex<State>,
+    data_dir: PathBuf,
+    /// 串行化幂等检查 + 提交，避免相同 request_id 并发创建多个任务。
+    idempotency: Mutex<()>,
+    /// 单调递增的变更通知：任务提交/运行/事件/终态都会 bump。
+    /// 供 agent_wait / agent_events 做事件驱动等待，不轮询数据库。
+    changes: watch::Sender<u64>,
 }
 #[derive(Default)]
 struct State {
@@ -31,6 +51,9 @@ struct State {
     workers: Vec<JoinHandle<()>>,
     /// 重启时被判定为 `interrupted` 但可以继续用官方协议对账的任务。
     pending_reconcile: Vec<String>,
+    /// 每个 task 的事件序号高水位与计数（持久化失败不阻断任务）。
+    event_seq: HashMap<String, u64>,
+    event_count: HashMap<String, u32>,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -58,12 +81,17 @@ fn now() -> String {
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
-fn error(code: ErrorCode, message: &str) -> AgentError {
+fn error(code: ErrorCode, message: impl Into<String>) -> AgentError {
     AgentError::new(code, message)
 }
 fn validate_prompt(prompt: &str) -> Result<(), AgentError> {
     if prompt.trim().is_empty() {
         Err(error(ErrorCode::InvalidRequest, "prompt must not be empty"))
+    } else if prompt.len() > MAX_PROMPT_BYTES {
+        Err(error(
+            ErrorCode::InvalidRequest,
+            format!("prompt exceeds {MAX_PROMPT_BYTES} bytes"),
+        ))
     } else {
         Ok(())
     }
@@ -78,7 +106,144 @@ fn validate_timeout(timeout_secs: Option<u64>) -> Result<(), AgentError> {
         _ => Ok(()),
     }
 }
+fn validate_request_id(request_id: Option<&str>) -> Result<(), AgentError> {
+    if let Some(request_id) = request_id {
+        if request_id.is_empty()
+            || request_id.len() > 128
+            || request_id
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(error(
+                ErrorCode::InvalidRequest,
+                "request_id must be 1..=128 non-whitespace characters",
+            ));
+        }
+    }
+    Ok(())
+}
+fn validate_selection_value(label: &str, value: Option<&str>) -> Result<(), AgentError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    if value.is_empty()
+        || value.len() > 200
+        || value.starts_with('-')
+        || !value.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | ':' | '@' | '+')
+        })
+    {
+        return Err(error(
+            ErrorCode::InvalidRequest,
+            format!(
+                "{label} must be 1..=200 characters of [A-Za-z0-9._/:@+-] and must not start with '-'"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 const RESTART_REASON: &str = "service restarted before the task reached a terminal state; provider execution state is unknown until reconciled";
+
+fn bump(inner: &Inner) {
+    inner.changes.send_modify(|rev| *rev = rev.wrapping_add(1));
+}
+
+fn fingerprint(parts: &Value) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.to_string().hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn identity_record(
+    requested_model: Option<&str>,
+    requested_provider: Option<&str>,
+    requested_effort: Option<&str>,
+    profile: Option<&str>,
+    resolved_model: Option<&str>,
+    resolved_provider: Option<&str>,
+    resolved_effort: Option<&str>,
+) -> IdentityRecord {
+    let mut requested = Map::new();
+    if let Some(profile) = profile {
+        requested.insert("profile".into(), json!(profile));
+    }
+    if let Some(model) = requested_model {
+        requested.insert("model".into(), json!(model));
+    }
+    if let Some(provider) = requested_provider {
+        requested.insert("provider".into(), json!(provider));
+    }
+    if let Some(effort) = requested_effort {
+        requested.insert("reasoning_effort".into(), json!(effort));
+    }
+    let mut resolved = Map::new();
+    if let Some(model) = resolved_model {
+        resolved.insert("model".into(), json!(model));
+    }
+    if let Some(provider) = resolved_provider {
+        resolved.insert("provider".into(), json!(provider));
+    }
+    if let Some(effort) = resolved_effort {
+        resolved.insert("reasoning_effort".into(), json!(effort));
+    }
+    resolved.insert(
+        "mode".into(),
+        json!(if requested.is_empty() {
+            "native_config"
+        } else {
+            "explicit"
+        }),
+    );
+    IdentityRecord {
+        requested: Value::Object(requested),
+        resolved: Value::Object(resolved),
+        reported: json!({}),
+        verification: "unverified".into(),
+    }
+}
+
+fn apply_identity_report(task: &mut TaskRecord, report: Option<IdentityReport>) {
+    let Some(identity) = task.identity.as_mut() else {
+        return;
+    };
+    let Some(report) = report else {
+        return;
+    };
+    let mut reported = Map::new();
+    if let Some(model) = &report.model {
+        reported.insert("model".into(), json!(model));
+    }
+    if let Some(provider) = &report.provider {
+        reported.insert("provider".into(), json!(provider));
+    }
+    if let Some(effort) = &report.reasoning_effort {
+        reported.insert("reasoning_effort".into(), json!(effort));
+    }
+    reported.insert("source".into(), json!(report.source));
+    identity.reported = Value::Object(reported);
+    let requested_model = identity
+        .requested
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let resolved_model = identity
+        .resolved
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(expected) = requested_model.or(resolved_model) {
+        identity.verification = match report.model.as_deref() {
+            Some(actual) if actual == expected => "verified".into(),
+            Some(_) => "mismatch".into(),
+            None => "unverified".into(),
+        };
+    } else if report.model.is_some() {
+        identity.verification = "native_config".into();
+    } else {
+        identity.verification = "unverified".into();
+    }
+}
 
 impl AgentService {
     /// Must be used inside a Tokio runtime. Register only factories whose executable
@@ -95,34 +260,49 @@ impl AgentService {
         factories: Vec<Arc<dyn AdapterFactory>>,
         store: Arc<dyn TaskStore>,
     ) -> Result<Self, AgentError> {
-        let service = Self::build(factories, store)?;
+        let provider = StaticProvider::new(factories)?;
+        Self::build(
+            provider,
+            None,
+            store,
+            std::env::temp_dir().join("muxlayer-agent-gateway"),
+        )
+    }
+
+    /// 生产入口：动态 Registry + SQLite。
+    pub fn with_registry(
+        registry: Arc<RegistryRuntime>,
+        store: Arc<dyn TaskStore>,
+    ) -> Result<Self, AgentError> {
+        let data_dir = registry.data_dir().to_path_buf();
+        let provider: Arc<dyn AgentProvider> = registry.clone();
+        Self::build(provider, Some(registry), store, data_dir)
+    }
+
+    fn build(
+        provider: Arc<dyn AgentProvider>,
+        registry: Option<Arc<RegistryRuntime>>,
+        store: Arc<dyn TaskStore>,
+        data_dir: PathBuf,
+    ) -> Result<Self, AgentError> {
+        let (changes, _) = watch::channel(0u64);
+        let service = Self {
+            inner: Arc::new(Inner {
+                provider,
+                registry,
+                store,
+                state: Mutex::new(State::default()),
+                data_dir,
+                idempotency: Mutex::new(()),
+                changes,
+            }),
+        };
         service.load_persisted_state()?;
         Ok(service)
     }
 
-    fn build(
-        factories: Vec<Arc<dyn AdapterFactory>>,
-        store: Arc<dyn TaskStore>,
-    ) -> Result<Self, AgentError> {
-        let mut registered = HashMap::new();
-        for factory in factories {
-            let descriptor = factory.descriptor();
-            if descriptor.id.trim().is_empty()
-                || registered.insert(descriptor.id, factory).is_some()
-            {
-                return Err(error(
-                    ErrorCode::InvalidRequest,
-                    "empty or duplicate agent id",
-                ));
-            }
-        }
-        Ok(Self {
-            inner: Arc::new(Inner {
-                factories: registered,
-                store,
-                state: Mutex::new(State::default()),
-            }),
-        })
+    pub fn registry(&self) -> Option<Arc<RegistryRuntime>> {
+        self.inner.registry.clone()
     }
 
     /// 启动恢复：装载持久化状态，并把重启时仍未终态的任务降为 `interrupted`。
@@ -167,8 +347,14 @@ impl AgentService {
             {
                 state.pending_reconcile.push(task.task_id.clone());
             }
+            let seq = self.inner.store.max_event_seq(&task.task_id).unwrap_or(0);
+            state.event_seq.insert(task.task_id.clone(), seq);
+            state
+                .event_count
+                .insert(task.task_id.clone(), seq.min(u32::MAX as u64) as u32);
             state.tasks.insert(task.task_id.clone(), task);
         }
+        bump(&self.inner);
         Ok(())
     }
 
@@ -194,8 +380,32 @@ impl AgentService {
                 else {
                     continue;
                 };
-                let agent = state.sessions[&task.session_id].record.agent.clone();
-                let Some(factory) = self.inner.factories.get(&agent).cloned() else {
+                let agent = session.agent.clone();
+                let canonical = self
+                    .inner
+                    .provider
+                    .canonical_id(&agent)
+                    .unwrap_or(agent.clone());
+                let options = RunOptions {
+                    agent_id: canonical.clone(),
+                    task_id: task_id.clone(),
+                    thread_id: session.thread_id.clone(),
+                    cwd: session.cwd.clone(),
+                    model: task.model.clone().or_else(|| session.model.clone()),
+                    provider: task.provider.clone().or_else(|| session.provider.clone()),
+                    reasoning_effort: task
+                        .reasoning_effort
+                        .clone()
+                        .or_else(|| session.reasoning_effort.clone()),
+                    session_dir: self
+                        .inner
+                        .data_dir
+                        .join("agent-sessions")
+                        .join(&canonical)
+                        .join(&session.session_id),
+                    depth: 0,
+                };
+                let Ok(factory) = self.inner.provider.build_factory(&canonical, &options) else {
                     continue;
                 };
                 (session, task, factory)
@@ -261,7 +471,15 @@ impl AgentService {
                     .map(|s| s.record.clone());
                 session.map(|session| {
                     self.inner.store.finish_task(&task, &session)?;
-                    state.tasks.insert(task_id.clone(), task);
+                    state.tasks.insert(task_id.clone(), task.clone());
+                    let _ = append_event_locked(
+                        &self.inner,
+                        &mut state,
+                        &task,
+                        terminal_event_kind(state_now),
+                        json!({"state": task.state, "reconciled": true}),
+                    );
+                    bump(&self.inner);
                     Ok(())
                 })
             };
@@ -280,39 +498,197 @@ impl AgentService {
     }
 
     pub fn list(&self) -> Vec<AgentDescriptor> {
-        let mut agents: Vec<_> = self
-            .inner
-            .factories
-            .values()
-            .map(|f| f.descriptor())
-            .collect();
-        agents.sort_by(|a, b| a.id.cmp(&b.id));
-        agents
+        self.inner.provider.list()
     }
+
+    fn resolve_profile_and_identity(
+        &self,
+        profile_id: Option<&str>,
+        request_agent: &str,
+        model: Option<&str>,
+        provider: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> Result<
+        (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+        AgentError,
+    > {
+        let mut resolved_profile = None;
+        let mut merged_model = model.map(str::to_string);
+        let mut merged_provider = provider.map(str::to_string);
+        let mut merged_effort = reasoning_effort.map(str::to_string);
+        if let Some(profile_id) = profile_id {
+            let profile = self
+                .inner
+                .provider
+                .resolve_profile(profile_id)
+                .ok_or_else(|| {
+                    error(
+                        ErrorCode::InvalidRequest,
+                        format!("unknown profile `{profile_id}`"),
+                    )
+                })?;
+            let requested_canonical = self
+                .inner
+                .provider
+                .canonical_id(request_agent)
+                .ok_or_else(|| error(ErrorCode::UnknownAgent, "unknown agent"))?;
+            let profile_canonical = self
+                .inner
+                .provider
+                .canonical_id(&profile.agent)
+                .ok_or_else(|| {
+                    error(
+                        ErrorCode::SessionMismatch,
+                        format!(
+                            "profile `{profile_id}` refers to unknown agent `{}`",
+                            profile.agent
+                        ),
+                    )
+                })?;
+            if profile_canonical != requested_canonical {
+                return Err(error(
+                    ErrorCode::SessionMismatch,
+                    format!(
+                        "profile `{profile_id}` belongs to agent `{profile_canonical}`, not `{requested_canonical}`"
+                    ),
+                ));
+            }
+            for (label, explicit, profile_value, merged) in [
+                ("model", model, profile.model.as_deref(), &mut merged_model),
+                (
+                    "provider",
+                    provider,
+                    profile.provider.as_deref(),
+                    &mut merged_provider,
+                ),
+                (
+                    "reasoning_effort",
+                    reasoning_effort,
+                    profile.reasoning_effort.as_deref(),
+                    &mut merged_effort,
+                ),
+            ] {
+                if let (Some(explicit), Some(profile_value)) = (explicit, profile_value) {
+                    if explicit != profile_value {
+                        return Err(error(
+                            ErrorCode::InvalidRequest,
+                            format!(
+                                "profile `{profile_id}` sets {label} `{profile_value}` but the request explicitly requested `{explicit}`"
+                            ),
+                        ));
+                    }
+                }
+                if merged.is_none() {
+                    *merged = profile_value.map(str::to_string);
+                }
+            }
+            resolved_profile = Some(profile.id);
+        }
+        validate_selection_value("model", merged_model.as_deref())?;
+        validate_selection_value("provider", merged_provider.as_deref())?;
+        validate_selection_value("reasoning_effort", merged_effort.as_deref())?;
+        Ok((
+            resolved_profile,
+            merged_model,
+            merged_provider,
+            merged_effort,
+        ))
+    }
+
+    fn check_idempotent(
+        &self,
+        request_id: Option<&str>,
+        fingerprint: &str,
+        agent: &str,
+    ) -> Result<Option<Submission>, AgentError> {
+        let Some(request_id) = request_id else {
+            return Ok(None);
+        };
+        let Some(existing) = self.inner.store.request(request_id)? else {
+            return Ok(None);
+        };
+        if existing.fingerprint != fingerprint {
+            return Err(error(
+                ErrorCode::IdempotencyConflict,
+                "request_id was already used for a different request",
+            ));
+        }
+        let state = self.inner.state.lock().unwrap();
+        let (run_id, state_now) = state
+            .tasks
+            .get(&existing.task_id)
+            .map(|t| (t.run_id.clone(), t.state))
+            .unwrap_or((String::new(), TaskState::Queued));
+        Ok(Some(Submission {
+            task_id: existing.task_id,
+            session_id: existing.session_id,
+            run_id,
+            agent: agent.to_string(),
+            state: state_now,
+        }))
+    }
+
     pub fn run(&self, request: RunRequest) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_timeout(request.timeout_secs)?;
+        validate_request_id(request.request_id.as_deref())?;
         if request.permission != PermissionMode::ReadOnly {
             return Err(error(
                 ErrorCode::UnsupportedPermission,
                 "execute is not enabled",
             ));
         }
-        let factory = self
-            .inner
-            .factories
-            .get(&request.agent)
-            .ok_or_else(|| error(ErrorCode::UnknownAgent, "unknown agent"))?;
-        if !factory
-            .descriptor()
-            .permissions
-            .contains(&request.permission)
-        {
+        let depth = request.caller_depth.unwrap_or(0);
+        if depth >= MAX_RECURSION_DEPTH {
             return Err(error(
-                ErrorCode::UnsupportedPermission,
-                "agent does not support read_only",
+                ErrorCode::RecursionDetected,
+                format!(
+                    "delegation depth {depth} reached the R0 limit ({MAX_RECURSION_DEPTH}); refusing recursive agent delegation"
+                ),
             ));
         }
+        let (profile_id, model, provider, reasoning_effort) = self.resolve_profile_and_identity(
+            request.profile.as_deref(),
+            &request.agent,
+            request.model.as_deref(),
+            request.provider.as_deref(),
+            request.reasoning_effort.as_deref(),
+        )?;
+        let fingerprint = fingerprint(&json!({
+            "method": "run",
+            "agent": request.agent,
+            "cwd": request.cwd.to_string_lossy(),
+            "prompt": request.prompt,
+            "permission": request.permission,
+            "profile": profile_id,
+            "model": model,
+            "provider": provider,
+            "reasoning_effort": reasoning_effort,
+            "timeout_secs": request.timeout_secs,
+        }));
+        let _idempotency_guard = self.inner.idempotency.lock().unwrap();
+        if let Some(existing) =
+            self.check_idempotent(request.request_id.as_deref(), &fingerprint, &request.agent)?
+        {
+            return Ok(existing);
+        }
+        let resolved = self.inner.provider.resolve_agent(
+            &request.agent,
+            request.permission,
+            model.as_deref(),
+            provider.as_deref(),
+            reasoning_effort.as_deref(),
+        )?;
+        let effective_timeout = request.timeout_secs.or_else(|| {
+            self.inner
+                .provider
+                .default_timeout_secs(&resolved.canonical_id)
+        });
         let cwd = std::fs::canonicalize(&request.cwd)
             .map_err(|e| AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}")))?;
         if !cwd.is_dir() {
@@ -325,13 +701,18 @@ impl AgentService {
         // 先落库再改内存：持久化失败时不能返回一个只在内存里存在的 Session。
         let session_record = SessionRecord {
             session_id: session_id.clone(),
-            agent: request.agent,
+            agent: resolved.canonical_id.clone(),
             cwd,
             permission: request.permission,
             thread_id: None,
             active_task_id: None,
             task_ids: vec![],
             created_at: now(),
+            installation_id: resolved.installation_id.clone(),
+            adapter_id: Some(resolved.adapter_id.clone()),
+            profile_id: profile_id.clone(),
+
+            ..Default::default()
         };
         self.inner.store.upsert_session(&session_record)?;
         let mut state = self.inner.state.lock().unwrap();
@@ -346,11 +727,80 @@ impl AgentService {
                 cleanup_error: None,
             },
         );
-        self.submit(&mut state, session_id, request.prompt, request.timeout_secs)
+        let identity = identity_record(
+            model.as_deref(),
+            provider.as_deref(),
+            reasoning_effort.as_deref(),
+            profile_id.as_deref(),
+            model.as_deref(),
+            provider.as_deref(),
+            reasoning_effort.as_deref(),
+        );
+        let submission = self.submit(
+            &mut state,
+            session_id.clone(),
+            request.prompt,
+            effective_timeout,
+            SubmitMeta {
+                agent: resolved.canonical_id.clone(),
+                profile_id,
+                model,
+                provider,
+                reasoning_effort,
+                request_id: request.request_id.clone(),
+                caller: request.caller.clone(),
+                caller_depth: Some(depth),
+                identity: Some(identity),
+                fingerprint: Some(fingerprint),
+            },
+        )?;
+        let created_task = state.tasks[&submission.task_id].clone();
+        let _ = append_event_locked(
+            &self.inner,
+            &mut state,
+            &created_task,
+            "session.created",
+            json!({
+                "agent": resolved.canonical_id,
+                "adapter": resolved.adapter_id,
+                "installation_id": resolved.installation_id,
+                "profile_id": created_task.profile_id,
+            }),
+        );
+        let _ = append_event_locked(
+            &self.inner,
+            &mut state,
+            &created_task,
+            "task.created",
+            json!({"agent": resolved.canonical_id, "permission": "read_only"}),
+        );
+        bump(&self.inner);
+        Ok(submission)
     }
+
     pub fn continue_session(&self, request: ContinueRequest) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_timeout(request.timeout_secs)?;
+        validate_request_id(request.request_id.as_deref())?;
+        let depth = request.caller_depth.unwrap_or(0);
+        if depth >= MAX_RECURSION_DEPTH {
+            return Err(error(
+                ErrorCode::RecursionDetected,
+                format!("delegation depth {depth} reached the R0 limit ({MAX_RECURSION_DEPTH})"),
+            ));
+        }
+        let fingerprint = fingerprint(&json!({
+            "method": "continue",
+            "session_id": request.session_id,
+            "prompt": request.prompt,
+            "timeout_secs": request.timeout_secs,
+        }));
+        let _idempotency_guard = self.inner.idempotency.lock().unwrap();
+        if let Some(existing) =
+            self.check_idempotent(request.request_id.as_deref(), &fingerprint, "")?
+        {
+            return Ok(existing);
+        }
         let mut state = self.inner.state.lock().unwrap();
         if state.rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
@@ -358,41 +808,136 @@ impl AgentService {
         let session = state
             .sessions
             .get(&request.session_id)
-            .ok_or_else(|| error(ErrorCode::NotFound, "session not found"))?;
+            .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))?;
         if let Some(err) = &session.cleanup_error {
             return Err(err.clone());
         }
         if session.record.active_task_id.is_some() {
             return Err(error(ErrorCode::Busy, "session already has an active task"));
         }
-        let descriptor = self
-            .inner
-            .factories
-            .get(&session.record.agent)
-            .ok_or_else(|| error(ErrorCode::UnknownAgent, "session agent is not registered"))?
-            .descriptor();
-        if !descriptor.supports_continuation {
+        // 工作区一致性：持久化目录必须仍然存在且规范化后与记录一致。
+        let stored_cwd = session.record.cwd.clone();
+        let actual = std::fs::canonicalize(&stored_cwd).map_err(|_| {
+            error(
+                ErrorCode::WorkspaceDenied,
+                "session workspace no longer exists; refusing to continue in a different directory",
+            )
+        })?;
+        if actual != stored_cwd {
             return Err(error(
-                ErrorCode::InvalidRequest,
+                ErrorCode::SessionMismatch,
+                "session workspace path changed (symlink retarget or move); refusing to continue",
+            ));
+        }
+        let stored_agent = session.record.agent.clone();
+        let canonical = self
+            .inner
+            .provider
+            .canonical_id(&stored_agent)
+            .ok_or_else(|| error(ErrorCode::UnknownAgent, "session agent is not registered"))?;
+        let session_identity = state.sessions.get(&request.session_id).map(|s| {
+            (
+                s.record.model.clone(),
+                s.record.provider.clone(),
+                s.record.reasoning_effort.clone(),
+                s.record.profile_id.clone(),
+            )
+        });
+        let (mut sess_model, mut sess_provider, mut sess_effort, mut sess_profile) =
+            session_identity.unwrap_or((None, None, None, None));
+        // 旧版本创建的 Session 没有记录身份：从该 Session 最近一次显式配置的任务继承，
+        // 避免续跑时静默切回原生默认模型（例如 Codex 用户配置被账号拒绝的模型）。
+        if sess_model.is_none() && sess_provider.is_none() && sess_effort.is_none() {
+            let latest = state
+                .tasks
+                .values()
+                .filter(|t| t.session_id == request.session_id)
+                .max_by(|a, b| a.created_at.cmp(&b.created_at));
+            if let Some(task) = latest {
+                sess_model = task.model.clone();
+                sess_provider = task.provider.clone();
+                sess_effort = task.reasoning_effort.clone();
+                if sess_profile.is_none() {
+                    sess_profile = task.profile_id.clone();
+                }
+            }
+        }
+        let resolved = self.inner.provider.resolve_agent(
+            &canonical,
+            PermissionMode::ReadOnly,
+            sess_model.as_deref(),
+            sess_provider.as_deref(),
+            sess_effort.as_deref(),
+        )?;
+        if !resolved.descriptor.supports_continuation {
+            return Err(error(
+                ErrorCode::UnsupportedCapability,
                 "agent does not support continuation",
             ));
         }
-        self.submit(
+        let effective_timeout = request.timeout_secs.or_else(|| {
+            self.inner
+                .provider
+                .default_timeout_secs(&resolved.canonical_id)
+        });
+        // 旧会话里的别名 ID 在续跑时收敛为规范 ID（不丢失历史）。
+        if stored_agent != canonical {
+            let session = state.sessions.get_mut(&request.session_id).unwrap();
+            session.record.agent = canonical.clone();
+            let record = session.record.clone();
+            self.inner.store.upsert_session(&record)?;
+        }
+        let identity = identity_record(
+            sess_model.as_deref(),
+            sess_provider.as_deref(),
+            sess_effort.as_deref(),
+            sess_profile.as_deref(),
+            sess_model.as_deref(),
+            sess_provider.as_deref(),
+            sess_effort.as_deref(),
+        );
+        let profile_id = sess_profile.clone();
+        let submission = self.submit(
             &mut state,
-            request.session_id,
+            request.session_id.clone(),
             request.prompt,
-            request.timeout_secs,
-        )
+            effective_timeout,
+            SubmitMeta {
+                agent: canonical,
+                profile_id,
+                model: sess_model.clone(),
+                provider: sess_provider.clone(),
+                reasoning_effort: sess_effort.clone(),
+                request_id: request.request_id.clone(),
+                caller: request.caller.clone(),
+                caller_depth: Some(depth),
+                identity: Some(identity),
+                fingerprint: Some(fingerprint),
+            },
+        )?;
+        let created_task = state.tasks[&submission.task_id].clone();
+        let _ = append_event_locked(
+            &self.inner,
+            &mut state,
+            &created_task,
+            "task.created",
+            json!({"continued": true}),
+        );
+        bump(&self.inner);
+        Ok(submission)
     }
+
     fn submit(
         &self,
         state: &mut State,
         session_id: String,
         prompt: String,
         timeout_secs: Option<u64>,
+        meta: SubmitMeta,
     ) -> Result<Submission, AgentError> {
         state.workers.retain(|worker| !worker.is_finished());
         let task_id = id();
+        let run_id = id();
         let session = state.sessions.get(&session_id).unwrap();
         let record = TaskRecord {
             task_id: task_id.clone(),
@@ -409,6 +954,15 @@ impl AgentService {
             started_at: None,
             finished_at: None,
             timeout_secs,
+            run_id: run_id.clone(),
+            request_id: meta.request_id.clone(),
+            profile_id: meta.profile_id.clone(),
+            model: meta.model.clone(),
+            provider: meta.provider.clone(),
+            reasoning_effort: meta.reasoning_effort.clone(),
+            caller: meta.caller.clone(),
+            caller_depth: meta.caller_depth,
+            identity: meta.identity.clone(),
         };
         // 任务行有 Session 外键，且 Session 占位必须同时落库，否则重启后
         // 可能出现「有 Task 没有占位」或反之的不一致。任一步失败都不改内存。
@@ -416,10 +970,31 @@ impl AgentService {
         updated_session.active_task_id = Some(task_id.clone());
         updated_session.task_ids.push(task_id.clone());
         self.inner.store.submit_task(&record, &updated_session)?;
+        if let (Some(request_id), Some(fingerprint)) =
+            (meta.request_id.as_deref(), meta.fingerprint.clone())
+        {
+            let request = RequestRecord {
+                request_id: request_id.to_string(),
+                task_id: task_id.clone(),
+                session_id: session_id.clone(),
+                fingerprint,
+                created_at: now(),
+            };
+            if let Err(error) = self.inner.store.save_request(&request) {
+                // 幂等记录写失败：回滚任务提交，避免留下无法去重的半成品。
+                let mut rollback = updated_session.clone();
+                rollback.active_task_id = session.record.active_task_id.clone();
+                rollback.task_ids = session.record.task_ids.clone();
+                let _ = self.inner.store.upsert_session(&rollback);
+                return Err(error);
+            }
+        }
         let session = state.sessions.get_mut(&session_id).unwrap();
         session.record.active_task_id = Some(task_id.clone());
         session.record.task_ids.push(task_id.clone());
         state.tasks.insert(task_id.clone(), record);
+        state.event_seq.insert(task_id.clone(), 0);
+        state.event_count.insert(task_id.clone(), 0);
         let weak = Arc::downgrade(&self.inner);
         let worker_id = task_id.clone();
         state.workers.push(tokio::spawn(async move {
@@ -428,8 +1003,12 @@ impl AgentService {
         Ok(Submission {
             task_id,
             session_id,
+            run_id,
+            agent: meta.agent,
+            state: TaskState::Queued,
         })
     }
+
     pub fn status(&self, task_id: &str) -> Result<TaskRecord, AgentError> {
         let state = self.inner.state.lock().unwrap();
         if let Some(error) = state.persistence_errors.get(task_id) {
@@ -439,7 +1018,7 @@ impl AgentService {
             .tasks
             .get(task_id)
             .cloned()
-            .ok_or_else(|| error(ErrorCode::NotFound, "task not found"))
+            .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))
     }
     /// 任务列表。落库失败的任务仍按库里确认过的状态列出，错误换成落库错误。
     pub fn tasks(&self, query: &TaskQuery) -> TaskPage {
@@ -464,6 +1043,18 @@ impl AgentService {
         ids.sort();
         Ok(ids)
     }
+    /// 会话列表（按创建时间倒序，供 CLI `agent sessions list` 与 Desktop 使用）。
+    pub fn sessions(&self) -> Vec<SessionRecord> {
+        let state = self.inner.state.lock().unwrap();
+        let mut sessions: Vec<SessionRecord> = state
+            .sessions
+            .values()
+            .map(|session| session.record.clone())
+            .collect();
+        sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        sessions
+    }
+
     pub fn session(&self, session_id: &str) -> Result<SessionRecord, AgentError> {
         self.inner
             .state
@@ -472,8 +1063,178 @@ impl AgentService {
             .sessions
             .get(session_id)
             .map(|s| s.record.clone())
-            .ok_or_else(|| error(ErrorCode::NotFound, "session not found"))
+            .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))
     }
+
+    /// 有界等待：事件驱动（watch 通知），绝不轮询数据库；等待超时不取消底层任务。
+    pub async fn wait(&self, request: WaitRequest) -> Result<WaitResponse, AgentError> {
+        let wait_secs = request.wait_secs.unwrap_or(30).min(MAX_WAIT_SECS);
+        let mut rx = self.inner.changes.subscribe();
+        let (initial_rev, initial_state, initial_seq) = {
+            let state = self.inner.state.lock().unwrap();
+            if !state.tasks.contains_key(&request.task_id) {
+                return Err(error(ErrorCode::TaskNotFound, "task not found"));
+            }
+            let task = state.tasks[&request.task_id].clone();
+            (
+                *rx.borrow(),
+                task.state,
+                *state.event_seq.get(&request.task_id).unwrap_or(&0),
+            )
+        };
+        let mut last_seq = initial_seq;
+        let mut changed = false;
+        let terminal = initial_state.is_terminal();
+        if terminal || wait_secs == 0 {
+            return Ok(WaitResponse {
+                task_id: request.task_id,
+                state: initial_state,
+                terminal,
+                changed: false,
+                state_changed: false,
+                last_seq,
+                wait_timed_out: false,
+            });
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait_secs);
+        loop {
+            let (state_now, task_now, seq_now) = {
+                let state = self.inner.state.lock().unwrap();
+                let task = state
+                    .tasks
+                    .get(&request.task_id)
+                    .cloned()
+                    .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+                (
+                    task.state,
+                    task,
+                    *state.event_seq.get(&request.task_id).unwrap_or(&0),
+                )
+            };
+            let rev_now = *rx.borrow();
+            if rev_now != initial_rev {
+                changed = true;
+            }
+            last_seq = seq_now;
+            if state_now.is_terminal() {
+                return Ok(WaitResponse {
+                    task_id: request.task_id,
+                    state: state_now,
+                    terminal: true,
+                    changed,
+                    state_changed: state_now != initial_state,
+                    last_seq,
+                    wait_timed_out: false,
+                });
+            }
+            if request.return_on_progress && changed {
+                return Ok(WaitResponse {
+                    task_id: request.task_id,
+                    state: state_now,
+                    terminal: false,
+                    changed: true,
+                    state_changed: state_now != initial_state,
+                    last_seq,
+                    wait_timed_out: false,
+                });
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                let _ = task_now;
+                return Ok(WaitResponse {
+                    task_id: request.task_id,
+                    state: state_now,
+                    terminal: false,
+                    changed,
+                    state_changed: state_now != initial_state,
+                    last_seq,
+                    wait_timed_out: true,
+                });
+            }
+            tokio::select! {
+                result = rx.changed() => {
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(remaining) => {}
+            }
+        }
+        Err(error(ErrorCode::Closed, "service state closed"))
+    }
+
+    /// 增量事件读取（可按 Cursor 重放）。`wait_ms` 有界等待新事件。
+    pub async fn events(&self, query: EventsQuery) -> Result<EventsPage, AgentError> {
+        let limit = query
+            .limit
+            .unwrap_or(DEFAULT_EVENT_PAGE)
+            .clamp(1, MAX_EVENT_PAGE) as usize;
+        let wait_ms = query.wait_ms.unwrap_or(0).min(MAX_EVENTS_WAIT_MS);
+        let mut rx = self.inner.changes.subscribe();
+        let (terminal, _) = {
+            let state = self.inner.state.lock().unwrap();
+            let task = state
+                .tasks
+                .get(&query.task_id)
+                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+            (task.state.is_terminal(), ())
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+        loop {
+            let mut events = self
+                .inner
+                .store
+                .events(&query.task_id, query.after_seq, limit + 1)?;
+            if !query.types.is_empty() {
+                events.retain(|event| query.types.contains(&event.kind));
+            }
+            let has_more = events.len() > limit;
+            events.truncate(limit);
+            let next_seq = events.last().map(|e| e.seq).unwrap_or(query.after_seq);
+            let terminal_now = {
+                let state = self.inner.state.lock().unwrap();
+                state
+                    .tasks
+                    .get(&query.task_id)
+                    .is_some_and(|task| task.state.is_terminal())
+            };
+            if !events.is_empty() || terminal || terminal_now || wait_ms == 0 {
+                return Ok(EventsPage {
+                    task_id: query.task_id,
+                    events,
+                    next_seq,
+                    has_more,
+                    terminal: terminal_now,
+                });
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(EventsPage {
+                    task_id: query.task_id,
+                    events: Vec::new(),
+                    next_seq: query.after_seq,
+                    has_more: false,
+                    terminal: terminal_now,
+                });
+            }
+            tokio::select! {
+                result = rx.changed() => {
+                    if result.is_err() {
+                        break;
+                    }
+                }
+                _ = tokio::time::sleep(remaining) => {}
+            }
+        }
+        Ok(EventsPage {
+            task_id: query.task_id,
+            events: Vec::new(),
+            next_seq: query.after_seq,
+            has_more: false,
+            terminal: true,
+        })
+    }
+
     /// Sending an interrupt only sets cancel_requested. The adapter's terminal
     /// event remains authoritative, including completion racing with cancellation.
     pub async fn cancel(&self, task_id: &str) -> Result<TaskRecord, AgentError> {
@@ -482,7 +1243,7 @@ impl AgentService {
             let task = state
                 .tasks
                 .get_mut(task_id)
-                .ok_or_else(|| error(ErrorCode::NotFound, "task not found"))?;
+                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
             if task.state.is_terminal() {
                 return Ok(task.clone());
             }
@@ -491,14 +1252,14 @@ impl AgentService {
             // 只有耐久写入成功才应用取消意图。
             self.inner.store.update_task(&task)?;
             state.tasks.insert(task_id.to_owned(), task);
+            bump(&self.inner);
             let not_started = !state.initializing.contains(task_id);
             let task = &state.tasks[task_id];
             if task.state == TaskState::Queued && not_started {
                 // The worker checks terminal state before creating a process or turn.
                 let session_id = task.session_id.clone();
-                let store = self.inner.store.clone();
                 finish(
-                    store.as_ref(),
+                    &self.inner,
                     &mut state,
                     task_id,
                     TaskState::Cancelled,
@@ -522,10 +1283,28 @@ impl AgentService {
             }
         };
         if let Some((adapter, thread, turn)) = interrupt {
-            if let Err(e) = adapter.interrupt(&thread, &turn).await {
-                // Preserve a terminal event observed during the failed RPC.
-                if !self.status(task_id)?.state.is_terminal() {
-                    return Err(e);
+            // Detach interrupt delivery from this request future: if the caller
+            // disconnects or times out, the adapter must still receive cancel.
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let result = adapter.interrupt(&thread, &turn).await;
+                let _ = done_tx.send(result);
+            });
+            match done_rx.await {
+                Ok(Err(e)) => {
+                    // Preserve a terminal event observed during the failed RPC.
+                    if !self.status(task_id)?.state.is_terminal() {
+                        return Err(e);
+                    }
+                }
+                Ok(Ok(())) => {}
+                Err(_) => {
+                    if !self.status(task_id)?.state.is_terminal() {
+                        return Err(error(
+                            ErrorCode::Adapter,
+                            "adapter interrupt task ended unexpectedly",
+                        ));
+                    }
                 }
             }
         }
@@ -552,7 +1331,7 @@ impl AgentService {
             let mut storage_errors = Vec::new();
             for task in running {
                 if let Err(e) = finish(
-                    self.inner.store.as_ref(),
+                    &self.inner,
                     &mut state,
                     &task,
                     TaskState::Interrupted,
@@ -567,6 +1346,7 @@ impl AgentService {
                 .values_mut()
                 .filter_map(|s| s.adapter.take())
                 .collect();
+            bump(&self.inner);
             (adapters, std::mem::take(&mut state.workers), storage_errors)
         };
         for worker in &workers {
@@ -590,6 +1370,115 @@ impl AgentService {
         }
     }
 }
+
+struct SubmitMeta {
+    agent: String,
+    profile_id: Option<String>,
+    model: Option<String>,
+    provider: Option<String>,
+    reasoning_effort: Option<String>,
+    request_id: Option<String>,
+    caller: Option<String>,
+    caller_depth: Option<u32>,
+    identity: Option<IdentityRecord>,
+    fingerprint: Option<String>,
+}
+
+struct StaticProvider {
+    factories: HashMap<String, Arc<dyn AdapterFactory>>,
+}
+
+impl StaticProvider {
+    fn new(factories: Vec<Arc<dyn AdapterFactory>>) -> Result<Arc<Self>, AgentError> {
+        let mut registered = HashMap::new();
+        for factory in factories {
+            let descriptor = factory.descriptor();
+            if descriptor.id.trim().is_empty()
+                || registered.insert(descriptor.id.clone(), factory).is_some()
+            {
+                return Err(error(
+                    ErrorCode::InvalidRequest,
+                    "empty or duplicate agent id",
+                ));
+            }
+        }
+        Ok(Arc::new(Self {
+            factories: registered,
+        }))
+    }
+}
+
+impl AgentProvider for StaticProvider {
+    fn list(&self) -> Vec<AgentDescriptor> {
+        let mut agents: Vec<_> = self.factories.values().map(|f| f.descriptor()).collect();
+        agents.sort_by(|a, b| a.id.cmp(&b.id));
+        agents
+    }
+    fn resolve_agent(
+        &self,
+        requested: &str,
+        permission: PermissionMode,
+        model: Option<&str>,
+        provider: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> Result<ResolvedAgent, AgentError> {
+        let factory = self
+            .factories
+            .get(requested)
+            .ok_or_else(|| error(ErrorCode::UnknownAgent, "unknown agent"))?;
+        let descriptor = factory.descriptor();
+        if !descriptor.permissions.contains(&permission) {
+            return Err(error(
+                ErrorCode::UnsupportedPermission,
+                "agent does not support read_only",
+            ));
+        }
+        for (value, name, supported) in [
+            (model, "model", descriptor.capabilities.model_selection),
+            (
+                provider,
+                "provider",
+                descriptor.capabilities.provider_selection,
+            ),
+            (
+                reasoning_effort,
+                "reasoning_effort",
+                descriptor.capabilities.reasoning_effort,
+            ),
+        ] {
+            if value.is_some() && !supported {
+                return Err(error(
+                    ErrorCode::UnsupportedCapability,
+                    format!("agent does not support {name} selection"),
+                ));
+            }
+        }
+        Ok(ResolvedAgent {
+            canonical_id: descriptor.id.clone(),
+            descriptor,
+            installation_id: None,
+            adapter_id: String::new(),
+            capabilities: AgentCapabilities::default(),
+            executable: PathBuf::new(),
+        })
+    }
+    fn build_factory(
+        &self,
+        canonical_id: &str,
+        _options: &RunOptions,
+    ) -> Result<Arc<dyn AdapterFactory>, AgentError> {
+        self.factories
+            .get(canonical_id)
+            .cloned()
+            .ok_or_else(|| error(ErrorCode::UnknownAgent, "unknown agent"))
+    }
+    fn canonical_id(&self, requested: &str) -> Option<String> {
+        self.factories
+            .contains_key(requested)
+            .then(|| requested.to_string())
+    }
+}
+
 fn unfinished(state: &State) -> Vec<String> {
     state
         .tasks
@@ -598,22 +1487,79 @@ fn unfinished(state: &State) -> Vec<String> {
         .map(|t| t.task_id.clone())
         .collect()
 }
+
+fn terminal_event_kind(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Completed => "task.completed",
+        TaskState::Failed => "task.failed",
+        TaskState::Cancelled => "task.cancelled",
+        TaskState::Interrupted => "task.interrupted",
+        TaskState::Queued | TaskState::Running => "task.progress",
+    }
+}
+
+/// 追加持久化事件（受每任务事件上限约束；写失败标记 events_degraded，不阻断任务）。
+fn redact_agent_error(mut error: AgentError) -> AgentError {
+    error.message = crate::security::redaction::redact_text(&error.message);
+    error
+}
+
+fn append_event_locked(
+    inner: &Inner,
+    state: &mut State,
+    task: &TaskRecord,
+    kind: &str,
+    payload: Value,
+) -> Result<(), AgentError> {
+    let count = state.event_count.get(&task.task_id).copied().unwrap_or(0);
+    if count >= MAX_PERSISTED_EVENTS_PER_TASK {
+        return Ok(());
+    }
+    let seq = state.event_seq.get(&task.task_id).copied().unwrap_or(0);
+    let event = AgentEventRecord {
+        event_id: String::new(),
+        task_id: task.task_id.clone(),
+        session_id: task.session_id.clone(),
+        run_id: task.run_id.clone(),
+        seq: seq + 1,
+        ts: now(),
+        kind: kind.to_string(),
+        payload,
+        source: "normalized".into(),
+        truncated: false,
+    };
+    match inner.store.append_event(&event) {
+        Ok(stored) => {
+            state.event_seq.insert(task.task_id.clone(), stored.seq);
+            state
+                .event_count
+                .insert(task.task_id.clone(), count.saturating_add(1));
+            Ok(())
+        }
+        Err(error) => {
+            tracing::warn!(task = %task.task_id, error = %error.message, "agent event could not be persisted");
+            Err(error)
+        }
+    }
+}
+
 /// 终态写入。持久化是完成的一部分：只有结果真正落库才允许对外报告 `completed`。
 fn finish(
-    store: &dyn TaskStore,
+    inner: &Inner,
     state: &mut State,
     task_id: &str,
     status: TaskState,
     answer: Option<String>,
     err: Option<AgentError>,
 ) -> Result<(), AgentError> {
+    let store = inner.store.as_ref();
     let mut record = state.tasks[task_id].clone();
     if record.state.is_terminal() {
         return Ok(());
     }
     record.state = status;
     record.final_answer = answer;
-    record.error = err;
+    record.error = err.map(redact_agent_error);
     record.finished_at = Some(now());
     let session_id = record.session_id.clone();
     let mut session = state.sessions[&session_id].record.clone();
@@ -649,10 +1595,24 @@ fn finish(
             .insert(task_id.to_owned(), e.clone());
         return Err(e);
     }
-    state.tasks.insert(task_id.to_owned(), record);
+    let final_state = record.state;
+    state.tasks.insert(task_id.to_owned(), record.clone());
     state.sessions.get_mut(&session_id).unwrap().record = session;
     state.initializing.remove(task_id);
     state.persistence_errors.remove(task_id);
+    let payload = json!({
+        "state": final_state,
+        "error": record.error,
+        "final_answer_chars": record.final_answer.as_ref().map(|a| a.chars().count()).unwrap_or(0),
+    });
+    let _ = append_event_locked(
+        inner,
+        state,
+        &record,
+        terminal_event_kind(final_state),
+        payload,
+    );
+    bump(inner);
     Ok(())
 }
 
@@ -662,28 +1622,91 @@ fn with_state<T>(weak: &Weak<Inner>, f: impl FnOnce(&Inner, &mut State) -> T) ->
     Some(f(&inner, &mut state))
 }
 async fn worker(weak: Weak<Inner>, task_id: String) {
-    let Some(Some((factory, existing, cwd, thread, prompt, timeout_secs))) =
-        with_state(&weak, |inner, state| {
-            let task = &state.tasks[&task_id];
-            if state.closed || task.state.is_terminal() {
-                return None;
+    type Prepared = (
+        Arc<dyn AdapterFactory>,
+        Option<Arc<dyn AgentAdapter>>,
+        PathBuf,
+        Option<String>,
+        String,
+        Option<u64>,
+        RunOptions,
+    );
+    enum Step {
+        Ready(Box<Prepared>),
+        Failed(AgentError),
+    }
+    let step = {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let mut state = inner.state.lock().unwrap();
+        let Some(task) = state.tasks.get(&task_id).cloned() else {
+            return;
+        };
+        if state.closed || task.state.is_terminal() {
+            return;
+        }
+        state.initializing.insert(task_id.clone());
+        let Some(session) = state
+            .sessions
+            .get(&task.session_id)
+            .map(|s| s.record.clone())
+        else {
+            return;
+        };
+        let canonical = inner
+            .provider
+            .canonical_id(&session.agent)
+            .unwrap_or_else(|| session.agent.clone());
+        let options = RunOptions {
+            agent_id: canonical.clone(),
+            task_id: task_id.clone(),
+            thread_id: session.thread_id.clone(),
+            cwd: session.cwd.clone(),
+            model: task.model.clone().or_else(|| session.model.clone()),
+            provider: task.provider.clone().or_else(|| session.provider.clone()),
+            reasoning_effort: task
+                .reasoning_effort
+                .clone()
+                .or_else(|| session.reasoning_effort.clone()),
+            session_dir: inner
+                .data_dir
+                .join("agent-sessions")
+                .join(&canonical)
+                .join(&session.session_id),
+            depth: task.caller_depth.unwrap_or(0).saturating_add(1),
+        };
+        match inner.provider.build_factory(&canonical, &options) {
+            Ok(factory) => {
+                let existing = state
+                    .sessions
+                    .get(&task.session_id)
+                    .and_then(|s| s.adapter.clone());
+                Step::Ready(Box::new((
+                    factory,
+                    existing,
+                    session.cwd,
+                    session.thread_id,
+                    task.prompt,
+                    task.timeout_secs,
+                    options,
+                )))
             }
-            state.initializing.insert(task_id.clone());
-            let task = &state.tasks[&task_id];
-            let session = &state.sessions[&task.session_id];
-            Some((
-                inner.factories[&session.record.agent].clone(),
-                session.adapter.clone(),
-                session.record.cwd.clone(),
-                session.record.thread_id.clone(),
-                task.prompt.clone(),
-                task.timeout_secs,
-            ))
-        })
-    else {
-        return;
+            Err(error) => Step::Failed(error),
+        }
     };
-    let work = execute(&weak, &task_id, factory, existing, cwd, thread, prompt);
+    let (factory, existing, cwd, thread, prompt, timeout_secs, options) = match step {
+        Step::Ready(prepared) => *prepared,
+        Step::Failed(error) => {
+            with_state(&weak, |inner, state| {
+                let _ = finish(inner, state, &task_id, TaskState::Failed, None, Some(error));
+            });
+            return;
+        }
+    };
+    let work = execute(
+        &weak, &task_id, factory, existing, cwd, thread, prompt, options,
+    );
     let result = match timeout_secs {
         // 超时后走和其它失败一样的清理：收掉 Agent 进程，再写终态。
         Some(secs) => tokio::time::timeout(Duration::from_secs(secs), work)
@@ -721,14 +1744,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             } else {
                 TaskState::Failed
             };
-            if let Err(e) = finish(
-                inner.store.as_ref(),
-                state,
-                &task_id,
-                status,
-                None,
-                Some(err),
-            ) {
+            if let Err(e) = finish(inner, state, &task_id, status, None, Some(err)) {
                 tracing::error!(task = %task_id, error = %e, "agent task terminal state could not be persisted");
             }
         });
@@ -741,7 +1757,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             .is_some_and(|t| !t.state.is_terminal())
         {
             if let Err(e) = finish(
-                inner.store.as_ref(),
+                inner,
                 state,
                 &task_id,
                 TaskState::Interrupted,
@@ -756,6 +1772,43 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
         }
     });
 }
+
+async fn update_identity_from_adapter(
+    weak: &Weak<Inner>,
+    task_id: &str,
+    adapter: &Arc<dyn AgentAdapter>,
+) {
+    let report = adapter.reported_identity().await;
+    let native_session = adapter.native_session_id().await;
+    with_state(weak, |inner, state| {
+        let Some(task) = state.tasks.get(task_id).cloned() else {
+            return;
+        };
+        let mut task = task;
+        let mut session_changed = false;
+        if let Some(native) = native_session {
+            if !native.is_empty() && task.thread_id.as_deref() != Some(native.as_str()) {
+                task.thread_id = Some(native.clone());
+                if let Some(session) = state.sessions.get_mut(&task.session_id) {
+                    if session.record.thread_id.as_deref() != Some(native.as_str()) {
+                        session.record.thread_id = Some(native);
+                        session_changed = true;
+                    }
+                }
+            }
+        }
+        apply_identity_report(&mut task, report);
+        state.tasks.insert(task_id.to_string(), task.clone());
+        if session_changed {
+            if let Some(session) = state.sessions.get(&task.session_id) {
+                if let Err(error) = inner.store.upsert_session(&session.record) {
+                    tracing::warn!(task = %task_id, error = %error.message, "native session mapping could not be persisted");
+                }
+            }
+        }
+    });
+}
+
 async fn execute(
     weak: &Weak<Inner>,
     task_id: &str,
@@ -764,10 +1817,11 @@ async fn execute(
     cwd: std::path::PathBuf,
     thread: Option<String>,
     prompt: String,
+    options: RunOptions,
 ) -> Result<(), AgentError> {
     let adapter = match existing {
         Some(adapter) => adapter,
-        None => tokio::time::timeout(Duration::from_secs(30), factory.connect())
+        None => tokio::time::timeout(Duration::from_secs(30), factory.connect_with(&options))
             .await
             .map_err(|_| AgentError::timeout("adapter connection timed out"))??,
     };
@@ -811,14 +1865,7 @@ async fn execute(
         state.sessions.get_mut(&session_id).unwrap().record = session;
         state.tasks.get_mut(task_id).unwrap().thread_id = Some(thread.clone());
         if state.tasks[task_id].cancel_requested {
-            finish(
-                inner.store.as_ref(),
-                state,
-                task_id,
-                TaskState::Cancelled,
-                None,
-                None,
-            )?;
+            finish(inner, state, task_id, TaskState::Cancelled, None, None)?;
             return Ok(false);
         }
         Ok(true)
@@ -827,6 +1874,7 @@ async fn execute(
     if !proceed {
         return Ok(());
     }
+    update_identity_from_adapter(weak, task_id, &adapter).await;
     let turn = tokio::time::timeout(
         Duration::from_secs(30),
         adapter.start_turn(&thread, &prompt),
@@ -843,7 +1891,15 @@ async fn execute(
         task.started_at = Some(now());
         let cancel_requested = task.cancel_requested;
         inner.store.update_task(&task)?;
-        state.tasks.insert(task_id.to_owned(), task);
+        state.tasks.insert(task_id.to_owned(), task.clone());
+        let _ = append_event_locked(
+            inner,
+            state,
+            &task,
+            "task.started",
+            json!({"turn_id": turn}),
+        );
+        bump(inner);
         Ok(cancel_requested)
     })
     .unwrap_or(Ok(true))?;
@@ -862,15 +1918,29 @@ async fn execute(
                     continue;
                 }
                 with_state(weak, |inner, state| {
+                    let redacted = crate::security::redaction::redact_text(&message);
                     let task = state.tasks.get_mut(task_id).unwrap();
                     if !task.state.is_terminal() {
-                        task.events.push(TaskEvent { kind, message });
-                        // 过程事件定期刷盘（每次写全量 JSON，不必逐条写）。
+                        if task.events.len() < MAX_LEGACY_MEMORY_EVENTS {
+                            task.events.push(TaskEvent {
+                                kind: kind.clone(),
+                                message: redacted.clone(),
+                            });
+                        }
                         if task.events.len() % 25 == 0 {
-                            if let Err(e) = inner.store.update_task(&state.tasks[task_id].clone()) {
-                                tracing::error!(task = %task_id, error = %e, "agent task events could not be persisted");
+                            let snapshot = task.clone();
+                            if let Err(e) = inner.store.update_task(&snapshot) {
+                                tracing::error!(task = %task_id, error = %e.message, "agent task events could not be persisted");
                             }
                         }
+                        let snapshot = task.clone();
+                        let (event_kind, payload) = if kind == "message.delta" {
+                            ("message.delta", json!({"text": redacted}))
+                        } else {
+                            ("agent.progress", json!({"kind": kind, "message": redacted}))
+                        };
+                        let _ = append_event_locked(inner, state, &snapshot, event_kind, payload);
+                        bump(inner);
                     }
                 });
             }
@@ -887,6 +1957,7 @@ async fn execute(
                 if thread_id != thread || turn_id != turn {
                     continue;
                 }
+                update_identity_from_adapter(weak, task_id, &adapter).await;
                 let (status, err) = match outcome {
                     TurnOutcome::Completed
                         if adapter_error.is_none()
@@ -928,44 +1999,36 @@ async fn execute(
                         Some(error(ErrorCode::Protocol, "unknown turn outcome")),
                     ),
                 };
-                if status == TaskState::Cancelled {
-                    // Provider interruption can leave detached commands alive. Close
-                    // the owned execution scope before publishing cancellation. The
-                    // durable Thread mapping survives; continuation reconnects it.
-                    let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(AgentError::timeout("cancel scope cleanup timed out"))
-                        });
-                    if let Err(error) = cleanup {
-                        with_state(weak, |_, state| {
-                            let session_id = state.tasks[task_id].session_id.clone();
-                            state.sessions.get_mut(&session_id).unwrap().cleanup_error =
-                                Some(error.clone());
-                        });
-                        return Err(error);
-                    }
+                // Any terminal turn closes its adapter process scope; the durable
+                // native thread mapping survives and continuation reconnects in a
+                // fresh adapter. This avoids idle provider processes leaking until
+                // the service restarts.
+                let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(AgentError::timeout("adapter scope cleanup timed out"))
+                    });
+                if let Err(error) = cleanup {
                     with_state(weak, |_, state| {
                         let session_id = state.tasks[task_id].session_id.clone();
-                        let session = state.sessions.get_mut(&session_id).unwrap();
-                        if session
-                            .adapter
-                            .as_ref()
-                            .is_some_and(|cached| Arc::ptr_eq(cached, &adapter))
-                        {
-                            session.adapter = None;
-                        }
+                        state.sessions.get_mut(&session_id).unwrap().cleanup_error =
+                            Some(error.clone());
                     });
+                    return Err(error);
                 }
+                with_state(weak, |_, state| {
+                    let session_id = state.tasks[task_id].session_id.clone();
+                    let session = state.sessions.get_mut(&session_id).unwrap();
+                    if session
+                        .adapter
+                        .as_ref()
+                        .is_some_and(|cached| Arc::ptr_eq(cached, &adapter))
+                    {
+                        session.adapter = None;
+                    }
+                });
                 with_state(weak, |inner, state| {
-                    finish(
-                        inner.store.as_ref(),
-                        state,
-                        task_id,
-                        status,
-                        final_answer,
-                        err,
-                    )
+                    finish(inner, state, task_id, status, final_answer, err)
                 })
                 .transpose()?;
                 return Ok(());
@@ -1105,6 +2168,8 @@ mod tests {
                 permissions: vec![PermissionMode::ReadOnly],
                 supports_continuation: true,
                 supports_cancel: true,
+
+                ..Default::default()
             }
         }
         fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
@@ -1128,6 +2193,8 @@ mod tests {
             prompt: "audit".into(),
             permission: PermissionMode::ReadOnly,
             timeout_secs: None,
+
+            ..Default::default()
         }
     }
     async fn running(service: &AgentService, id: &str) {
@@ -1172,13 +2239,22 @@ mod tests {
                 session_id: a.session_id.clone(),
                 prompt: "continue".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         running(&s, &b.task_id).await;
         assert_eq!(b.session_id, a.session_id);
         assert_ne!(b.task_id, a.task_id);
-        assert_eq!(f.adapters.lock().unwrap().len(), 1);
+        // 终态后旧 adapter 已关闭；续跑在全新的 adapter 中重连并 resume 同一原生会话。
+        assert_eq!(f.adapters.lock().unwrap().len(), 2);
         assert!(f.adapters.lock().unwrap()[0]
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|call| call != "resume"));
+        assert!(f.adapters.lock().unwrap()[1]
             .calls
             .lock()
             .unwrap()
@@ -1202,10 +2278,10 @@ mod tests {
         let mut r = request();
         r.agent = "unknown".into();
         assert_eq!(s.run(r).unwrap_err().code, ErrorCode::UnknownAgent);
-        assert_eq!(s.status("none").unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(s.status("none").unwrap_err().code, ErrorCode::TaskNotFound);
         assert_eq!(
             s.cancel("none").await.unwrap_err().code,
-            ErrorCode::NotFound
+            ErrorCode::TaskNotFound
         );
     }
     #[tokio::test]
@@ -1218,6 +2294,8 @@ mod tests {
                 session_id: a.session_id,
                 prompt: "overlap".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap_err()
             .code,
@@ -1272,6 +2350,8 @@ mod tests {
                 session_id: submitted.session_id.clone(),
                 prompt: "continue after cancellation".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         running(&s, &continued.task_id).await;
@@ -1307,6 +2387,8 @@ mod tests {
                 session_id: submitted.session_id,
                 prompt: "unsafe continuation".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .is_err());
     }
@@ -1426,6 +2508,8 @@ mod tests {
                 session_id: a.session_id,
                 prompt: "next".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap_err()
             .code,
@@ -1460,6 +2544,8 @@ mod tests {
                 session_id: a.session_id,
                 prompt: "resume".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         running(&s, &b.task_id).await;
@@ -1529,6 +2615,8 @@ mod tests {
                         session_id: a.session_id,
                         prompt: "resume".into(),
                         timeout_secs: None,
+
+                        ..Default::default()
                     })
                     .unwrap_err()
                     .message,
@@ -1562,10 +2650,23 @@ mod tests {
                 message: message.clone(),
             })
             .unwrap();
+        fake.tx
+            .send(AdapterEvent::Progress {
+                thread_id: "thread".into(),
+                turn_id: "turn".into(),
+                kind: "analysis".into(),
+                message: "authorization: Bearer sk-secretvalue123456".into(),
+            })
+            .unwrap();
         fake.finish(TurnOutcome::Completed, Some("right"));
         let task = terminal(&s, &a.task_id).await;
         assert_eq!(task.final_answer.as_deref(), Some("right"));
         assert_eq!(task.events[0].message, message);
+        assert!(
+            !task.events[1].message.contains("sk-secretvalue123456"),
+            "persisted task events must be redacted: {}",
+            task.events[1].message
+        );
         s.shutdown().await.unwrap();
     }
     struct EphemeralFactory {
@@ -1630,6 +2731,8 @@ mod tests {
                 session_id: a.session_id,
                 prompt: "retry".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(terminal(&s, &b.task_id).await.state, TaskState::Failed);
@@ -1663,6 +2766,8 @@ mod tests {
             active_task_id: None,
             task_ids: vec![],
             created_at: "2026-01-01T00:00:00Z".into(),
+
+            ..Default::default()
         }
     }
 
@@ -1682,6 +2787,8 @@ mod tests {
             started_at: None,
             timeout_secs: None,
             finished_at: None,
+
+            ..Default::default()
         }
     }
 
@@ -1787,6 +2894,8 @@ mod tests {
                 permissions: vec![PermissionMode::ReadOnly],
                 supports_continuation: true,
                 supports_cancel: true,
+
+                ..Default::default()
             }
         }
         fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
@@ -1929,6 +3038,8 @@ mod tests {
                 session_id: "old".into(),
                 prompt: "next".into(),
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap_err()
             .code,

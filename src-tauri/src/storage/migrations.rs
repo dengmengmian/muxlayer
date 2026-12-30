@@ -47,7 +47,9 @@ pub fn run_migrations(conn: &Connection) -> Result<(), AppError> {
 
     run_versioned_migrations(conn, current.max(1))?;
 
-    let tx = conn.unchecked_transaction()?;
+    // 必须一开始就排队拿写锁:先读 PRAGMA 再写时,并发初始化会在 WAL 下
+    // 触发 SQLITE_BUSY_SNAPSHOT,该错误不走 busy_timeout,导致偶发 database is locked。
+    let tx = crate::storage::db::begin_write(conn)?;
     ensure_additive_columns(&tx)?;
     ensure_additive_tables(&tx)?;
     // 每次启动都补齐 catalog 新增模型的默认价(INSERT OR IGNORE,幂等)。
@@ -81,7 +83,7 @@ fn run_versioned_step(
     version: u32,
     f: impl FnOnce(&Connection) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::storage::db::begin_write(conn)?;
     f(&tx)?;
     set_user_version(&tx, version)?;
     tx.commit()?;
@@ -253,6 +255,65 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
     // Agent 任务的真正开始时间和时限。旧行为空，表示没有记录。
     add_column_if_missing(conn, "agent_tasks", "started_at", "TEXT")?;
     add_column_if_missing(conn, "agent_tasks", "timeout_secs", "INTEGER")?;
+    // Agent Gateway R0：任务身份、调用来源、幂等键、身份证据（全部 nullable / 默认值）。
+    add_column_if_missing(conn, "agent_tasks", "run_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "request_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "profile_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "model", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "provider", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "reasoning_effort", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "caller", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "caller_depth", "INTEGER")?;
+    add_column_if_missing(conn, "agent_tasks", "identity_json", "TEXT")?;
+    // R0：Session 的安装实例 / Adapter / Profile 身份映射。
+    add_column_if_missing(conn, "agent_sessions", "installation_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "adapter_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "profile_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "model", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "provider", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "reasoning_effort", "TEXT")?;
+    // R0：持久化事件、幂等请求、Registry 信任/启停状态、发现缓存（纯新增表，不 bump 版本）。
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_events (
+            event_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL REFERENCES agent_tasks(task_id) ON DELETE CASCADE,
+            session_id TEXT NOT NULL,
+            run_id TEXT NOT NULL DEFAULT '',
+            seq INTEGER NOT NULL,
+            ts TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            source TEXT NOT NULL DEFAULT 'normalized',
+            truncated INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(task_id, seq)
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_events_task_seq
+            ON agent_events(task_id, seq);
+         CREATE TABLE IF NOT EXISTS agent_requests (
+            request_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            created_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS agent_registry_state (
+            agent_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            trusted_sha256 TEXT,
+            trusted_at TEXT,
+            updated_at TEXT NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS agent_discovery_cache (
+            agent_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            path TEXT,
+            realpath TEXT,
+            version TEXT,
+            source TEXT,
+            error TEXT,
+            probed_at TEXT NOT NULL
+         );",
+    )?;
     // Cleanup Center 的增量表（additive，不改既有表 / 不 bump user_version）。
     conn.execute_batch(CLEANUP_CENTER_DDL)?;
     // R3–Final 追加列：隔离区占用与通用文件计划历史（旧行取默认值）。

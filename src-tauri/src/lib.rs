@@ -15,6 +15,8 @@ pub mod cleanup;
 pub mod clipboard;
 pub mod compat;
 #[cfg(feature = "desktop")]
+pub mod host_integration;
+#[cfg(feature = "desktop")]
 mod screenshot;
 #[cfg(feature = "desktop")]
 mod shortcuts;
@@ -308,6 +310,14 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::get_agent_gateway_mcp_copy,
             commands::get_agent_gateway_diagnostics,
             commands::open_agent_gateway_data_dir,
+            commands::refresh_agent_gateway_registry,
+            commands::validate_agent_gateway_manifest,
+            commands::import_agent_gateway_manifest,
+            commands::remove_agent_gateway_manifest,
+            commands::set_agent_gateway_agent_enabled,
+            commands::setup_agent_gateway_host,
+            commands::remove_agent_gateway_host,
+            commands::verify_agent_gateway_host,
             commands::rollback_client_apply,
             commands::delete_client_apply_history,
             // Route Profiles

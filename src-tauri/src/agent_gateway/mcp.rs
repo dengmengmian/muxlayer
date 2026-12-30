@@ -41,14 +41,25 @@ pub struct Gateway {
     db_dir: PathBuf,
     executable: PathBuf,
     client: Option<super::ipc::IpcClient>,
+    caller_depth: u32,
+    caller_task_id: Option<String>,
 }
 
 impl Gateway {
     pub fn new(db_dir: PathBuf, executable: PathBuf) -> Self {
+        let caller_depth = std::env::var("MUXLAYER_AGENT_DEPTH")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+        let caller_task_id = std::env::var("MUXLAYER_AGENT_TASK_ID")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
         Self {
             db_dir,
             executable,
             client: None,
+            caller_depth,
+            caller_task_id,
         }
     }
 
@@ -128,7 +139,7 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "agent_list",
-            description: "List the coding agents (Codex / Claude Code) available through MuxLayer.",
+            description: "List all coding agents registered in the MuxLayer Agent Gateway (dynamic registry: Claude Code, Codex, Pi, ACP agents, declarative CLI agents, external adapters). Returns each agent's id, name, protocol/adapter, install and trust state, effective capabilities, profiles, version and executable state.",
             input_schema: json!({
                 "type": "object",
                 "properties": {},
@@ -137,16 +148,21 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_run",
-            description: "Submit a read-only audit task to an agent. Returns task_id/session_id immediately; \
-                          the task keeps running even if this MCP client exits. Poll with agent_status.",
+            description: "Submit a read-only task to any registered agent id (from agent_list). Returns task_id/session_id/run_id immediately; the task keeps running even if this MCP client exits. Use agent_wait or agent_status to read the result. Optional profile/model/provider/reasoning_effort select execution identity explicitly; request_id makes retries idempotent.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "agent": {"type": "string", "description": "Agent id from agent_list, e.g. codex-native or claude-code"},
+                    "agent": {"type": "string", "description": "Canonical agent id (or alias) from agent_list, e.g. codex, claude-code, pi, or any manifest-defined agent"},
                     "cwd": {"type": "string", "description": "Absolute path of the repository/directory to inspect"},
                     "prompt": {"type": "string", "description": "Task prompt"},
                     "permission": {"type": "string", "enum": ["read_only"], "default": "read_only"},
-                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Stop the task after this many seconds. No limit when omitted."}
+                    "profile": {"type": "string", "description": "Optional profile id for this agent (see agent_list profiles)"},
+                    "model": {"type": "string", "description": "Optional explicit model (only if effective model_selection capability is true)"},
+                    "provider": {"type": "string", "description": "Optional explicit provider (only if effective provider_selection capability is true)"},
+                    "reasoning_effort": {"type": "string", "description": "Optional reasoning effort/thinking level"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Stop the task after this many seconds. No limit when omitted."},
+                    "request_id": {"type": "string", "description": "Idempotency key (1..=128 chars). Repeats return the original submission."},
+                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45, "description": "Optional bounded wait after submit (default 0 = return immediately)."}
                 },
                 "required": ["agent", "cwd", "prompt"],
                 "additionalProperties": false
@@ -154,23 +170,37 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_continue",
-            description: "Continue an existing session (same provider thread) with a new prompt.",
+            description: "Continue an existing session (same provider/native thread) with a new prompt. Fails with unsupported_capability if the agent cannot resume, and session_not_found when the native session is missing; never silently creates a replacement session.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string"},
                     "prompt": {"type": "string"},
-                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400}
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400},
+                    "request_id": {"type": "string"},
+                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45}
                 },
                 "required": ["session_id", "prompt"],
                 "additionalProperties": false
             }),
         },
         Tool {
+            name: "agent_wait",
+            description: "Wait for a task to finish (bounded 0..=45s, default 30s). Event-driven, not polling. Returns current state and incremental event cursor; a wait timeout is NOT an error and does NOT cancel the task. Use agent_status to read the final answer (paginated for long answers).",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45, "default": 30},
+                    "return_on_progress": {"type": "boolean", "default": false, "description": "Return early when the task changes state or emits events"}
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        },
+        Tool {
             name: "agent_status",
-            description: "Query a task. Returns the complete TaskRecord plus explicit pagination metadata. \
-                          Long final answers are never truncated silently: pass final_answer_offset/final_answer_limit \
-                          (in Unicode characters) and concatenate the slices. Events are omitted unless events_limit is given.",
+            description: "Query a task. Returns the complete TaskRecord (including agent, run_id, identity evidence, events cursor) plus explicit pagination metadata. Long final answers are never truncated silently: pass final_answer_offset/final_answer_limit (in Unicode characters) and concatenate the slices. Events are omitted unless events_limit is given.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -186,8 +216,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_cancel",
-            description: "Request cancellation of a running task (real provider interrupt). \
-                          The response is not the final state: keep polling agent_status until it is terminal.",
+            description: "Request cancellation of a running task (real provider interrupt/kill). The response is not the final state: call agent_wait or agent_status until it is terminal.",
             input_schema: json!({
                 "type": "object",
                 "properties": {"task_id": {"type": "string"}},
@@ -232,25 +261,60 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
             if permission != "read_only" {
                 return Err(format!("unsupported permission `{permission}`"));
             }
-            Ok((
-                "agent_run",
-                json!({
-                    "agent": require_string(arguments, "agent")?,
-                    "cwd": require_string(arguments, "cwd")?,
-                    "prompt": require_string(arguments, "prompt")?,
-                    "permission": "read_only",
-                    "timeout_secs": require_usize(arguments, "timeout_secs")?,
-                }),
-            ))
+            let mut params = json!({
+                "agent": require_string(arguments, "agent")?,
+                "cwd": require_string(arguments, "cwd")?,
+                "prompt": require_string(arguments, "prompt")?,
+                "permission": "read_only",
+                "timeout_secs": require_usize(arguments, "timeout_secs")?,
+            });
+            for key in [
+                "profile",
+                "model",
+                "provider",
+                "reasoning_effort",
+                "request_id",
+            ] {
+                if let Some(value) = arguments.get(key).and_then(Value::as_str) {
+                    if !value.trim().is_empty() {
+                        params[key] = json!(value);
+                    }
+                }
+            }
+            Ok(("agent_run", params))
         }
-        "agent_continue" => Ok((
-            "agent_continue",
-            json!({
+        "agent_continue" => {
+            let mut params = json!({
                 "session_id": require_string(arguments, "session_id")?,
                 "prompt": require_string(arguments, "prompt")?,
                 "timeout_secs": require_usize(arguments, "timeout_secs")?,
-            }),
-        )),
+            });
+            if let Some(request_id) = arguments.get("request_id").and_then(Value::as_str) {
+                if !request_id.trim().is_empty() {
+                    params["request_id"] = json!(request_id);
+                }
+            }
+            Ok(("agent_continue", params))
+        }
+        "agent_wait" => {
+            let wait_secs = arguments
+                .get("wait_secs")
+                .and_then(Value::as_u64)
+                .unwrap_or(30)
+                .min(45);
+            let mut params = json!({
+                "task_id": require_string(arguments, "task_id")?,
+                "wait_secs": wait_secs,
+            });
+            if arguments
+                .get("return_on_progress")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                params["return_on_progress"] = json!(true);
+            }
+            Ok(("agent_wait", params))
+        }
         "agent_status" => {
             let mut params = json!({ "task_id": require_string(arguments, "task_id")? });
             for (argument, field) in [
@@ -284,14 +348,45 @@ fn tool_text(content: Value, is_error: bool) -> Value {
 async fn handle_call(gateway: &mut Gateway, id: Option<Value>, params: &Value) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
-    let (method, forwarded) = match tool_call_params(name, &arguments) {
+    let (method, mut forwarded) = match tool_call_params(name, &arguments) {
         Ok(forwarded) => forwarded,
         Err(message) => {
             return rpc_error(id, JSONRPC_INVALID_PARAMS, message);
         }
     };
+    if method == "agent_run" || method == "agent_continue" {
+        forwarded["caller"] = json!("mcp");
+        forwarded["caller_depth"] = json!(gateway.caller_depth);
+        if let Some(task_id) = gateway.caller_task_id.clone() {
+            forwarded["caller_task_id"] = json!(task_id);
+        }
+    }
+    let wait_secs = if method == "agent_run" || method == "agent_continue" {
+        arguments
+            .get("wait_secs")
+            .and_then(Value::as_u64)
+            .map(|secs| secs.min(45))
+            .unwrap_or(0)
+    } else {
+        0
+    };
     match gateway.call(method, forwarded).await {
-        Ok(value) => {
+        Ok(mut value) => {
+            if wait_secs > 0
+                && value.get("task_id").and_then(Value::as_str).is_some()
+                && value.get("error").is_none()
+            {
+                let task_id = value["task_id"].as_str().unwrap_or_default().to_string();
+                if let Ok(wait) = gateway
+                    .call(
+                        "agent_wait",
+                        json!({"task_id": task_id, "wait_secs": wait_secs}),
+                    )
+                    .await
+                {
+                    value["wait"] = wait;
+                }
+            }
             // `agent_*` 业务错误由服务端以 {"error":{"code","message"}} 明确回答。
             // TaskRecord（status / cancel）自身的 error 是任务数据，不能把一次成功的
             // 状态查询标成工具失败——取消或失败的任务仍必须可被客户端读取。
@@ -354,7 +449,7 @@ async fn handle_request(gateway: &mut Gateway, request: RpcRequest) -> Option<Va
                     "protocolVersion": version,
                     "capabilities": { "tools": { "listChanged": false } },
                     "serverInfo": { "name": "muxlayer-agent-gateway", "version": super::ipc::SERVICE_VERSION },
-                    "instructions": "Read-only coding agent gateway. agent_run returns immediately; poll agent_status until the task is terminal and read final_answer (paginated when needed).",
+                    "instructions": "Read-only coding agent gateway. agent_run returns immediately; use agent_wait with a bounded wait_secs to wait for a terminal state (do not busy-poll), then read agent_status/agent_events or final_answer. Use agent_list for currently registered agents and agent_cancel to stop a task.",
                 }),
             ))
         }
@@ -425,38 +520,95 @@ async fn read_stdio_line<R: tokio::io::AsyncBufRead + Unpin>(
 }
 
 /// MCP stdio 主循环：stdout 只写协议消息，日志一律 stderr。
-pub async fn serve_stdio(mut gateway: Gateway) -> Result<(), super::protocol::AgentError> {
-    use tokio::io::AsyncWriteExt;
+/// 每个请求独立任务 + 独立 IPC 连接，`agent_wait` 期间不会阻塞其它工具调用；
+/// `notifications/cancelled` 只中止对应的等待任务，不取消底层 Gateway 任务。
+pub async fn serve_stdio(gateway: Gateway) -> Result<(), super::protocol::AgentError> {
+    let db_dir = gateway.db_dir.clone();
+    let executable = gateway.executable.clone();
+    let caller_depth = gateway.caller_depth;
+    let caller_task_id = gateway.caller_task_id.clone();
     let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
-    let mut stdout = tokio::io::stdout();
+    let stdout = std::sync::Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
+    let mut inflight: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
+        std::collections::HashMap::new();
     let mut line = String::new();
     loop {
         line.clear();
         let read = read_stdio_line(&mut reader, &mut line).await?;
         if read == 0 {
             tracing::info!("MCP client closed stdin; exiting");
-            return Ok(());
+            break;
         }
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
         }
-        let response = handle_message(&mut gateway, trimmed).await;
-        if let Some(response) = response {
-            let mut encoded = serde_json::to_string(&response).map_err(|e| {
-                super::protocol::AgentError::new(ErrorCode::Protocol, e.to_string())
-            })?;
-            encoded.push('\n');
-            stdout
-                .write_all(encoded.as_bytes())
-                .await
-                .map_err(|e| super::protocol::AgentError::new(ErrorCode::Adapter, e.to_string()))?;
-            stdout
-                .flush()
-                .await
-                .map_err(|e| super::protocol::AgentError::new(ErrorCode::Adapter, e.to_string()))?;
+        let parsed: Result<RpcRequest, _> = serde_json::from_str(trimmed);
+        let Ok(request) = parsed else {
+            let response = rpc_error(None, JSONRPC_PARSE_ERROR, "invalid JSON-RPC message");
+            write_stdout_line(&stdout, &response).await?;
+            continue;
+        };
+        match request.method.as_str() {
+            "notifications/initialized" | "notifications/progress" => continue,
+            "notifications/cancelled" => {
+                // 只解除等待：中止对应请求任务，不取消底层任务。
+                if let Some(request_id) = request.params.as_ref().and_then(|p| p.get("requestId")) {
+                    if let Some(handle) = inflight.remove(&request_id.to_string()) {
+                        handle.abort();
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let key = request.id.as_ref().map(|id| id.to_string());
+        let stdout = stdout.clone();
+        let db_dir = db_dir.clone();
+        let executable = executable.clone();
+        let caller_task_id = caller_task_id.clone();
+        let handle = tokio::spawn(async move {
+            let mut task_gateway = Gateway {
+                db_dir,
+                executable,
+                client: None,
+                caller_depth,
+                caller_task_id,
+            };
+            if let Some(response) = handle_request(&mut task_gateway, request).await {
+                if let Err(error) = write_stdout_line(&stdout, &response).await {
+                    tracing::error!(error = %error.message, "MCP response write failed");
+                }
+            }
+        });
+        if let Some(key) = key {
+            inflight.retain(|_, handle| !handle.is_finished());
+            inflight.insert(key, handle);
         }
     }
+    for (_, handle) in inflight {
+        handle.abort();
+    }
+    Ok(())
+}
+
+async fn write_stdout_line(
+    stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    response: &Value,
+) -> Result<(), super::protocol::AgentError> {
+    use tokio::io::AsyncWriteExt;
+    let mut encoded = serde_json::to_string(response)
+        .map_err(|e| super::protocol::AgentError::new(ErrorCode::Protocol, e.to_string()))?;
+    encoded.push('\n');
+    let mut guard = stdout.lock().await;
+    guard
+        .write_all(encoded.as_bytes())
+        .await
+        .map_err(|e| super::protocol::AgentError::new(ErrorCode::Adapter, e.to_string()))?;
+    guard
+        .flush()
+        .await
+        .map_err(|e| super::protocol::AgentError::new(ErrorCode::Adapter, e.to_string()))
 }
 
 #[cfg(all(test, unix))]
@@ -541,6 +693,8 @@ mod phase_three_tests {
             db_dir: dir.path().to_owned(),
             executable: dir.path().join("missing-executable"),
             client: Some(client),
+            caller_depth: 0,
+            caller_task_id: None,
         };
         for (sequence, tool) in [(1, "agent_status"), (2, "agent_cancel")] {
             let response = handle_call(
@@ -607,6 +761,8 @@ mod phase_three_tests {
                 db_dir: dir.path().to_owned(),
                 executable: dir.path().join("missing-executable"),
                 client: Some(client),
+                caller_depth: 0,
+                caller_task_id: None,
             };
             let error = gateway.call(method, json!({})).await.unwrap_err();
             assert_eq!(worker.await.unwrap(), method);

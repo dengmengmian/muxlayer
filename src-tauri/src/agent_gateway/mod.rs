@@ -1,14 +1,20 @@
+pub mod acp;
 pub mod claude;
+pub mod cli_runner;
 pub mod codex;
 pub(crate) mod discovery;
 pub mod ipc;
+pub mod manifest;
 pub mod mcp;
+pub mod pi_rpc;
 mod process;
 pub mod protocol;
+pub mod registry;
 pub mod service;
 pub mod settings;
 pub mod store;
 pub use protocol::*;
+pub use registry::{AgentProvider, RegistryRuntime};
 pub use service::AgentService;
 pub use store::{MemoryStore, SqliteStore, TaskStore};
 

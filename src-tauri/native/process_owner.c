@@ -190,6 +190,8 @@ int agentgate_process_owner(int argc, char **argv) {
         int null = open("/dev/null", O_WRONLY);
         if (null == -1 || dup2(null, 2) == -1) _exit(125);
         if (null != 2) close(null);
+        // The exit-status report path is for the owner only; never expose it to the provider.
+        unsetenv("MUXLAYER_EXIT_STATUS_FILE");
         execvp(argv[0], argv);
         perror("agentgate owner: exec"); _exit(127);
     }
@@ -219,6 +221,22 @@ int agentgate_process_owner(int argc, char **argv) {
     int status = 0;
     if (failed) { (void)waitpid(root, &status, WNOHANG); }
     else while (waitpid(root, &status, 0) == -1) if (errno != EINTR) { failed = 1; break; }
+    // Optional exit-status report for the declarative CLI runner. The file path is
+    // chosen by Gateway inside a private session dir; O_EXCL avoids following a
+    // pre-existing symlink. Never written on ownership/cleanup failure.
+    if (!failed) {
+        const char *exit_file = getenv("MUXLAYER_EXIT_STATUS_FILE");
+        if (exit_file && exit_file[0]) {
+            int fd = open(exit_file, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd >= 0) {
+                char buf[32];
+                int code = WIFEXITED(status) ? WEXITSTATUS(status) : (WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1);
+                int len = snprintf(buf, sizeof buf, "%d\n", code);
+                if (len > 0) { ssize_t ignored = write(fd, buf, (size_t)len); (void)ignored; }
+                close(fd);
+            }
+        }
+    }
     close(kq); close(3); free(members);
     // 125 means ownership/cleanup failure, distinct from provider exit status.
     if (failed) { fprintf(stderr, "agentgate owner: cleanup incomplete\n"); return 125; }

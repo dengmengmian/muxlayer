@@ -1,0 +1,164 @@
+# MuxLayer bundled Agent Catalog (schema = 1).
+# Data only: compiled into the binary as read-only reference descriptors. No code here.
+# effective capabilities are computed by the Gateway (Adapter + policy), never from this file.
+
+schema = 1
+
+[[agent]]
+id = "claude-code"
+name = "Claude Code"
+description = "Anthropic's Claude Code coding agent CLI (native stream-json adapter)."
+protocol = "native"
+adapter = "native-claude"
+command = "claude"
+aliases = ["claude"]
+vendor = "Anthropic"
+website = "https://www.anthropic.com/claude-code"
+icon = "claude"
+install_hint = "Install the public Claude Code CLI and run `claude auth login` (or configure the CLI's own credentials)."
+
+[agent.discovery]
+bin_names = ["claude"]
+env_override = "AGENTGATE_CLAUDE_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+) \\(Claude Code\\)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "codex"
+name = "Codex"
+description = "OpenAI's Codex CLI (native app-server adapter)."
+protocol = "native"
+adapter = "native-codex"
+command = "codex"
+aliases = ["codex-native"]
+vendor = "OpenAI"
+website = "https://github.com/openai/codex"
+icon = "codex"
+install_hint = "Install the public Codex CLI and sign in with `codex login` (or configure the CLI's own credentials)."
+
+[agent.discovery]
+bin_names = ["codex"]
+env_override = "AGENTGATE_CODEX_BIN"
+version_args = ["--version"]
+version_pattern = "codex-cli\\s+([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "pi"
+name = "Pi"
+description = "Pi coding agent (native RPC adapter, reuses Pi's own auth and model configuration)."
+protocol = "native"
+adapter = "native-pi-rpc"
+command = "pi"
+aliases = ["pi-coding-agent"]
+vendor = "Earendil Works"
+website = "https://github.com/earendil-works/pi"
+icon = "pi"
+install_hint = "Install the Pi coding agent CLI and configure a provider with `pi auth` / Pi's own settings."
+
+[agent.discovery]
+bin_names = ["pi"]
+env_override = "AGENTGATE_PI_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "kimi-code"
+name = "Kimi Code"
+description = "Kimi Code CLI, connected through its built-in ACP server (`kimi acp`)."
+protocol = "acp"
+command = "kimi"
+args = ["acp"]
+aliases = ["kimi"]
+vendor = "Moonshot AI"
+website = "https://moonshotai.github.io/kimi-code/"
+icon = "kimi"
+install_hint = "Install Kimi Code CLI and sign in with `kimi login`."
+
+[agent.discovery]
+bin_names = ["kimi"]
+env_override = "AGENTGATE_KIMI_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "grok-build"
+name = "Grok Build"
+description = "Grok Build CLI, connected through its ACP server (`grok agent stdio`)."
+protocol = "acp"
+command = "grok"
+args = ["agent", "stdio"]
+aliases = ["grok"]
+vendor = "xAI"
+website = "https://x.ai"
+icon = "grok"
+install_hint = "Install Grok Build CLI and authenticate with its own login flow."
+
+[agent.discovery]
+bin_names = ["grok"]
+env_override = "AGENTGATE_GROK_BIN"
+version_args = ["--version"]
+version_pattern = "grok\\s+([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "opencode"
+name = "OpenCode"
+description = "OpenCode CLI, connected through its ACP server (`opencode acp`)."
+protocol = "acp"
+command = "opencode"
+args = ["acp"]
+vendor = "SST"
+website = "https://opencode.ai"
+icon = "opencode"
+install_hint = "Install the OpenCode CLI and configure its provider/auth."
+
+[agent.discovery]
+bin_names = ["opencode"]
+env_override = "AGENTGATE_OPENCODE_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "gemini-cli"
+name = "Gemini CLI"
+description = "Gemini CLI, connected through its ACP entry (flag depends on the installed version)."
+protocol = "acp"
+command = "gemini"
+args = ["--acp"]
+aliases = ["gemini"]
+vendor = "Google"
+website = "https://github.com/google-gemini/gemini-cli"
+icon = "gemini"
+install_hint = "Install the Gemini CLI and authenticate it. Very old releases used `--experimental-acp`."
+note = "ACP flag is version dependent; if the installed CLI rejects `--acp`, add a user manifest with the correct args."
+
+[agent.discovery]
+bin_names = ["gemini"]
+env_override = "AGENTGATE_GEMINI_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[[agent]]
+id = "codeleveler"
+name = "CodeLeveler"
+description = "CodeLeveler (catalog & discovery only in R0; its native adapter is not implemented yet)."
+protocol = "native"
+adapter = "unsupported"
+command = "leveler"
+vendor = "CodeLeveler"
+icon = "leveler"
+install_hint = "Install CodeLeveler separately. R0 discovers it but reports adapter unavailable."
+note = "The native CodeLeveler socket adapter is outside R0 delivery; the independent product is not modified."
+
+[agent.discovery]
+bin_names = ["leveler"]
+env_override = "AGENTGATE_LEVELER_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5

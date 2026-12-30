@@ -21,10 +21,15 @@ use crate::agent_gateway::{
 use crate::errors::{codes, AppError};
 use crate::security::redaction::redact_text;
 
+pub use crate::agent_gateway::registry::{
+    ManifestImportResult, ManifestValidation, RegistryRefreshReport,
+};
+pub use crate::agent_gateway::AgentDescriptor;
+pub use crate::host_integration::{HostSetupOutcome, HostVerification};
+
 pub const MCP_SERVER_NAME: &str = "muxlayer";
 pub const SERVE_BIN_SETTING: &str = "agent_gateway.serve_bin";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(6);
-const CLI_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const SERVICE_START_TIMEOUT: Duration = Duration::from_secs(20);
 const TEST_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -57,6 +62,20 @@ pub struct AgentGatewayAgentStatus {
     pub detection: String,
     pub warnings: Vec<String>,
     pub error: Option<String>,
+    // ---- R0 动态 Registry 字段 ----
+    pub aliases: Vec<String>,
+    pub description: String,
+    pub protocol: String,
+    pub adapter: String,
+    pub discovery_status: String,
+    pub enabled: bool,
+    pub trusted: bool,
+    pub capabilities: Vec<String>,
+    pub registry_source: String,
+    pub profiles: Vec<crate::agent_gateway::AgentProfileSummary>,
+    pub website: Option<String>,
+    pub install_hint: Option<String>,
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -139,6 +158,9 @@ pub struct AgentGatewayOverview {
     pub agents: Vec<AgentGatewayAgentStatus>,
     pub service: AgentGatewayServiceStatus,
     pub clients: Vec<AgentGatewayClientStatus>,
+    pub hosts: Vec<crate::host_integration::HostIntegrationStatus>,
+    pub registry_errors: Vec<crate::agent_gateway::registry::RegistryErrorInfo>,
+    pub registry_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -519,6 +541,19 @@ async fn codex_agent(
         detection: probe.detection.clone(),
         warnings: Vec::new(),
         error: probe.error.clone(),
+        aliases: Vec::new(),
+        description: String::new(),
+        protocol: "native".into(),
+        adapter: String::new(),
+        discovery_status: String::new(),
+        enabled: true,
+        trusted: true,
+        capabilities: Vec::new(),
+        registry_source: "bundled".into(),
+        profiles: Vec::new(),
+        website: None,
+        install_hint: None,
+        icon: None,
     };
     if probe.version.is_none() {
         return status;
@@ -717,6 +752,19 @@ async fn claude_agent(
         detection: probe.detection.clone(),
         warnings: Vec::new(),
         error: probe.error.clone(),
+        aliases: Vec::new(),
+        description: String::new(),
+        protocol: "native".into(),
+        adapter: String::new(),
+        discovery_status: String::new(),
+        enabled: true,
+        trusted: true,
+        capabilities: Vec::new(),
+        registry_source: "bundled".into(),
+        profiles: Vec::new(),
+        website: None,
+        install_hint: None,
+        icon: None,
     };
     if probe.version.is_none() {
         return status;
@@ -768,25 +816,193 @@ async fn claude_agent(
     status
 }
 
-pub async fn detect_agents(paths: &settings::AgentPaths) -> Vec<AgentGatewayAgentStatus> {
-    vec![
-        codex_agent(
-            paths.codex_bin.clone(),
-            paths
-                .codex_bin
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-        )
-        .await,
-        claude_agent(
-            paths.claude_bin.clone(),
-            paths
-                .claude_bin
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-        )
-        .await,
-    ]
+fn registry_for_desktop(
+    db_dir: &Path,
+) -> Result<std::sync::Arc<crate::agent_gateway::RegistryRuntime>, AppError> {
+    let store = ipc::open_store(db_dir).map_err(agent_error)?;
+    crate::agent_gateway::RegistryRuntime::new(db_dir.to_path_buf(), store).map_err(agent_error)
+}
+
+fn status_from_descriptor(
+    descriptor: &crate::agent_gateway::AgentDescriptor,
+) -> AgentGatewayAgentStatus {
+    let capabilities: Vec<String> = descriptor
+        .capabilities
+        .enabled_names()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let available = descriptor.capabilities.run
+        && descriptor.capabilities.read_only
+        && descriptor.enabled
+        && descriptor.trusted
+        && descriptor.installed
+        && matches!(
+            descriptor.discovery_status.as_str(),
+            "available" | "degraded" | "auth_required"
+        );
+    let state = match descriptor.discovery_status.as_str() {
+        "available" if !descriptor.enabled => "disabled",
+        "available" if !descriptor.trusted => "untrusted",
+        "available" => "available",
+        "degraded" => "degraded",
+        "auth_required" => "auth_required",
+        "unsupported_version" => "unsupported_version",
+        "unsupported_platform" => "unsupported_platform",
+        "untrusted" => "untrusted",
+        "disabled" => "disabled",
+        "missing_dependency" => "missing_dependency",
+        "not_installed" | "" => "not_installed",
+        other => other,
+    };
+    AgentGatewayAgentStatus {
+        id: descriptor.id.clone(),
+        name: descriptor.name.clone(),
+        installed: descriptor.installed,
+        executable: descriptor.executable.clone(),
+        version: descriptor.version.clone(),
+        state: state.to_string(),
+        available,
+        auth_state: if descriptor.discovery_status == "auth_required" {
+            "not_configured".into()
+        } else {
+            "unknown".into()
+        },
+        auth_detail: String::new(),
+        source: format!("{} ({})", descriptor.protocol, descriptor.adapter),
+        model: None,
+        config_path: None,
+        configured_path: None,
+        detection: if descriptor.source == "bundled" {
+            "auto".into()
+        } else {
+            descriptor.source.clone()
+        },
+        warnings: Vec::new(),
+        error: descriptor.error.clone(),
+        aliases: descriptor.aliases.clone(),
+        description: descriptor.description.clone(),
+        protocol: descriptor.protocol.clone(),
+        adapter: descriptor.adapter.clone(),
+        discovery_status: descriptor.discovery_status.clone(),
+        enabled: descriptor.enabled,
+        trusted: descriptor.trusted,
+        capabilities,
+        registry_source: descriptor.source.clone(),
+        profiles: descriptor.profiles.clone(),
+        website: descriptor.website.clone(),
+        install_hint: descriptor.install_hint.clone(),
+        icon: descriptor.icon.clone(),
+    }
+}
+
+fn merge_descriptor_fields(
+    status: &mut AgentGatewayAgentStatus,
+    descriptor: &crate::agent_gateway::AgentDescriptor,
+) {
+    let mapped = status_from_descriptor(descriptor);
+    status.id = descriptor.id.clone();
+    status.name = descriptor.name.clone();
+    status.aliases = descriptor.aliases.clone();
+    status.description = descriptor.description.clone();
+    status.protocol = descriptor.protocol.clone();
+    status.adapter = descriptor.adapter.clone();
+    status.discovery_status = descriptor.discovery_status.clone();
+    status.enabled = descriptor.enabled;
+    status.trusted = descriptor.trusted;
+    status.capabilities = mapped.capabilities.clone();
+    status.registry_source = descriptor.source.clone();
+    status.profiles = descriptor.profiles.clone();
+    status.website = descriptor.website.clone();
+    status.install_hint = descriptor.install_hint.clone();
+    status.icon = descriptor.icon.clone();
+    status.executable = descriptor.executable.clone().or(status.executable.clone());
+    status.version = descriptor.version.clone().or(status.version.clone());
+    status.installed = descriptor.installed;
+    status.available = mapped.available && status.auth_state != "not_configured";
+    if !descriptor.enabled || !descriptor.trusted || !descriptor.installed {
+        status.state = mapped.state;
+        status.available = false;
+    } else if status.discovery_status != "available" {
+        status.state = mapped.state;
+    }
+    if status.error.is_none() {
+        status.error = descriptor.error.clone();
+    }
+    if descriptor.source != "bundled" && status.detection == "auto" {
+        status.detection = descriptor.source.clone();
+    }
+}
+
+/// 动态 Registry 驱动的 Agent 检测（不再写死两个 Agent）。
+/// Claude/Codex 保留认证/模型来源等丰富信息；其余 Agent 直接由 Registry 描述生成。
+pub async fn detect_agents(
+    db_dir: &Path,
+    paths: &settings::AgentPaths,
+) -> (
+    Vec<AgentGatewayAgentStatus>,
+    Vec<crate::agent_gateway::registry::RegistryErrorInfo>,
+    Option<u64>,
+) {
+    let registry = match registry_for_desktop(db_dir) {
+        Ok(registry) => registry,
+        Err(error) => {
+            return (
+                vec![],
+                vec![crate::agent_gateway::registry::RegistryErrorInfo {
+                    code: "registry_error".into(),
+                    source: "desktop".into(),
+                    file: None,
+                    field: String::new(),
+                    message: error.message,
+                }],
+                None,
+            )
+        }
+    };
+    let _ = registry.refresh().await;
+    let descriptors = registry.list();
+    let errors = registry.errors();
+    let revision = Some(registry.revision());
+    let mut agents = Vec::new();
+    let overrides = settings::load_agent_overrides(db_dir).unwrap_or_default();
+    for descriptor in &descriptors {
+        let mut status = match descriptor.id.as_str() {
+            "codex" => {
+                codex_agent(
+                    paths.codex_bin.clone(),
+                    paths
+                        .codex_bin
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().to_string()),
+                )
+                .await
+            }
+            "claude-code" => {
+                claude_agent(
+                    paths.claude_bin.clone(),
+                    paths
+                        .claude_bin
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().to_string()),
+                )
+                .await
+            }
+            _ => {
+                let mut status = status_from_descriptor(descriptor);
+                if let Some(custom) = overrides.get(&descriptor.id) {
+                    status.configured_path = Some(custom.to_string_lossy().to_string());
+                    status.detection = "manual".into();
+                }
+                status
+            }
+        };
+        if descriptor.id == "codex" || descriptor.id == "claude-code" {
+            merge_descriptor_fields(&mut status, descriptor);
+        }
+        agents.push(status);
+    }
+    (agents, errors, revision)
 }
 
 fn format_service_log_line(line: &str) -> Option<String> {
@@ -1040,6 +1256,16 @@ async fn running_client(db_dir: &Path) -> Result<Option<ipc::IpcClient>, AppErro
         .map_err(|_| agent_error(AgentError::timeout("Agent Service connection timed out")))?
         .map(Some)
         .map_err(agent_error)
+}
+
+/// Ask a running Agent Service to reload its Registry after the Desktop
+/// changed manifests, enabled/disabled an agent, or changed a path override.
+/// No-op when the service is not running.
+async fn sync_service_registry(db_dir: &Path) -> Result<(), AppError> {
+    if let Some(mut client) = running_client(db_dir).await? {
+        call(&mut client, "agent_registry_refresh", json!({})).await?;
+    }
+    Ok(())
 }
 
 fn task_database(db_dir: &Path) -> PathBuf {
@@ -1490,290 +1716,27 @@ pub(crate) async fn detect_clients(serve: Option<&Path>) -> Vec<AgentGatewayClie
     clients
 }
 
-fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("Cannot read {}: {error}", path.display()),
-        )),
-    }
-}
-
-fn restore_config(path: &Path, before: Option<&[u8]>) -> Result<(), AppError> {
-    match before {
-        Some(bytes) => crate::fsutil::atomic_write(path, bytes, None).map_err(|error| {
-            AppError::new(
-                codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-                format!("Failed to restore {}: {error}", path.display()),
-            )
-        }),
-        None => {
-            if path.exists() {
-                std::fs::remove_file(path).map_err(|error| {
-                    AppError::new(
-                        codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-                        format!("Failed to remove {}: {error}", path.display()),
-                    )
-                })?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn stage_mcp_config(
-    id: &str,
-    root: &Path,
-    before: Option<&[u8]>,
-) -> Result<(PathBuf, (&'static str, OsString)), AppError> {
-    let (config, key, value) = match id {
-        "codeleveler" => (
-            root.join("config.toml"),
-            "LEVELER_HOME",
-            root.as_os_str().to_os_string(),
-        ),
-        "pi" => {
-            let agent = root.join("agent");
-            std::fs::create_dir_all(&agent).map_err(|error| {
-                AppError::new(
-                    codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-                    format!("Cannot create staging directory: {error}"),
-                )
-            })?;
-            (
-                agent.join("mcp.json"),
-                "PI_CODING_AGENT_DIR",
-                agent.into_os_string(),
-            )
-        }
-        _ => {
-            return Err(AppError::new(
-                codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
-                format!("unknown MCP client: {id}"),
-            ));
-        }
-    };
-    if let Some(before) = before {
-        std::fs::write(&config, before).map_err(|error| {
-            AppError::new(
-                codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-                format!("Cannot stage {}: {error}", config.display()),
-            )
-        })?;
-    }
-    Ok((config, (key, value)))
-}
-
-/// Install a config produced in a staging directory. The real file is only
-/// replaced when it still matches the bytes we read before invoking the client.
-/// `fsutil::atomic_write` uses a same-directory temp file and rename, so a
-/// crash cannot leave a partially written config.
-fn commit_staged_config(path: &Path, before: Option<&[u8]>, staged: &[u8]) -> Result<(), AppError> {
-    if read_bytes(path)?.as_deref() != before {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_CONFLICT,
-            "The client configuration changed while MuxLayer was updating it; refusing to overwrite it.",
-        )
-        .with_suggestion("Re-open the page and retry after the other change is finished."));
-    }
-    if let Some(parent) = path.parent() {
-        #[cfg(unix)]
-        let created = !parent.exists();
-        std::fs::create_dir_all(parent).map_err(|error| {
-            AppError::new(
-                codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-                format!("Cannot create {}: {error}", parent.display()),
-            )
-        })?;
-        #[cfg(unix)]
-        if created {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-        }
-    }
-    let mode = if before.is_some() { None } else { Some(0o600) };
-    crate::fsutil::atomic_write(path, staged, mode).map_err(|error| {
-        AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("Failed to write {}: {error}", path.display()),
-        )
-    })?;
-    if read_bytes(path)?.as_deref() != Some(staged) {
-        let _ = restore_config(path, before);
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            "The staged MCP configuration could not be verified after writing; the original file was restored.",
-        ));
-    }
-    Ok(())
-}
-
-async fn run_client_cli(
-    executable: &Path,
-    args: &[String],
-    envs: &[(&str, OsString)],
-) -> Result<String, AppError> {
-    let mut command = tokio::process::Command::new(executable);
-    apply_program_path(&mut command, executable);
-    command.envs(envs.iter().map(|(key, value)| (*key, value)));
-    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
-    match tokio::time::timeout(CLI_WRITE_TIMEOUT, command.output()).await {
-        Ok(Ok(output)) if output.status.success() => Ok(text(&output)),
-        Ok(Ok(output)) => Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("{} failed: {}", executable.display(), text(&output)),
-        )),
-        Ok(Err(error)) => Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("Cannot run {}: {error}", executable.display()),
-        )),
-        Err(_) => Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("{} timed out", executable.display()),
-        )),
-    }
-}
-
-enum McpMutation {
-    Proceed,
-    Noop(&'static str),
-}
-
-fn mcp_mutation(status: &AgentGatewayClientStatus, remove: bool) -> Result<McpMutation, AppError> {
-    if remove {
-        if !status.configured {
-            return Ok(McpMutation::Noop("MuxLayer MCP is already absent."));
-        }
-        if !status.managed {
-            return Err(AppError::new(
-                codes::AGENT_GATEWAY_MCP_CONFLICT,
-                "The existing `muxlayer` MCP entry is not managed by this app; refusing to remove it.",
-            ));
-        }
-    } else if status.configured && !status.managed {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_CONFLICT,
-            "An MCP server named `muxlayer` already exists with a different command.",
-        ));
-    } else if status.matching {
-        return Ok(McpMutation::Noop("MuxLayer MCP is already configured."));
-    }
-    Ok(McpMutation::Proceed)
-}
-
-async fn mutate_mcp(
-    id: &str,
-    serve: Option<&Path>,
-    remove: bool,
-    confirmed: bool,
-) -> Result<AgentGatewayMcpResult, AppError> {
-    if !confirmed {
-        return Err(AppError::validation("User confirmation is required"));
-    }
-    let resolved_serve = match serve {
-        Some(path) => Some(path.to_path_buf()),
-        None => probe_serve(None).await.path,
-    };
-    let Some(serve_path) = resolved_serve else {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_CLI_NOT_FOUND,
-            "Agent Gateway CLI is not installed",
-        )
-        .with_suggestion(install_hint()));
-    };
-    let status = detect_client(id, Some(&serve_path)).await?;
-    if !status.installed {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_CLIENT_NOT_INSTALLED,
-            format!("{} CLI is not installed", status.name),
-        )
-        .with_suggestion("Install the client CLI first, or copy the MCP configuration manually."));
-    }
-    let executable = status
-        .executable
-        .as_ref()
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            AppError::new(
-                codes::AGENT_GATEWAY_CLIENT_NOT_INSTALLED,
-                "client path unavailable",
-            )
-        })?;
-    match mcp_mutation(&status, remove)? {
-        McpMutation::Noop(message) => {
-            return Ok(AgentGatewayMcpResult {
-                status,
-                message: message.into(),
-            });
-        }
-        McpMutation::Proceed => {}
-    }
-    let config = PathBuf::from(&status.config_path);
-    let before = read_bytes(&config)?;
-    let staging = tempfile::tempdir().map_err(|error| {
-        AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            format!("Cannot create a staging directory: {error}"),
-        )
-    })?;
-    let (staged_config, env) = stage_mcp_config(id, staging.path(), before.as_deref())?;
-    let mut args: Vec<String> = vec!["mcp".into()];
-    if remove {
-        args.extend(["remove".into(), MCP_SERVER_NAME.into()]);
-    } else {
-        args.extend([
-            "add".into(),
-            MCP_SERVER_NAME.into(),
-            "--".into(),
-            serve_path.to_string_lossy().to_string(),
-            "mcp-agent".into(),
-        ]);
-    }
-    run_client_cli(&executable, &args, &[env]).await?;
-    let staged_entry = match id {
-        "codeleveler" => codeleveler_entry(&staged_config, MCP_SERVER_NAME)?,
-        "pi" => pi_entry(&staged_config, MCP_SERVER_NAME)?,
-        _ => None,
-    };
-    let staged_ok = if remove {
-        staged_entry.is_none()
-    } else {
-        staged_entry
-            .as_ref()
-            .is_some_and(|entry| entry_matches(entry, Some(&serve_path)))
-    };
-    if !staged_ok {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            "The client CLI did not produce the expected MCP configuration; the real client configuration was not changed.",
-        ));
-    }
-    let staged = read_bytes(&staged_config)?.ok_or_else(|| {
-        AppError::new(
-            codes::AGENT_GATEWAY_MCP_WRITE_FAILED,
-            "The client CLI removed its staged configuration unexpectedly.",
-        )
-    })?;
-    commit_staged_config(&config, before.as_deref(), &staged)?;
-    let after = detect_client(id, Some(&serve_path)).await?;
-    Ok(AgentGatewayMcpResult {
-        status: after,
-        message: if remove {
-            "MuxLayer MCP configuration removed.".into()
-        } else {
-            "MuxLayer MCP configuration saved.".into()
-        },
-    })
-}
-
+/// Backwards-compatible Tauri command entry point. Host integration is owned by
+/// `host_integration` (single write path with backups, atomic replace and
+/// post-write verification); this wrapper only maps the result to the legacy
+/// desktop status shape.
 pub(crate) async fn configure_client(
     id: &str,
     serve: Option<&Path>,
     confirmed: bool,
 ) -> Result<AgentGatewayMcpResult, AppError> {
-    mutate_mcp(id, serve, false, confirmed).await
+    if !confirmed {
+        return Err(AppError::validation("User confirmation is required"));
+    }
+    let serve_path = resolve_serve_path(serve).await?;
+    let home = crate::fsutil::home_dir()?;
+    let data = data_dir()?;
+    let outcome = crate::host_integration::setup_host(&home, &data, &serve_path, id, false).await?;
+    let status = detect_client(id, Some(&serve_path)).await?;
+    Ok(AgentGatewayMcpResult {
+        status,
+        message: outcome.message,
+    })
 }
 
 pub(crate) async fn remove_client(
@@ -1781,7 +1744,41 @@ pub(crate) async fn remove_client(
     serve: Option<&Path>,
     confirmed: bool,
 ) -> Result<AgentGatewayMcpResult, AppError> {
-    mutate_mcp(id, serve, true, confirmed).await
+    if !confirmed {
+        return Err(AppError::validation("User confirmation is required"));
+    }
+    let serve_path = resolve_serve_path(serve).await?;
+    let home = crate::fsutil::home_dir()?;
+    let data = data_dir()?;
+    let outcome = crate::host_integration::remove_host(&home, &data, &serve_path, id, false)?;
+    if !outcome.mcp_changed && !outcome.skill_changed && !outcome.warnings.is_empty() {
+        return Err(AppError::new(
+            codes::AGENT_GATEWAY_MCP_CONFLICT,
+            format!(
+                "{} MuxLayer entry was modified or is not managed by this app; refusing to remove it.",
+                id
+            ),
+        ));
+    }
+    let status = detect_client(id, Some(&serve_path)).await?;
+    Ok(AgentGatewayMcpResult {
+        status,
+        message: outcome.message,
+    })
+}
+
+async fn resolve_serve_path(serve: Option<&Path>) -> Result<PathBuf, AppError> {
+    let resolved = match serve {
+        Some(path) => Some(path.to_path_buf()),
+        None => probe_serve(None).await.path,
+    };
+    resolved.ok_or_else(|| {
+        AppError::new(
+            codes::AGENT_GATEWAY_CLI_NOT_FOUND,
+            "Agent Gateway CLI is not installed",
+        )
+        .with_suggestion(install_hint())
+    })
 }
 
 pub(crate) fn mcp_copy(id: &str, serve: Option<&Path>) -> Result<AgentGatewayMcpCopy, AppError> {
@@ -1808,11 +1805,15 @@ pub(crate) async fn test_agent(
             "Confirm that the connection test may consume model usage",
         ));
     }
-    if agent_id != "codex-native" && agent_id != "claude-code" {
-        return Err(AppError::new(
-            codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
-            format!("unknown Agent: {agent_id}"),
-        ));
+    {
+        let registry = registry_for_desktop(db_dir)?;
+        let _ = registry.refresh().await;
+        registry.canonical_id(agent_id).map_err(|_| {
+            AppError::new(
+                codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
+                format!("unknown Agent: {agent_id}"),
+            )
+        })?;
     }
     let started_service = !service_status(db_dir, cli).await.running;
     if started_service {
@@ -1925,15 +1926,26 @@ pub(crate) async fn overview(
 ) -> Result<AgentGatewayOverview, AppError> {
     let paths = settings::load(db_dir).map_err(agent_error)?;
     let cli_probe = probe_serve(serve_setting).await;
-    let agents = detect_agents(&paths).await;
+    let (agents, registry_errors, registry_revision) = detect_agents(db_dir, &paths).await;
     let service = service_status(db_dir, &cli_probe).await;
     let clients = detect_clients(cli_probe.path.as_deref()).await;
+    let serve_path = cli_probe
+        .path
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("agentgate-serve"));
+    let home = crate::fsutil::home_dir()?;
+    let hosts = crate::host_integration::host_statuses(&home, db_dir, &serve_path).await;
+    // 用户在该页手动刷新时，也把运行中的服务 Registry 重新加载。
+    sync_service_registry(db_dir).await?;
     Ok(AgentGatewayOverview {
         cli: cli_status(&cli_probe),
         data_dir: db_dir.to_string_lossy().to_string(),
         agents,
         service,
         clients,
+        hosts,
+        registry_errors,
+        registry_revision,
     })
 }
 
@@ -1943,16 +1955,86 @@ pub(crate) async fn save_agent_path(
     path: Option<PathBuf>,
     serve: Option<&Path>,
 ) -> Result<AgentGatewayPathResult, AppError> {
-    let key = match agent_id {
-        "codex-native" => CODEX_BIN_KEY,
-        "claude-code" => CLAUDE_BIN_KEY,
-        _ => {
-            return Err(AppError::new(
-                codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
-                format!("unknown Agent: {agent_id}"),
-            ))
+    let legacy = matches!(
+        agent_id,
+        "codex-native" | "codex" | "claude-code" | "claude"
+    );
+    if legacy {
+        let is_codex = matches!(agent_id, "codex-native" | "codex");
+        let key = if is_codex {
+            CODEX_BIN_KEY
+        } else {
+            CLAUDE_BIN_KEY
+        };
+        if let Some(ref path) = path {
+            if !path.is_absolute() {
+                return Err(AppError::new(
+                    codes::AGENT_GATEWAY_PATH_INVALID,
+                    "Agent CLI path must be absolute",
+                ));
+            }
+            let probe = probe_cli(
+                if is_codex { "codex" } else { "claude" },
+                Some(path),
+                if is_codex {
+                    "AGENTGATE_CODEX_BIN"
+                } else {
+                    "AGENTGATE_CLAUDE_BIN"
+                },
+                if is_codex {
+                    "codex-cli "
+                } else {
+                    "Claude Code"
+                },
+            )
+            .await;
+            if probe.version.is_none() {
+                return Err(AppError::new(
+                    codes::AGENT_GATEWAY_PATH_INVALID,
+                    probe
+                        .error
+                        .unwrap_or_else(|| "Configured CLI path could not be executed".into()),
+                ));
+            }
         }
-    };
+        settings::set_bin(db_dir, key, path.as_deref()).map_err(agent_error)?;
+        let paths = settings::load(db_dir).map_err(agent_error)?;
+        let status = if is_codex {
+            codex_agent(
+                paths.codex_bin.clone(),
+                paths
+                    .codex_bin
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+            )
+            .await
+        } else {
+            claude_agent(
+                paths.claude_bin.clone(),
+                paths
+                    .claude_bin
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().to_string()),
+            )
+            .await
+        };
+        let requires_service_restart = service_status(db_dir, &probe_serve(serve).await)
+            .await
+            .running;
+        return Ok(AgentGatewayPathResult {
+            status,
+            requires_service_restart,
+        });
+    }
+    // 动态 Registry Agent：按规范 ID 保存路径，并重新探测校验。
+    let registry = registry_for_desktop(db_dir)?;
+    let _ = registry.refresh().await;
+    let canonical = registry.canonical_id(agent_id).map_err(|_| {
+        AppError::new(
+            codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
+            format!("unknown Agent: {agent_id}"),
+        )
+    })?;
     if let Some(ref path) = path {
         if !path.is_absolute() {
             return Err(AppError::new(
@@ -1960,54 +2042,68 @@ pub(crate) async fn save_agent_path(
                 "Agent CLI path must be absolute",
             ));
         }
-        let probe = probe_cli(
-            if agent_id == "codex-native" {
-                "codex"
-            } else {
-                "claude"
-            },
-            Some(path),
-            if agent_id == "codex-native" {
-                "AGENTGATE_CODEX_BIN"
-            } else {
-                "AGENTGATE_CLAUDE_BIN"
-            },
-            if agent_id == "codex-native" {
-                "codex-cli "
-            } else {
-                "Claude Code"
-            },
-        )
-        .await;
-        if probe.version.is_none() {
+        let ok = std::fs::metadata(path).is_ok_and(|m| {
+            if !m.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                m.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        });
+        if !ok {
             return Err(AppError::new(
                 codes::AGENT_GATEWAY_PATH_INVALID,
-                probe
-                    .error
-                    .unwrap_or_else(|| "Configured CLI path could not be executed".into()),
+                "Configured path is not an executable file",
             ));
         }
     }
-    settings::set_bin(db_dir, key, path.as_deref()).map_err(agent_error)?;
-    let paths = settings::load(db_dir).map_err(agent_error)?;
-    let status = if agent_id == "codex-native" {
-        codex_agent(
-            paths.codex_bin.clone(),
-            paths
-                .codex_bin
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
+    let previous_override = settings::load_agent_overrides(db_dir)
+        .map_err(agent_error)?
+        .get(&canonical)
+        .cloned();
+    settings::set_agent_bin(db_dir, &canonical, path.as_deref()).map_err(agent_error)?;
+    let registry = registry_for_desktop(db_dir)?;
+    let _ = registry.refresh().await;
+    let descriptor = registry
+        .list()
+        .into_iter()
+        .find(|d| d.id == canonical)
+        .ok_or_else(|| {
+            AppError::new(
+                codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
+                format!("unknown Agent: {agent_id}"),
+            )
+        })?;
+    if path.is_some()
+        && !matches!(
+            descriptor.discovery_status.as_str(),
+            "available" | "degraded" | "disabled" | "untrusted"
         )
-        .await
+    {
+        // 校验失败不留下坏路径：恢复之前的覆盖并重新探测。
+        let _ = settings::set_agent_bin(db_dir, &canonical, previous_override.as_deref());
+        let _ = registry.refresh().await;
+        return Err(AppError::new(
+            codes::AGENT_GATEWAY_PATH_INVALID,
+            descriptor
+                .error
+                .clone()
+                .unwrap_or_else(|| "Configured CLI path could not be executed".into()),
+        ));
+    }
+    sync_service_registry(db_dir).await?;
+    let mut status = status_from_descriptor(&descriptor);
+    status.configured_path = path.as_ref().map(|p| p.to_string_lossy().to_string());
+    status.detection = if status.configured_path.is_some() {
+        "manual".into()
     } else {
-        claude_agent(
-            paths.claude_bin.clone(),
-            paths
-                .claude_bin
-                .as_ref()
-                .map(|p| p.to_string_lossy().to_string()),
-        )
-        .await
+        "auto".into()
     };
     let requires_service_restart = service_status(db_dir, &probe_serve(serve).await)
         .await
@@ -2016,6 +2112,117 @@ pub(crate) async fn save_agent_path(
         status,
         requires_service_restart,
     })
+}
+
+fn registry_app_error(error: AgentError) -> AppError {
+    let code = match error.code {
+        crate::agent_gateway::ErrorCode::ManifestInvalid => codes::AGENT_GATEWAY_MANIFEST_INVALID,
+        crate::agent_gateway::ErrorCode::RegistryConflict => codes::AGENT_GATEWAY_REGISTRY_ERROR,
+        crate::agent_gateway::ErrorCode::UnknownAgent => codes::AGENT_GATEWAY_AGENT_NOT_FOUND,
+        _ => codes::AGENT_GATEWAY_REGISTRY_ERROR,
+    };
+    AppError::new(code, error.message)
+}
+
+pub(crate) async fn registry_refresh(
+    db_dir: &Path,
+) -> Result<crate::agent_gateway::registry::RegistryRefreshReport, AppError> {
+    let registry = registry_for_desktop(db_dir)?;
+    let report = registry.refresh().await.map_err(registry_app_error)?;
+    sync_service_registry(db_dir).await?;
+    Ok(report)
+}
+
+pub(crate) fn validate_manifest(
+    db_dir: &Path,
+    raw: &str,
+) -> Result<crate::agent_gateway::registry::ManifestValidation, AppError> {
+    let registry = registry_for_desktop(db_dir)?;
+    registry.validate_manifest(raw).map_err(registry_app_error)
+}
+
+pub(crate) async fn import_manifest(
+    db_dir: &Path,
+    raw: &str,
+) -> Result<crate::agent_gateway::registry::ManifestImportResult, AppError> {
+    let registry = registry_for_desktop(db_dir)?;
+    let result = registry
+        .import_manifest_bytes(raw)
+        .map_err(registry_app_error)?;
+    let _ = registry.refresh_discovery().await;
+    let descriptor = registry
+        .list()
+        .into_iter()
+        .find(|d| d.id == result.id)
+        .unwrap_or(result.descriptor);
+    sync_service_registry(db_dir).await?;
+    Ok(crate::agent_gateway::registry::ManifestImportResult {
+        descriptor,
+        ..result
+    })
+}
+
+pub(crate) async fn remove_manifest(db_dir: &Path, agent_id: &str) -> Result<(), AppError> {
+    let registry = registry_for_desktop(db_dir)?;
+    registry
+        .remove_user_manifest(agent_id)
+        .map_err(registry_app_error)?;
+    sync_service_registry(db_dir).await
+}
+
+pub(crate) async fn set_agent_enabled(
+    db_dir: &Path,
+    agent_id: &str,
+    enabled: bool,
+) -> Result<crate::agent_gateway::AgentDescriptor, AppError> {
+    let registry = registry_for_desktop(db_dir)?;
+    let descriptor = registry
+        .set_enabled(agent_id, enabled)
+        .map_err(registry_app_error)?;
+    sync_service_registry(db_dir).await?;
+    Ok(descriptor)
+}
+
+async fn resolve_serve(serve_setting: Option<&Path>) -> Result<PathBuf, AppError> {
+    let cli = probe_serve(serve_setting).await;
+    cli.path.ok_or_else(|| {
+        AppError::new(
+            codes::AGENT_GATEWAY_CLI_NOT_FOUND,
+            "agentgate-serve is not installed; set its path before managing host integrations",
+        )
+    })
+}
+
+pub(crate) async fn setup_host_integration(
+    db_dir: &Path,
+    serve_setting: Option<&Path>,
+    host_id: &str,
+    repair: bool,
+) -> Result<crate::host_integration::HostSetupOutcome, AppError> {
+    let serve = resolve_serve(serve_setting).await?;
+    let home = crate::fsutil::home_dir()?;
+    crate::host_integration::setup_host(&home, db_dir, &serve, host_id, repair).await
+}
+
+pub(crate) async fn remove_host_integration(
+    db_dir: &Path,
+    serve_setting: Option<&Path>,
+    host_id: &str,
+    force: bool,
+) -> Result<crate::host_integration::HostSetupOutcome, AppError> {
+    let serve = resolve_serve(serve_setting).await?;
+    let home = crate::fsutil::home_dir()?;
+    crate::host_integration::remove_host(&home, db_dir, &serve, host_id, force)
+}
+
+pub(crate) async fn verify_host_integration(
+    db_dir: &Path,
+    serve_setting: Option<&Path>,
+    host_id: &str,
+) -> Result<crate::host_integration::HostVerification, AppError> {
+    let serve = resolve_serve(serve_setting).await?;
+    let home = crate::fsutil::home_dir()?;
+    crate::host_integration::verify_host(&home, db_dir, &serve, host_id)
 }
 
 pub(crate) async fn diagnostics(
@@ -2240,88 +2447,6 @@ mod tests {
         assert_eq!(entry.args, vec!["mcp-agent"]);
     }
 
-    fn status_with_entry(
-        entry: Option<McpEntry>,
-        serve: Option<&Path>,
-    ) -> AgentGatewayClientStatus {
-        let probe = CliProbe {
-            installed: true,
-            path: Some(PathBuf::from("/tmp/pi")),
-            version: Some("1.3.0".into()),
-            detection: "path".into(),
-            error: None,
-        };
-        client_status_from_parts(
-            "pi",
-            "Pi Agent",
-            &probe,
-            Path::new("/tmp/mcp.json"),
-            entry.as_ref(),
-            serve,
-        )
-    }
-
-    #[test]
-    fn stale_managed_entry_is_updated_or_removed_instead_of_conflicting() {
-        let serve = Path::new("/new/agentgate-serve");
-        let stale = McpEntry {
-            command: "/old/agentgate-serve".into(),
-            args: vec!["mcp-agent".into()],
-        };
-        let status = status_with_entry(Some(stale), Some(serve));
-
-        assert!(status.managed);
-        assert!(!status.matching);
-        assert_eq!(status.config_status, "stale");
-        assert!(matches!(
-            mcp_mutation(&status, false),
-            Ok(McpMutation::Proceed)
-        ));
-        assert!(matches!(
-            mcp_mutation(&status, true),
-            Ok(McpMutation::Proceed)
-        ));
-    }
-
-    #[test]
-    fn mcp_mutation_refuses_conflicts_and_skips_unchanged_entries() {
-        let serve = Path::new("/tmp/agentgate-serve");
-        let matching = McpEntry {
-            command: "/tmp/agentgate-serve".into(),
-            args: vec!["mcp-agent".into()],
-        };
-        let conflicting = McpEntry {
-            command: "/bin/echo".into(),
-            args: vec!["mcp-agent".into()],
-        };
-
-        assert!(matches!(
-            mcp_mutation(&status_with_entry(None, Some(serve)), false),
-            Ok(McpMutation::Proceed)
-        ));
-        assert!(matches!(
-            mcp_mutation(&status_with_entry(None, Some(serve)), true),
-            Ok(McpMutation::Noop(_))
-        ));
-        assert!(matches!(
-            mcp_mutation(
-                &status_with_entry(Some(matching.clone()), Some(serve)),
-                true
-            ),
-            Ok(McpMutation::Proceed)
-        ));
-        assert!(matches!(
-            mcp_mutation(&status_with_entry(Some(matching), Some(serve)), false),
-            Ok(McpMutation::Noop(_))
-        ));
-        assert!(mcp_mutation(
-            &status_with_entry(Some(conflicting.clone()), Some(serve)),
-            false
-        )
-        .is_err());
-        assert!(mcp_mutation(&status_with_entry(Some(conflicting), Some(serve)), true).is_err());
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn bundled_cli_is_used_when_no_other_cli_exists() {
@@ -2412,71 +2537,6 @@ mod tests {
 
         assert!(!status.installed);
         assert_eq!(status.config_status, "unavailable");
-    }
-
-    #[test]
-    fn staging_layout_matches_each_client_environment() {
-        let dir = tempfile::tempdir().unwrap();
-        let (pi_path, (pi_key, _)) =
-            stage_mcp_config("pi", dir.path(), Some(b"{\"mcpServers\":{}}")).unwrap();
-        assert_eq!(pi_key, "PI_CODING_AGENT_DIR");
-        assert!(pi_path.ends_with("agent/mcp.json"));
-        assert_eq!(
-            std::fs::read_to_string(&pi_path).unwrap(),
-            "{\"mcpServers\":{}}"
-        );
-
-        let (leveler_path, (leveler_key, _)) =
-            stage_mcp_config("codeleveler", dir.path(), Some(b"")).unwrap();
-        assert_eq!(leveler_key, "LEVELER_HOME");
-        assert!(leveler_path.ends_with("config.toml"));
-    }
-
-    #[test]
-    fn staged_config_creates_missing_parent_directories() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(".leveler").join("config.toml");
-
-        commit_staged_config(&path, None, b"staged").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "staged");
-    }
-
-    #[test]
-    fn staged_config_refuses_to_overwrite_an_external_change() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, "external update").unwrap();
-
-        let error = commit_staged_config(&path, Some(b"original"), b"staged").unwrap_err();
-
-        assert_eq!(error.code, codes::AGENT_GATEWAY_MCP_CONFLICT);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "external update");
-    }
-
-    #[test]
-    fn staged_config_is_installed_when_the_original_is_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.json");
-        std::fs::write(&path, "original").unwrap();
-
-        commit_staged_config(&path, Some(b"original"), b"staged").unwrap();
-
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "staged");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn staged_config_new_file_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-
-        commit_staged_config(&path, None, b"staged").unwrap();
-
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
     }
 
     #[cfg(unix)]
@@ -2626,6 +2686,8 @@ mod tests {
                 prompt: "wait".into(),
                 permission: crate::agent_gateway::PermissionMode::ReadOnly,
                 timeout_secs: None,
+
+                ..Default::default()
             })
             .unwrap();
         let kept = stop_service(dir.path(), &cli, false).await.unwrap();
@@ -2665,6 +2727,7 @@ mod tests {
                 permissions: vec![crate::agent_gateway::PermissionMode::ReadOnly],
                 supports_continuation: false,
                 supports_cancel: true,
+                ..Default::default()
             }
         }
         fn connect(

@@ -1347,6 +1347,70 @@ async openAgentGatewayDataDir() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async refreshAgentGatewayRegistry() : Promise<Result<RegistryRefreshReport, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("refresh_agent_gateway_registry") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async validateAgentGatewayManifest(raw: string) : Promise<Result<ManifestValidation, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("validate_agent_gateway_manifest", { raw }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async importAgentGatewayManifest(raw: string) : Promise<Result<ManifestImportResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("import_agent_gateway_manifest", { raw }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removeAgentGatewayManifest(agentId: string) : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_agent_gateway_manifest", { agentId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setAgentGatewayAgentEnabled(agentId: string, enabled: boolean) : Promise<Result<AgentDescriptor, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("set_agent_gateway_agent_enabled", { agentId, enabled }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async setupAgentGatewayHost(hostId: string, repair: boolean) : Promise<Result<HostSetupOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("setup_agent_gateway_host", { hostId, repair }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async removeAgentGatewayHost(hostId: string, force: boolean) : Promise<Result<HostSetupOutcome, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("remove_agent_gateway_host", { hostId, force }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async verifyAgentGatewayHost(hostId: string) : Promise<Result<HostVerification, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("verify_agent_gateway_host", { hostId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 /**
  * 回滚到某条历史记录所代表的盘上状态(不存在的文件被删除)。回滚前先存当前状态,
  * 所以回滚本身也能在历史里再撤销。
@@ -3734,17 +3798,30 @@ export type AbandonedAttempt = { attempt: AttemptRef; error_code: string; status
 skipped: boolean }
 export type ActiveRequest = { request_id: string; client: string; route: string; route_profile_id: string | null; started_at: string; phase: RequestPhase; current: AttemptRef | null; abandoned: AbandonedAttempt[] }
 export type AddProviderToRouteInput = { priority: number | null; model_override: string | null; cooldown_seconds: number | null; failover_on_status_codes: string | null; failover_on_error_keywords: string | null; routing_conditions: string | null }
+/**
+ * 对外暴露的有效能力。只有 Adapter 协商/观测 + Gateway 策略交集后才置 true。
+ */
+export type AgentCapabilities = { run: boolean; read_only: boolean; resume: boolean; continue: boolean; cancel: boolean; interrupt: boolean; steer: boolean; stream_events: boolean; structured_output: boolean; model_selection: boolean; provider_selection: boolean; reasoning_effort: boolean; native_session: boolean; background_execution: boolean; permission_request: boolean; workspace_write: boolean }
+export type AgentDescriptor = { id: string; name: string; permissions: PermissionMode[]; supports_continuation: boolean; supports_cancel: boolean; aliases?: string[]; description?: string; 
+/**
+ * "native" | "acp" | "cli"
+ */
+protocol?: string; 
+/**
+ * "native-claude" | "native-codex" | "native-pi-rpc" | "acp" | "declarative-cli" | ...
+ */
+adapter?: string; version?: string | null; installed?: boolean; discovery_status?: string; enabled?: boolean; trusted?: boolean; source?: string; capabilities?: AgentCapabilities; capability_sources?: Partial<{ [key in string]: CapabilityState }>; profiles?: AgentProfileSummary[]; executable?: string | null; icon?: string | null; website?: string | null; install_hint?: string | null; error?: string | null }
 export type AgentError = { code: ErrorCode; message: string; 
 /**
  * 因为等太久而结束。单独成字段而不是新错误码：旧版本读到不认识的错误码会解码失败。
  */
 timed_out: boolean }
-export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null }
+export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null; aliases: string[]; description: string; protocol: string; adapter: string; discovery_status: string; enabled: boolean; trusted: boolean; capabilities: string[]; registry_source: string; profiles: AgentProfileSummary[]; website: string | null; install_hint: string | null; icon: string | null }
 export type AgentGatewayCliStatus = { installed: boolean; path: string | null; version: string | null; detection: string; error: string | null; install_hint: string; download_url: string }
 export type AgentGatewayClientStatus = { id: string; name: string; installed: boolean; version: string | null; executable: string | null; config_path: string; config_exists: boolean; mcp_name: string; config_status: string; configured: boolean; managed: boolean; matching: boolean; command: string | null; args: string[]; copy_command: string; copy_args: string[]; copy_json: string; copy_toml: string; compatibility: string; requires_upgrade: boolean; warning: string | null; error: string | null; live_status_available: boolean; live_status_note: string }
 export type AgentGatewayMcpCopy = { name: string; command: string; args: string[]; json: string; toml: string; note: string }
 export type AgentGatewayMcpResult = { status: AgentGatewayClientStatus; message: string }
-export type AgentGatewayOverview = { cli: AgentGatewayCliStatus; data_dir: string; agents: AgentGatewayAgentStatus[]; service: AgentGatewayServiceStatus; clients: AgentGatewayClientStatus[] }
+export type AgentGatewayOverview = { cli: AgentGatewayCliStatus; data_dir: string; agents: AgentGatewayAgentStatus[]; service: AgentGatewayServiceStatus; clients: AgentGatewayClientStatus[]; hosts: HostIntegrationStatus[]; registry_errors: RegistryErrorInfo[]; registry_revision: number | null }
 export type AgentGatewayPathResult = { status: AgentGatewayAgentStatus; requires_service_restart: boolean }
 export type AgentGatewayServiceAgent = { id: string; name: string; permissions: string[] }
 export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string | null; cli_version: string | null; data_dir: string; running: boolean; service_version: string | null; running_tasks: string[]; agents: AgentGatewayServiceAgent[]; last_error: string | null; error: string | null; install_hint: string; download_url: string }
@@ -3766,6 +3843,7 @@ export type AgentGatewayTestResult = { success: boolean; agent: string; state: s
  * 没通过时必有值。
  */
 failure: AgentTestFailure | null; duration_ms: number; started_service: boolean }
+export type AgentProfileSummary = { id: string; provider?: string | null; model?: string | null; reasoning_effort?: string | null }
 export type AgentScanNote = { agent: string; availability: string; root: string; message: string | null }
 /**
  * 连接测试没通过的原因，给界面选文案用，不用去认错误文本。
@@ -3830,6 +3908,10 @@ limit: number | null;
  * `notify_only` | `block` | `force_cheapest`
  */
 strategy: string }
+/**
+ * 能力来源：声明 / 发现 / 协商 / 验证 / 生效 / 不支持 / 未知。
+ */
+export type CapabilityState = "declared" | "discovered" | "negotiated" | "verified" | "effective" | "unsupported" | "unknown"
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null; 
 /**
  * 这一项查到的具体数字、名字或地址。界面按 `id` 写说明,再带上它。
@@ -4103,7 +4185,7 @@ export type ErrorCode = "invalid_request" | "unsupported_permission" | "unknown_
 /**
  * 本地 IPC 未通过认证（第二阶段新增）。
  */
-"unauthorized"
+"unauthorized" | "agent_not_installed" | "agent_disabled" | "agent_not_trusted" | "agent_unavailable" | "adapter_unavailable" | "unsupported_capability" | "unsupported_protocol" | "manifest_invalid" | "auth_required" | "model_unavailable" | "provider_unavailable" | "permission_denied" | "workspace_denied" | "session_not_found" | "session_busy" | "session_mismatch" | "task_not_found" | "task_cancelled" | "task_timeout" | "output_invalid" | "rate_limited" | "idempotency_conflict" | "registry_conflict" | "recursion_detected" | "trust_required" | "version_mismatch" | "unsupported_platform" | "binary_missing"
 export type ExpectedProvider = { provider_id: string; provider_name: string; model: string; reason: ExpectedReason }
 /**
  * 预计使用的供应商为什么不是配置的首选。
@@ -4258,6 +4340,25 @@ export type HistoryPage = { revision: string; items: HistoryCard[]; next_cursor:
 export type HistoryPageQuery = { session: string; query_id: number; group: string; search: string; kind_filter: string; cursor: string | null; limit: number; revision: string | null }
 export type HistoryPreview = { id: string; revision: number; kind: EntryKind; text: string }
 export type HistoryPreviewQuery = { id: string; revision: number }
+export type HostIntegrationStatus = { host_id: string; name: string; installed: boolean; version: string | null; executable: string | null; 
+/**
+ * mcp+skill | mcp_only | cli_only | unsupported
+ */
+integration_mode: string; 
+/**
+ * configured | not_configured | stale | conflict | error | unsupported
+ */
+mcp_state: string; 
+/**
+ * installed | update_available | not_installed | modified | unsupported
+ */
+skill_state: string; skill_version: string | null; ready: boolean; config_path: string | null; skill_path: string | null; requires_reload: boolean; can_setup: boolean; can_remove: boolean; warnings: string[]; error: string | null }
+export type HostSetupOutcome = { host_id: string; 
+/**
+ * configured | already_configured | updated | repaired | removed | already_removed | partial
+ */
+action: string; mcp_state: string; skill_state: string; mcp_changed: boolean; skill_changed: boolean; skill_version: string | null; backup_paths: string[]; warnings: string[]; message: string }
+export type HostVerification = { host_id: string; config_valid: boolean; mcp_configured: boolean; gateway_entry_matches: boolean; skill_installed: boolean; skill_matches_release: boolean; ok: boolean; details: string[] }
 export type ImportSummary = { providers_imported: number; route_profiles_imported: number; members_imported: number; 
 /**
  * API keys 是否随导入回填了：true = 导入文件携带了密钥并写入；
@@ -4433,6 +4534,8 @@ reachable: boolean;
  * Models from GET /v1/models when reachable and JSON-shaped.
  */
 models: string[]; hint: string }
+export type ManifestImportResult = { id: string; path: string; sha256: string; updated: boolean; needs_trust: boolean; descriptor: AgentDescriptor }
+export type ManifestValidation = { id: string; name: string; protocol: string; adapter: string; supports_resume: boolean; read_only: boolean; args_count: number }
 /**
  * 一个 server 在某个客户端某个作用域里的取值。
  */
@@ -4634,6 +4737,7 @@ export type PerformAction = "paste" | "paste_plain" | "copy_only"
 export type PerformOutcome = "copied" | "dispatched" | "changed" | "unavailable" | "failed"
 export type PerformRequest = { session: string; write_id: string; entry_ids: string[]; revisions: number[]; action: PerformAction; draft: string | null }
 export type PerformResult = { outcome: PerformOutcome; message: string | null }
+export type PermissionMode = "read_only" | "execute"
 /**
  * 宠物窗口顶部气泡——Gateway 启停、错误、统计提示等都走这条。
  * `r#type` 字面值:`"info" | "success" | "error" | "chat"`,前端窄类型在 src/types。
@@ -4819,6 +4923,8 @@ export type ReadFailureReason = "permission_denied" | "not_utf_8" | "invalid_syn
  */
 "path_unavailable" | "io"
 export type RecentError = { timestamp: string; status_code: number; message: string }
+export type RegistryErrorInfo = { code: string; source: string; file: string | null; field: string; message: string }
+export type RegistryRefreshReport = { revision: number; agents: AgentDescriptor[]; errors: RegistryErrorInfo[]; discovered: number }
 export type RenameMcpServerInput = { client: string; old_name: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type RequestAttempt = { log_id: string; index: number | null; provider: string | null; provider_id: string | null; model: string | null; status_code: number | null; latency_ms: number | null; failure_kind: FailureKind | null; error_code: string | null; error_message: string | null; finished_at: string; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null; cache_write_tokens: number | null; cost: number | null; 
 /**

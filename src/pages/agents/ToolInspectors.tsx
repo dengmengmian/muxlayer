@@ -1,82 +1,20 @@
-import { CopyAction } from "@/components/common/CopyAction";
-import {
-  Button,
-  Dot,
-  Inspector,
-  InspectorSection,
-  Notice,
-} from "@/components/ui";
+import { Button, Dot, Inspector, InspectorSection } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import type { AgentTest } from "@/store/agentGateway";
 import type {
   AgentGatewayAgentStatus,
-  AgentGatewayClientStatus,
   AgentGatewayServiceStatus,
 } from "@/lib/bindings";
 import { Info, Technical } from "./Info";
-import { agentErrorText, agentStatus, clientStatus } from "./model";
+import { agentErrorText, agentStatus, type Status } from "./model";
 
-function StatusLine({ status }: { status: ReturnType<typeof clientStatus> }) {
+function StatusLine({ status }: { status: Status }) {
   const { t } = useI18n();
   return (
     <span className="flex items-center gap-2">
       <Dot tone={status.tone} />
       {t(status.key)}
     </span>
-  );
-}
-
-export function ClientInspector({
-  client,
-  onClose,
-}: {
-  client: AgentGatewayClientStatus;
-  onClose: () => void;
-}) {
-  const { t } = useI18n();
-  const snippet = client.id === "pi" ? client.copy_json : client.copy_toml;
-  return (
-    <Inspector
-      title={client.name}
-      subtitle={<StatusLine status={clientStatus(client)} />}
-      onClose={onClose}
-    >
-      <InspectorSection>
-        {client.requires_upgrade && (
-          <Notice tone="warn">
-            {t("agents.client_upgrade", { name: client.name })}
-          </Notice>
-        )}
-        <Info
-          items={[
-            { label: t("agents.info.version"), value: client.version },
-            {
-              label: t("agents.info.path"),
-              value: client.executable,
-              copy: client.executable,
-            },
-            {
-              label: t("agents.info.config"),
-              value: client.config_path,
-              copy: client.config_path,
-            },
-            { label: t("agents.info.mcp_name"), value: client.mcp_name },
-            {
-              label: t("agents.info.command"),
-              value: [client.command, ...client.args].filter(Boolean).join(" "),
-            },
-          ]}
-        />
-        {snippet && (
-          <div>
-            <CopyAction text={snippet} label={t("agents.copy_config")} />
-          </div>
-        )}
-        <Technical
-          lines={[client.error, client.warning, client.compatibility]}
-        />
-      </InspectorSection>
-    </Inspector>
   );
 }
 

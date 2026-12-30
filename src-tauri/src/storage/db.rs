@@ -1,8 +1,9 @@
 use r2d2::Pool;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 use std::fs;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::errors::AppError;
 use crate::storage::migrations;
@@ -32,7 +33,24 @@ fn init_connection(conn: &mut Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA busy_timeout=5000;")?;
     // Set the timeout before switching journal mode: r2d2 may initialize a
     // second connection while the first one is still creating the database.
-    conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+    // `PRAGMA journal_mode=WAL` itself returns SQLITE_BUSY immediately when
+    // another connection is concurrently switching/opening the database and
+    // does NOT honor busy_timeout, so retry it explicitly with a bounded wait.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0)) {
+            Ok(_) => break,
+            Err(rusqlite::Error::SqliteFailure(err, _))
+                if matches!(
+                    err.code,
+                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => return Err(error),
+        }
+    }
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
     // WAL 下 NORMAL 仍保证崩溃一致性(仅可能丢最后几个未 checkpoint 的事务),
     // 避免每次提交都 fsync;gateway/session_store.rs 同样设置。
@@ -213,6 +231,30 @@ mod tests {
         let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o755, "已有目录权限必须保持原样");
         assert_eq!(mode(&dir.join("agentgate.db")), 0o600);
+    }
+
+    #[test]
+    fn concurrent_init_database_does_not_fail_with_database_locked() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("appdata");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                init_database(&dir)
+                    .map(|_| ())
+                    .map_err(|e| format!("{:?}", e))
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .unwrap()
+                .expect("concurrent init_database must succeed");
+        }
     }
 
     #[cfg(unix)]

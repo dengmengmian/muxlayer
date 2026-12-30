@@ -6,13 +6,9 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ToolLogo } from "@/components/ui/ToolLogo";
 import type { AgentTest } from "@/store/agentGateway";
-import type {
-  AgentGatewayAgentStatus,
-  AgentGatewayClientStatus,
-} from "@/lib/bindings";
-import type { McpAction } from "./McpDialog";
+import type { AgentGatewayAgentStatus } from "@/lib/bindings";
 import { TestOutcome } from "./ToolInspectors";
-import { agentStatus, clientStatus, installGuide, type Status } from "./model";
+import { agentStatus, installGuide, type Status } from "./model";
 
 function StatusLine({ status }: { status: Status }) {
   const { t } = useI18n();
@@ -35,6 +31,13 @@ const AGENT_HINTS = new Set([
   "not_executable",
   "not_installed",
   "error",
+  "disabled",
+  "untrusted",
+  "degraded",
+  "auth_required",
+  "unsupported_version",
+  "unsupported_platform",
+  "missing_dependency",
 ]);
 
 export function AgentRow({
@@ -43,6 +46,8 @@ export function AgentRow({
   canTest,
   onTest,
   onEditPath,
+  onToggleEnabled,
+  onRemoveManifest,
   onOpen,
 }: {
   agent: AgentGatewayAgentStatus;
@@ -50,12 +55,14 @@ export function AgentRow({
   canTest: boolean;
   onTest: () => void;
   onEditPath: () => void;
+  onToggleEnabled?: () => void;
+  onRemoveManifest?: () => void;
   onOpen: () => void;
 }) {
   const { t } = useI18n();
   const { name, state } = agent;
   const status = agentStatus(agent, test);
-  const guide = installGuide(agent.id);
+  const guide = agent.website ?? installGuide(agent.id);
 
   const isTesting = test?.status === "running";
   const path = agent.configured_path ?? agent.executable;
@@ -63,7 +70,11 @@ export function AgentRow({
     test && test.status !== "running" ? (
       <TestOutcome test={test} name={name} />
     ) : AGENT_HINTS.has(state) ? (
-      t(`agents.agent_hint.${state}`, { name })
+      agent.install_hint && state === "not_installed" ? (
+        agent.install_hint
+      ) : (
+        t(`agents.agent_hint.${state}`, { name })
+      )
     ) : null;
   return (
     <div
@@ -85,12 +96,30 @@ export function AgentRow({
           <span className="mt-0.5 block font-mono text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
             {path ?? "—"}
           </span>
+          <span className="mt-0.5 block text-xs text-text-muted">
+            {t(`agents.source.${agent.registry_source}`)}
+            {" · "}
+            {agent.protocol || "—"} / {agent.adapter || "—"}
+            {agent.capabilities.length > 0 && (
+              <>{" · "}{agent.capabilities.join(", ")}</>
+            )}
+          </span>
         </button>
         <StatusLine status={status} />
         <div className="flex flex-none flex-wrap items-center justify-end gap-2">
           {state === "not_installed" && guide && (
             <Button onClick={() => void openPage(guide, t)}>
               {t("agents.install")}
+            </Button>
+          )}
+          {onToggleEnabled && (
+            <Button onClick={onToggleEnabled}>
+              {t(agent.enabled ? "agents.disable" : "agents.enable")}
+            </Button>
+          )}
+          {onRemoveManifest && (
+            <Button onClick={onRemoveManifest}>
+              {t("agents.remove_manifest")}
             </Button>
           )}
           <Button onClick={onEditPath}>{t("agents.edit_path")}</Button>
@@ -108,76 +137,6 @@ export function AgentRow({
       {hint && (
         <div className="pb-3 pl-9 text-xs text-text-secondary [overflow-wrap:anywhere]">
           {hint}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const CLIENT_HINTS = new Set(["stale", "conflict", "unavailable", "error"]);
-
-export function ClientRow({
-  client,
-  onChange,
-  onOpen,
-}: {
-  client: AgentGatewayClientStatus;
-  onChange: (action: McpAction) => void;
-  onOpen: () => void;
-}) {
-  const { t } = useI18n();
-  const { name, config_status: state } = client;
-  const hintKey =
-    state === "unavailable" && client.id === "pi" ? "unavailable_pi" : state;
-  const showHint = CLIENT_HINTS.has(state) || client.requires_upgrade;
-  return (
-    <div
-      role="group"
-      aria-label={name}
-      className="border-b border-border px-4 last:border-0 hover:bg-hover"
-    >
-      <div className="flex min-h-[56px] flex-wrap items-center gap-x-3 gap-y-2 py-3">
-        <ToolLogo name={name} id={client.id} />
-        <button
-          type="button"
-          aria-label={`${name} ${t("agents.details")}`}
-          onClick={onOpen}
-          className="min-w-0 flex-1 text-left"
-        >
-          <span className="block text-sm font-medium">{name}</span>
-          <span className="mt-0.5 block font-mono text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
-            {client.config_path}
-          </span>
-        </button>
-        <StatusLine status={clientStatus(client)} />
-        <div className="flex flex-none flex-wrap items-center justify-end gap-2">
-          {state === "not_configured" && (
-            <Button onClick={() => onChange("connect")}>
-              {t("agents.mcp.configure")}
-            </Button>
-          )}
-          {state === "stale" && (
-            <Button onClick={() => onChange("connect")}>
-              {t("agents.mcp.update_config")}
-            </Button>
-          )}
-          {client.managed && (
-            <Button onClick={() => onChange("disconnect")}>
-              {t("agents.mcp.remove")}
-            </Button>
-          )}
-        </div>
-      </div>
-      {showHint && (
-        <div className="flex flex-col gap-1 pb-3 text-xs text-text-secondary [overflow-wrap:anywhere]">
-          {CLIENT_HINTS.has(state) && (
-            <p>{t(`agents.client_hint.${hintKey}`, { name })}</p>
-          )}
-          {client.requires_upgrade && client.installed && (
-            <p className="text-warning">
-              {t("agents.client_upgrade", { name })}
-            </p>
-          )}
         </div>
       )}
     </div>
