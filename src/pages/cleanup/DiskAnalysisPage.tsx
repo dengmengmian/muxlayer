@@ -194,7 +194,6 @@ export function DiskAnalysisPage() {
                 {meta.state === "completed" && !meta.cancelled && (
                   <Button
                     kind="default"
-                    busy={scopeRefreshing}
                     onClick={() =>
                       scopeRefreshing
                         ? void cancelScopeIncrementalRefresh()

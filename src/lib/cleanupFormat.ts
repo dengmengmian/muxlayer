@@ -388,6 +388,26 @@ export function localizeBackendText(text: string, locale: string): string {
       "Unselected personal data, preferences and shared containers are kept; system paths and keychains are never touched",
     "该应用包含特殊后台组件；即使清理相关文件，仍需使用官方卸载流程移除应用本体":
       "This app includes special background components; even after cleaning related files, remove the app bundle with its official uninstaller",
+    "未找到对应已安装应用；可能来自已卸载、被移动或位于未挂载卷的应用":
+      "No matching installed app found; it may come from an uninstalled, moved or unmounted app",
+    "未找到对应已安装应用；可能包含用户配置":
+      "No matching installed app found; it may contain user configuration",
+    未找到对应已安装应用: "No matching installed app found",
+    "启动配置文件存在不代表服务已加载或正在运行；状态来自 launchctl 只读查询":
+      "A launch configuration file does not mean the service is loaded or running; status comes from read-only launchctl queries",
+    "MuxLayer 不通过删除 plist 来禁用服务；请在应用内或系统设置中处理":
+      "MuxLayer does not disable services by deleting plists; manage them in-app or in System Settings",
+    "Apple 系统组件，仅只读展示": "Apple system component, shown read-only",
+    "系统级配置需要管理员权限；请使用应用官方卸载器或系统设置处理":
+      "System-level configuration needs administrator permission; use the app's official uninstaller or System Settings",
+    "特权 Helper 通常由应用自身安装/卸载；请使用应用官方卸载器":
+      "Privileged helpers are usually installed/removed by the app itself; use the app's official uninstaller",
+    "由应用随包提供的辅助组件；删除应用不代表服务已卸载，请使用官方卸载流程":
+      "Helper component bundled with the app; deleting the app does not uninstall the service; use the official uninstall flow",
+    "系统登录项由 macOS Background Task Management 管理；请在 系统设置 › 通用 › 登录项与扩展 中开关":
+      "Login items are managed by macOS Background Task Management; toggle them in System Settings › General › Login Items & Extensions",
+    "系统登录项需在 系统设置 › 通用 › 登录项与扩展 中查看；MuxLayer 不会以管理员权限读取登录项数据库":
+      "Login items are viewed in System Settings › General › Login Items & Extensions; MuxLayer does not read the login-items database with administrator privileges",
     "残留项未找到对应已安装应用，但可能来自未挂载卷或被移动的应用；全部默认不选中，需逐项确认":
       "No installed app matches these leftovers; they may belong to an unmounted or moved app. All are unselected by default and require per-item confirmation",
     "所选内容将移入隔离区（可恢复，不立即释放空间）；共享容器与系统级配置永不处理":

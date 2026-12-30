@@ -347,7 +347,11 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
 
   async incrementalRefreshScope() {
     if (get().scopeRefreshing) return;
-    set({ scopeRefreshing: true, scopeRefreshError: null });
+    set({
+      scopeRefreshing: true,
+      scopeRefreshError: null,
+      scopeRefreshResult: null,
+    });
     try {
       const res = await cleanupR3Api.scopeIncrementalRefresh();
       set({

@@ -353,7 +353,9 @@ mod incremental_refresh_closure {
 
     use muxlayer_cleanup::disk::{scan_disk_scope, DiskScanOptions};
     use muxlayer_cleanup::scope::ScanScope;
-    use muxlayer_cleanup::snapshot::{SnapshotCollectOptions, SNAPSHOT_MAX_RECORDED_FILES};
+    use muxlayer_cleanup::snapshot::{
+        ScanCoverage, SnapshotCollectOptions, SNAPSHOT_MAX_RECORDED_FILES,
+    };
 
     fn build_shared(shared: &Arc<CleanupShared>, root: &Path) {
         let scope = ScanScope::directories(vec![root.to_string_lossy().into_owned()]);
@@ -485,5 +487,54 @@ mod incremental_refresh_closure {
         // After the slot is released a refresh can run again.
         let ok = scope_api::incremental_refresh_shared(&shared).expect("retry works");
         assert_eq!(ok.meta.version, 2);
+    }
+
+    #[test]
+    fn refreshed_coverage_overlays_recorded_aggregates_and_preserves_tree_fields() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, data) = setup_home();
+        let (shared, _pool, _db) = shared_with_db(&data);
+        let shared = Arc::new(shared);
+        let root = tmp.path().join("scanroot");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("a.bin"), vec![1u8; 300]).unwrap();
+        build_shared(&shared, &root);
+        let base = scope_api::snapshot_status(&shared).meta.unwrap();
+
+        let mut cov = ScanCoverage::default();
+        cov.scope_fingerprint = base.scope_fingerprint.clone();
+        cov.recorded_files = base.recorded_files;
+        cov.tree_truncated = true;
+        cov.tree_nodes_omitted = 7;
+        cov.files_checked = base.files_total;
+        cov.total_allocated_bytes = base.total_allocated_bytes;
+        cov.totals_basis = "full_scan".to_string();
+
+        let mut refreshed = base.clone();
+        refreshed.recorded_files = 9;
+        refreshed.recorded_allocated_bytes = 4096;
+        refreshed.recorded_logical_bytes = 3000;
+        refreshed.totals_basis = "baseline_after_incremental_refresh".to_string();
+        refreshed.snapshot_record_truncated = true;
+        refreshed.incremental_refresh_count = 2;
+
+        assert!(scope_api::sync_refreshed_coverage(&mut cov, &refreshed));
+        assert_eq!(cov.recorded_files, 9);
+        assert_eq!(cov.recorded_allocated_bytes, 4096);
+        assert_eq!(cov.recorded_logical_bytes, 3000);
+        assert_eq!(cov.totals_basis, "baseline_after_incremental_refresh");
+        assert!(cov.snapshot_truncated);
+        assert_eq!(cov.counters.incremental_refresh_count, 2);
+        // Baseline traversal totals and navigation-tree fields are preserved.
+        assert_eq!(cov.files_checked, base.files_total);
+        assert_eq!(cov.total_allocated_bytes, base.total_allocated_bytes);
+        assert!(cov.tree_truncated && cov.tree_nodes_omitted == 7);
+
+        // A snapshot for a different scope must never overwrite the coverage.
+        let mut wrong = refreshed.clone();
+        wrong.scope_fingerprint = "other-scope".to_string();
+        wrong.recorded_files = 99;
+        assert!(!scope_api::sync_refreshed_coverage(&mut cov, &wrong));
+        assert_eq!(cov.recorded_files, 9);
     }
 }

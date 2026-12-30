@@ -64,7 +64,7 @@ export function OverviewPage() {
       : null;
 
   const cardClass =
-    "flex flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-hover";
+    "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-hover";
 
   const smartStatus: ModuleStatus = overview?.smart ?? {
     loaded: false,
@@ -259,7 +259,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/smart")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <Sparkles
                         className="size-4 text-text-secondary"
@@ -301,7 +301,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/dev")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <Brush
                         className="size-4 text-text-secondary"
@@ -336,7 +336,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/apps")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <AppWindow
                         className="size-4 text-text-secondary"
@@ -373,7 +373,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/disk")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <FolderSearch
                         className="size-4 text-text-secondary"
@@ -414,7 +414,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/large")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <FileSearch
                         className="size-4 text-text-secondary"
@@ -451,7 +451,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/duplicates")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <Copy
                         className="size-4 text-text-secondary"
@@ -489,7 +489,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/startup")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <Rocket
                         className="size-4 text-text-secondary"
@@ -527,7 +527,7 @@ export function OverviewPage() {
                   className={cardClass}
                   onClick={() => navigate("/cleanup/leftovers")}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-[13px] font-semibold">
                       <Trash2
                         className="size-4 text-text-secondary"
@@ -546,7 +546,7 @@ export function OverviewPage() {
 
             <div className="mt-5 grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr]">
               <div className="rounded-lg border border-border bg-card px-4 py-3">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="flex items-center gap-2 text-[14px] font-semibold">
                     <Clock
                       className="size-4 text-text-secondary"
@@ -636,7 +636,7 @@ export function OverviewPage() {
                   </div>
                 </div>
                 <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-xs text-text-secondary">
                         {t("cleanup.overview.quarantineManage")}

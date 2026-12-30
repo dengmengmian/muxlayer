@@ -15,7 +15,7 @@ use muxlayer_cleanup::scope::{
 };
 use muxlayer_cleanup::snapshot::{
     apply_incremental_refresh, plan_incremental_refresh, validate_snapshot,
-    IncrementalRefreshStats, ScanCounters, ScanSnapshotMeta,
+    IncrementalRefreshStats, ScanCounters, ScanCoverage, ScanSnapshotMeta,
 };
 
 use super::manager::CleanupManager;
@@ -414,7 +414,39 @@ fn incremental_refresh_scope_inner(
         generation: new_generation,
     }));
     drop(g);
+    // Keep the disk page's coverage snapshot-in-sync with the refreshed
+    // shared snapshot (recorded-file aggregates and baseline-total basis).
+    // The navigation tree and baseline traversal totals stay unchanged.
+    if let Ok(disk_guard) = shared.disk.lock() {
+        if let Some(cache) = disk_guard.as_ref() {
+            if let Ok(slot) = cache.slot.result.lock() {
+                if let Some(arc) = slot.as_ref() {
+                    if let Ok(mut d) = arc.write() {
+                        if sync_refreshed_coverage(&mut d.coverage, &meta) {
+                            d.refreshed_at_ms = meta.refreshed_at_ms;
+                        }
+                    }
+                }
+            }
+        }
+    }
     Ok(IncrementalRefreshResult { stats, meta })
+}
+
+/// Overlay the refreshed recorded-file aggregates and baseline-total basis
+/// onto a disk coverage snapshot when both describe the same scope. Tree
+/// truncation counters and baseline traversal totals are intentionally kept.
+pub fn sync_refreshed_coverage(cov: &mut ScanCoverage, meta: &ScanSnapshotMeta) -> bool {
+    if cov.scope_fingerprint != meta.scope_fingerprint {
+        return false;
+    }
+    cov.recorded_files = meta.recorded_files;
+    cov.recorded_allocated_bytes = meta.recorded_allocated_bytes;
+    cov.recorded_logical_bytes = meta.recorded_logical_bytes;
+    cov.totals_basis = meta.totals_basis.clone();
+    cov.snapshot_truncated = meta.snapshot_record_truncated;
+    cov.counters.incremental_refresh_count = meta.incremental_refresh_count as u32;
+    true
 }
 
 pub fn cancel_incremental_refresh(shared: &CleanupShared) -> bool {
