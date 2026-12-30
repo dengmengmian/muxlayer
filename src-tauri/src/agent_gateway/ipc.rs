@@ -452,7 +452,11 @@ pub const FEATURE_STOP_IF_IDLE: &str = "shutdown_if_idle";
 pub const FEATURE_WAIT: &str = "agent_wait";
 pub const FEATURE_EVENTS: &str = "agent_events";
 pub const FEATURE_REGISTRY: &str = "agent_registry";
-const SERVICE_FEATURES: [&str; 8] = [
+pub const FEATURE_R1_WRITE: &str = "agent_workspace_write";
+pub const FEATURE_APPROVALS: &str = "agent_approvals";
+pub const FEATURE_STEER: &str = "agent_steer";
+pub const FEATURE_WORKSPACES: &str = "agent_workspaces";
+const SERVICE_FEATURES: [&str; 12] = [
     FEATURE_TASK_LIST,
     FEATURE_STOP_IF_IDLE,
     "task_timeout",
@@ -461,7 +465,32 @@ const SERVICE_FEATURES: [&str; 8] = [
     FEATURE_REGISTRY,
     "agent_catalog",
     "agent_manifest",
+    FEATURE_R1_WRITE,
+    FEATURE_APPROVALS,
+    FEATURE_STEER,
+    FEATURE_WORKSPACES,
 ];
+
+/// 从 IPC 参数解析调用方凭据（MCP/CLI 从被 Gateway 启动的 Agent 环境读取后回传）。
+fn caller_auth(params: &Value) -> Result<Option<super::service::CallerAuth>, AgentError> {
+    let task_id = params["caller_task_id"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty());
+    let token = params["caller_token"]
+        .as_str()
+        .filter(|value| !value.trim().is_empty());
+    match (task_id, token) {
+        (Some(task_id), Some(token)) => Ok(Some(super::service::CallerAuth {
+            task_id: task_id.to_string(),
+            token: token.to_string(),
+        })),
+        (None, None) => Ok(None),
+        _ => Err(AgentError::new(
+            ErrorCode::Unauthorized,
+            "caller_task_id and caller_token must be provided together",
+        )),
+    }
+}
 
 /// 每个方法独立的 IPC 超时：有界等待/远程目录刷新必须大于默认 30s，
 /// 但不能让单连接上的其它请求被长期阻塞（连接内并发分发）。
@@ -512,15 +541,165 @@ async fn dispatch(
             let run: RunRequest = serde_json::from_value(request.params.clone()).map_err(|e| {
                 AgentError::new(ErrorCode::InvalidRequest, format!("agent_run: {e}"))
             })?;
-            Ok(serde_json::to_value(service.run(run)?).expect("Submission is serializable"))
+            let caller = caller_auth(&request.params)?;
+            Ok(serde_json::to_value(service.run_with_caller(run, caller)?)
+                .expect("Submission is serializable"))
         }
         "agent_continue" => {
-            let request: ContinueRequest =
+            let body: ContinueRequest =
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_continue: {e}"))
                 })?;
-            Ok(serde_json::to_value(service.continue_session(request)?)
-                .expect("Submission is serializable"))
+            let caller = caller_auth(&request.params)?;
+            Ok(
+                serde_json::to_value(service.continue_with_caller(body, caller)?)
+                    .expect("Submission is serializable"),
+            )
+        }
+        "agent_steer" => {
+            let body: SteerRequest =
+                serde_json::from_value(request.params.clone()).map_err(|e| {
+                    AgentError::new(ErrorCode::InvalidRequest, format!("agent_steer: {e}"))
+                })?;
+            let caller = caller_auth(&request.params)?;
+            Ok(serde_json::to_value(service.steer(body, caller).await?)
+                .expect("SteerResponse is serializable"))
+        }
+        "agent_approvals" => {
+            let query: ApprovalListQuery =
+                serde_json::from_value(request.params.clone()).map_err(|e| {
+                    AgentError::new(ErrorCode::InvalidRequest, format!("agent_approvals: {e}"))
+                })?;
+            Ok(json!({ "approvals": service.approvals(&query) }))
+        }
+        "agent_approval" => {
+            let approval_id = request.params["approval_id"].as_str().ok_or_else(|| {
+                AgentError::new(ErrorCode::InvalidRequest, "approval_id is required")
+            })?;
+            Ok(serde_json::to_value(service.approval(approval_id)?)
+                .expect("ApprovalRequestRecord is serializable"))
+        }
+        "agent_approval_respond" => {
+            let request_body: ApprovalRespondRequest =
+                serde_json::from_value(request.params.clone()).map_err(|e| {
+                    AgentError::new(
+                        ErrorCode::InvalidRequest,
+                        format!("agent_approval_respond: {e}"),
+                    )
+                })?;
+            let caller = caller_auth(&request.params)?;
+            Ok(
+                serde_json::to_value(service.respond_approval(&request_body, caller).await?)
+                    .expect("ApprovalRequestRecord is serializable"),
+            )
+        }
+        "agent_task_tree" => {
+            let root_task_id = request.params["root_task_id"]
+                .as_str()
+                .or_else(|| request.params["task_id"].as_str())
+                .ok_or_else(|| {
+                    AgentError::new(ErrorCode::InvalidRequest, "root_task_id is required")
+                })?;
+            Ok(serde_json::to_value(service.task_tree(root_task_id)?)
+                .expect("TaskTreeResponse is serializable"))
+        }
+        "agent_workspaces" => Ok(service.workspaces()),
+        "agent_worktree_remove" => {
+            let path = request.params["path"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "path is required"))?;
+            let discard = request.params["discard"].as_bool().unwrap_or(false);
+            Ok(service.remove_worktree(path, discard).await?)
+        }
+        "agent_result" => {
+            let task_id = request.params["task_id"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
+            let task = service.status(task_id)?;
+            let agent = service
+                .session(&task.session_id)
+                .map(|session| session.agent)
+                .unwrap_or_default();
+            let answer = task.final_answer.clone().unwrap_or_default();
+            let total = answer.chars().count();
+            let max_chars = request.params["max_answer_chars"]
+                .as_u64()
+                .unwrap_or(65536)
+                .min(262144) as usize;
+            let truncated = total > max_chars;
+            let preview: String = if truncated {
+                answer.chars().take(max_chars).collect()
+            } else {
+                answer
+            };
+            let changes = task.changes.as_ref().map(|changes| {
+                json!({
+                    "workspace": changes.workspace,
+                    "is_git": changes.is_git,
+                    "base_commit": changes.base_commit,
+                    "base_tree": changes.base_tree,
+                    "head_commit": changes.head_commit,
+                    "base_dirty": changes.base_dirty,
+                    "files": changes.files,
+                    "files_count": changes.files.len(),
+                    "additions": changes.additions,
+                    "deletions": changes.deletions,
+                    "untracked": changes.untracked,
+                    "diff_truncated": changes.diff_truncated,
+                    "note": changes.note,
+                })
+            });
+            Ok(json!({
+                "task_id": task.task_id,
+                "session_id": task.session_id,
+                "agent": agent,
+                "state": task.state,
+                "permission": task.permission,
+                "root_task_id": task.root_task_id,
+                "parent_task_id": task.parent_task_id,
+                "delegation_depth": task.delegation_depth,
+                "workspace_id": task.workspace_id,
+                "workspace_mode": task.workspace_mode,
+                "worktree_path": task.worktree_path,
+                "worktree_branch": task.worktree_branch,
+                "model": task.model,
+                "provider": task.provider,
+                "error": task.error,
+                "final_answer": preview,
+                "final_answer_total_chars": total,
+                "final_answer_truncated": truncated,
+                "final_answer_next_offset": if truncated { serde_json::json!(max_chars) } else { serde_json::Value::Null },
+                "identity": task.identity,
+                "changes": changes,
+                "created_at": task.created_at,
+                "started_at": task.started_at,
+                "finished_at": task.finished_at,
+            }))
+        }
+        "agent_changes" => {
+            let task_id = request.params["task_id"]
+                .as_str()
+                .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
+            let task = service.status(task_id)?;
+            let include_diff = request.params["include_diff"].as_bool().unwrap_or(true);
+            let mut changes = task.changes;
+            if !include_diff {
+                if let Some(changes) = changes.as_mut() {
+                    changes.diff = String::new();
+                }
+            }
+            Ok(json!({
+                "task_id": task.task_id,
+                "session_id": task.session_id,
+                "state": task.state,
+                "permission": task.permission,
+                "workspace_id": task.workspace_id,
+                "workspace_mode": task.workspace_mode,
+                "worktree_path": task.worktree_path,
+                "base_commit": task.base_commit,
+                "base_tree": task.base_tree,
+                "changes": changes,
+            }))
         }
         "agent_status" => {
             let query: StatusQuery =

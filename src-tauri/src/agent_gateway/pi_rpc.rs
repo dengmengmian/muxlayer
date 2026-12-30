@@ -35,6 +35,7 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 const STDERR_TAIL_BYTES: usize = 4096;
 const PI_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 const READ_ONLY_TOOLS: &str = "read,ls,grep,find";
+const WORKSPACE_WRITE_TOOLS: &str = "read,ls,grep,find,bash,edit,write";
 const THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 const PROGRESS_CHARS: usize = 4000;
 
@@ -197,13 +198,24 @@ impl PiRpcFactory {
         }
         let cwd = std::fs::canonicalize(&options.cwd)
             .map_err(|e| AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}")))?;
+        let workspace_write = options.permission == PermissionMode::WorkspaceWrite;
+        if workspace_write && !super::workspace::sandbox_supported() {
+            return Err(AgentError::new(
+                ErrorCode::UnsupportedPermission,
+                "Pi workspace_write requires the OS write sandbox, which is unavailable on this platform",
+            ));
+        }
         let mut args: Vec<String> = vec![
             "--mode".into(),
             "rpc".into(),
             "--session-dir".into(),
             session_dir.to_string_lossy().to_string(),
             "--tools".into(),
-            READ_ONLY_TOOLS.into(),
+            if workspace_write {
+                WORKSPACE_WRITE_TOOLS.into()
+            } else {
+                READ_ONLY_TOOLS.into()
+            },
             "--no-extensions".into(),
             "--no-mcp".into(),
             "--no-skills".into(),
@@ -227,20 +239,41 @@ impl PiRpcFactory {
             args.push("--thinking".into());
             args.push(level.clone());
         }
-        let mut cmd = tokio::process::Command::new(&self.executable);
+        let sandbox_profile = if workspace_write {
+            let mut roots = vec![cwd.clone(), session_dir.clone()];
+            roots.extend(super::workspace::default_agent_state_roots("pi"));
+            Some(super::workspace::write_macos_sandbox_profile(
+                &session_dir,
+                &roots,
+            )?)
+        } else {
+            None
+        };
+        let mut cmd = if let Some(profile) = &sandbox_profile {
+            let mut cmd = tokio::process::Command::new("/usr/bin/sandbox-exec");
+            cmd.args(super::workspace::sandbox_prefix(profile));
+            cmd.arg(&self.executable);
+            cmd
+        } else {
+            tokio::process::Command::new(&self.executable)
+        };
         cmd.args(&args)
             .current_dir(&cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        // Pi 认证沿用用户配置（HOME 下 auth.json/models.json）；只透传 Pi/Provider 相关环境变量。
+        super::process::sanitize_child_env(&mut cmd, &[], true);
         cmd.env(
             "MUXLAYER_AGENT_DEPTH",
             options.depth.saturating_add(1).to_string(),
         );
         cmd.env("MUXLAYER_AGENT_TASK_ID", &options.task_id);
-        // Pi 认证沿用用户配置（HOME 下 auth.json/models.json）；只透传 Pi/Provider 相关环境变量。
-        super::process::sanitize_child_env(&mut cmd, &[], true);
+        if let Some(token) = &options.caller_token {
+            cmd.env(super::workspace::CALLER_TASK_ENV, &options.task_id);
+            cmd.env(super::workspace::CALLER_TOKEN_ENV, token);
+        }
         let mut child = super::process::spawn(&mut cmd)
             .map_err(|e| adapter_error(format!("could not launch Pi: {e}")))?;
         let stdin = child
@@ -761,11 +794,19 @@ impl AgentAdapter for PiRpcAdapter {
                     }
                     "tool_execution_start" => {
                         let name = message["toolName"].as_str().unwrap_or("tool");
+                        let args = message["args"]
+                            .as_object()
+                            .and_then(|map| map.get("command").or_else(|| map.get("path")))
+                            .and_then(|value| value.as_str())
+                            .map(|value| {
+                                format!(": {}", value.chars().take(220).collect::<String>())
+                            })
+                            .unwrap_or_default();
                         return Ok(AdapterEvent::Progress {
                             thread_id,
                             turn_id,
                             kind: "tool_call".into(),
-                            message: format!("[tool {name}]"),
+                            message: format!("[tool {name}{args}]"),
                         });
                     }
                     "tool_execution_end" => {
@@ -849,6 +890,52 @@ impl AgentAdapter for PiRpcAdapter {
         })
     }
 
+    fn steer<'a>(
+        &'a self,
+        thread_id: &'a str,
+        turn_id: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            if self.session_id.lock().unwrap().as_str() != thread_id {
+                return Err(AgentError::new(
+                    ErrorCode::SessionMismatch,
+                    "steer does not belong to the current Pi session",
+                ));
+            }
+            if self.turn.lock().unwrap().as_deref() != Some(turn_id) {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "Pi turn is no longer active; cannot steer",
+                ));
+            }
+            if prompt.trim().is_empty() {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    "prompt must not be empty",
+                ));
+            }
+            match self.rpc("steer", json!({"message": prompt})).await {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    let lower = error.message.to_ascii_lowercase();
+                    if lower.contains("streaming")
+                        || lower.contains("not running")
+                        || lower.contains("no active")
+                        || lower.contains("idle")
+                    {
+                        Err(AgentError::new(
+                            ErrorCode::UnsupportedCapability,
+                            error.message,
+                        ))
+                    } else {
+                        Err(error)
+                    }
+                }
+            }
+        })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
             if let Some(turn) = self.turn.lock().unwrap().clone() {
@@ -924,6 +1011,10 @@ mod tests {
             session_dir: std::env::temp_dir()
                 .join(format!("pi-provider-without-model-{}", std::process::id())),
             depth: 0,
+            permission: PermissionMode::ReadOnly,
+            approval_sink: None,
+            caller_token: None,
+            gateway_mcp: None,
         };
         let error = match factory.connect_impl(&options).await {
             Ok(_) => panic!("provider without model must be rejected before spawning Pi"),

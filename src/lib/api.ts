@@ -946,6 +946,33 @@ export const getAgentGatewayTask = (taskId: string) =>
   unwrap(bindings.getAgentGatewayTask(taskId));
 export const cancelAgentGatewayTask = (taskId: string) =>
   unwrap(bindings.cancelAgentGatewayTask(taskId));
+export const runAgentGatewayTask = (request: Bindings.AgentGatewayRunRequest) =>
+  unwrap(bindings.runAgentGatewayTask(request));
+export const continueAgentGatewayTask = (
+  sessionId: string,
+  prompt: string,
+  permission: string | null = null
+) => unwrap(bindings.continueAgentGatewayTask(sessionId, prompt, permission));
+export const steerAgentGatewayTask = (
+  taskId: string,
+  prompt: string,
+  mode: string
+) => unwrap(bindings.steerAgentGatewayTask(taskId, prompt, mode));
+export const listAgentGatewayApprovals = (
+  taskId: string | null = null,
+  status: string | null = null
+) => unwrap(bindings.listAgentGatewayApprovals(taskId, status));
+export const respondAgentGatewayApproval = (
+  approvalId: string,
+  decision: string
+) => unwrap(bindings.respondAgentGatewayApproval(approvalId, decision));
+export const getAgentGatewayTaskTree = (rootTaskId: string) =>
+  unwrap(bindings.getAgentGatewayTaskTree(rootTaskId));
+export const getAgentGatewayTaskEvents = (
+  taskId: string,
+  afterSeq = 0,
+  limit = 100
+) => unwrap(bindings.getAgentGatewayTaskEvents(taskId, afterSeq, limit));
 export const configureAgentGatewayMcp = (client: string, confirmed: boolean) =>
   unwrap(bindings.configureAgentGatewayMcp(client, confirmed));
 export const removeAgentGatewayMcp = (client: string, confirmed: boolean) =>

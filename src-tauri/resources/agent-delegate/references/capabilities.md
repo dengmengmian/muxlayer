@@ -1,33 +1,41 @@
-# Capabilities
+# Capabilities (R1)
 
-`agent_list` returns each agent's **effective** capabilities, not marketing claims.
-Always check the capability you need before calling it.
+`agent_list` returns each agent's **effective** capabilities, `permission`
+modes and `write_enforcement`. Always check the capability you need before
+calling it.
 
-| Capability | Meaning in R0 |
+| Capability | Meaning in R1 |
 |---|---|
-| `run` | Can accept a new read-only task |
-| `read_only` | Gateway + Adapter actually enforce/verify a read-only boundary |
-| `resume` / `continue` | Native session can be loaded and continued |
+| `run` | Can accept a new task |
+| `read_only` | Target enforces/verifies a read-only boundary |
+| `workspace_write` | Target can enforce authorized workspace edits + build/test commands (see `write_enforcement`) |
+| `resume` / `continue` | Native session can be loaded and continued (same session, no replacement) |
 | `cancel` / `interrupt` | A running turn can be stopped |
-| `stream_events` | Progress/event cursor is available |
-| `structured_output` | Adapter extracts structured results, not just plain text |
+| `steer` | Native in-turn steer is really supported (e.g. Codex, Pi) |
+| `follow_up` | Gateway queues a follow-up for the next turn in the same native session |
+| `stream_events` / `structured_output` | Progress/result can be read incrementally / parsed |
 | `native_session` | A real provider session id is persisted and reusable |
 | `model_selection` / `provider_selection` / `reasoning_effort` | Explicit execution identity can be honored |
 | `background_execution` | Task survives the caller disconnecting |
-| `steer` / `permission_request` / `workspace_write` | Not exposed in R0 unless true |
+| `permission_request` | Target can raise real approval requests to the Gateway |
 
 Capability sources are reported separately (`declared`, `negotiated`, `verified`,
 `effective`, `unsupported`, `unknown`). A manifest declaration alone is not
 permission to run or to claim a capability.
 
+`write_enforcement` states how workspace_write is really enforced:
+`cli_flags+os_sandbox` (Claude Code/Pi on macOS), `native_sandbox` (Codex),
+`agent_permission` (CodeLeveler), `protocol_permission` (ACP). Never claim a
+stronger boundary than reported.
+
 When targeting an agent:
 
-1. Filter by `run` and `read_only`.
+1. Filter by `run` + `read_only` (or `workspace_write` only when the user asked
+   for code changes and the capability is true).
 2. For follow-up work, require `continue` (or `resume`).
-3. Only pass `profile`/`model`/`provider`/`reasoning_effort` when the
-   corresponding capability is true; otherwise the Gateway returns
-   `unsupported_capability` and you must report that instead of retrying with a
-   different agent without telling the user.
-4. If `installed` is false, `discovery_status` is `not_installed` /
-   `untrusted` / `disabled`, or `error` explains a problem, do not try to work
-   around it. Explain what is missing (install, enable/trust, auth, version).
+3. Only pass `profile`/`model`/`provider`/`reasoning_effort` when the matching
+   capability is true; otherwise the Gateway returns `unsupported_capability`.
+4. For runtime instructions, `steer` means native steer; otherwise `auto` /
+   `follow_up` queue the instruction for the next turn in the same session.
+5. If `installed` is false or `discovery_status` is not available, do not work
+   around it — explain what is missing (install, enable/trust, auth, version).

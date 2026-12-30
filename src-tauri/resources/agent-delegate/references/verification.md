@@ -1,21 +1,18 @@
-# Verification
+# Verification and Acceptance
 
-Completion is not acceptance.
+Completion is not acceptance. The Gateway reports facts (state, answer,
+`changes`, events, identity); the delegating agent owns business acceptance.
 
-1. Read the real terminal state: `completed` with a non-empty `final_answer`, or
-   `failed` / `cancelled` / `interrupted` with its `error`. A zero process exit
-   code alone does not prove the task succeeded (the Gateway already treats
-   empty answers and error events as failures).
-2. Compare the child's answer with the brief: did it perform the requested
-   investigation, cite the actual workspace files/line numbers/nonce, and answer
-   the concrete question? Reject generic or ungrounded answers and rework in the
-   same session with the missing evidence.
-3. Check `identity` evidence: `requested`, `resolved`, `reported` and
-   `verification`. The `reported` block comes from the Agent's own protocol
-   response, not from the request echo. If `verification` is `mismatch` or the
-   requested model was not applied, report it — never present requested settings
-   as actual settings.
-4. For long answers, paginate `agent_status` (`final_answer_offset`,
-   `final_answer_limit`) and reassemble exactly; do not truncate silently.
-5. Report the task id, session id, real state, concise answer summary and any
-   uncertainty/limitation.
+1. Read `agent_result` (or paginated `agent_status`) for the real state and
+   error. `completed` with an answer does not prove the change is correct.
+2. Read `agent_changes` (files with status/additions/deletions, untracked list,
+   base commit, bounded diff). Check the actual files in the workspace.
+   Pre-existing uncommitted changes are excluded when unchanged; `base_dirty`
+   and `note` explain attribution limits.
+3. Independently run or confirm the relevant tests/build commands; record the
+   command and exit code. Do not trust only the child's claim that tests pass.
+4. Verify identity (model/provider/verification) when the user specified one;
+   never claim a model was used when identity evidence says otherwise.
+5. On failure: `agent_continue` on the same session with the exact failure
+   evidence, then re-verify. Report unresolved failures honestly.
+6. Only report PASS when the required files/changes/tests were verified.

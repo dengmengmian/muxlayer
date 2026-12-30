@@ -92,6 +92,8 @@ pub struct AgentDefinition {
     pub platforms: Vec<String>,
     pub required_version: Option<String>,
     pub version_hint: Option<String>,
+    /// ACP Registry 为当前平台二进制发布的 sha256；运行前必须与本地可执行文件一致。
+    pub expected_executable_sha256: Option<String>,
 }
 
 impl AgentDefinition {
@@ -173,6 +175,12 @@ pub struct ManifestValidation {
     pub supports_resume: bool,
     pub read_only: bool,
     pub args_count: u32,
+    /// Trust preview: the exact executable and base argv the manifest will run.
+    pub command: String,
+    pub args: Vec<String>,
+    /// Additional argv templates from `[run]` / `[resume]` (variables are substituted at run time).
+    pub run_args: Vec<String>,
+    pub resume_args: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -294,6 +302,29 @@ fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
 fn short_hash(text: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -369,6 +400,7 @@ fn catalog_definition(entry: &CatalogEntry) -> Result<AgentDefinition, ManifestE
             env: None,
             limits: manifest::LimitsSection::default(),
             capabilities: None,
+            approvals: None,
         };
         manifest::validate_manifest(&synthesized)?;
         Some(synthesized)
@@ -412,6 +444,7 @@ fn catalog_definition(entry: &CatalogEntry) -> Result<AgentDefinition, ManifestE
         platforms: vec![],
         required_version: None,
         version_hint: None,
+        expected_executable_sha256: None,
     })
 }
 
@@ -455,6 +488,7 @@ fn manifest_definition(
         platforms,
         required_version,
         version_hint: None,
+        expected_executable_sha256: None,
     }
 }
 
@@ -539,6 +573,7 @@ fn acp_entry_definition(
     let mut args: Vec<String> = Vec::new();
     let mut platforms: Vec<String> = Vec::new();
     let mut note = String::new();
+    let mut expected_sha256: Option<String> = None;
 
     if let Some(binary) = distribution.get("binary").and_then(Value::as_object) {
         if let Some(platform_entry) = binary.get(platform_key) {
@@ -564,8 +599,25 @@ fn acp_entry_definition(
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(sha) = platform_entry.get("sha256").and_then(Value::as_str) {
-                note = format!("ACP Registry binary sha256: {sha}");
+            match platform_entry.get("sha256").and_then(Value::as_str) {
+                Some(sha) if is_sha256_hex(sha) => {
+                    expected_sha256 = Some(sha.to_ascii_lowercase());
+                    note = format!("ACP Registry binary sha256: {sha} (verified before every run)");
+                }
+                Some(sha) => {
+                    return Err(ManifestError {
+                        field: "distribution.binary.sha256".into(),
+                        message: format!(
+                            "registry sha256 `{sha}` is not a 64-character hex digest; refusing an unverifiable binary"
+                        ),
+                    });
+                }
+                None => {
+                    return Err(ManifestError {
+                        field: "distribution.binary.sha256".into(),
+                        message: "registry entry publishes no sha256 for this platform binary; refusing an unverifiable binary".into(),
+                    });
+                }
             }
         } else if let Some((other_platform, _)) = binary.iter().next() {
             // 当前平台没有 distribution：仍展示为 unsupported_platform。
@@ -679,6 +731,7 @@ fn acp_entry_definition(
         env: None,
         limits: manifest::LimitsSection::default(),
         capabilities: None,
+        approvals: None,
     };
     manifest::validate_manifest(&synthesized)?;
     let canonical_entry = serde_json::to_string(entry).unwrap_or_default();
@@ -690,6 +743,7 @@ fn acp_entry_definition(
     );
     definition.version_hint = version;
     definition.note = note;
+    definition.expected_executable_sha256 = expected_sha256;
     Ok(Some(definition))
 }
 
@@ -1458,6 +1512,7 @@ impl RegistryRuntime {
                 background_execution: true,
                 permission_request: true,
                 workspace_write: true,
+                follow_up: true,
             };
             for name in all.enabled_names() {
                 sources.insert(name.to_string(), CapabilityState::Unsupported);
@@ -1482,6 +1537,7 @@ impl RegistryRuntime {
                 "background_execution" => caps.background_execution = value,
                 "permission_request" => caps.permission_request = value,
                 "workspace_write" => caps.workspace_write = value,
+                "follow_up" => caps.follow_up = value,
                 _ => {}
             }
             // 保留调用方传入的 Unknown/Negotiated 状态；只有调用方明确给
@@ -1491,6 +1547,8 @@ impl RegistryRuntime {
         let def = &view.definition;
         match def.adapter {
             AdapterKind::NativeClaude => {
+                // 写权限必须有真实的 OS 写边界（macOS sandbox-exec）。
+                let write = super::workspace::sandbox_supported();
                 for (name, value) in [
                     ("run", true),
                     ("read_only", true),
@@ -1503,6 +1561,8 @@ impl RegistryRuntime {
                     ("model_selection", true),
                     ("native_session", true),
                     ("background_execution", true),
+                    ("workspace_write", write),
+                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Verified);
                 }
@@ -1515,6 +1575,7 @@ impl RegistryRuntime {
                     ("continue", true),
                     ("cancel", true),
                     ("interrupt", true),
+                    ("steer", true),
                     ("stream_events", true),
                     ("structured_output", true),
                     ("model_selection", true),
@@ -1522,11 +1583,15 @@ impl RegistryRuntime {
                     ("reasoning_effort", true),
                     ("native_session", true),
                     ("background_execution", true),
+                    ("permission_request", true),
+                    ("workspace_write", true),
+                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Verified);
                 }
             }
             AdapterKind::NativePi => {
+                let write = super::workspace::sandbox_supported();
                 for (name, value) in [
                     ("run", true),
                     ("read_only", true),
@@ -1534,6 +1599,7 @@ impl RegistryRuntime {
                     ("continue", true),
                     ("cancel", true),
                     ("interrupt", true),
+                    ("steer", true),
                     ("stream_events", true),
                     ("structured_output", true),
                     ("model_selection", true),
@@ -1541,6 +1607,8 @@ impl RegistryRuntime {
                     ("reasoning_effort", true),
                     ("native_session", true),
                     ("background_execution", true),
+                    ("workspace_write", write),
+                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Verified);
                 }
@@ -1555,6 +1623,7 @@ impl RegistryRuntime {
                     ("structured_output", true),
                     ("native_session", true),
                     ("background_execution", true),
+                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Effective);
                 }
@@ -1573,11 +1642,14 @@ impl RegistryRuntime {
                     .is_some_and(|o| o.format == "jsonl");
                 let resume = def.manifest.as_ref().is_some_and(|m| m.supports_resume());
                 let read_only = matches!(def.permission_enforcement(), Some("agent_native"));
+                let hints = def.manifest.as_ref().and_then(|m| m.capabilities.as_ref());
+                let write = read_only && hints.is_some_and(|h| h.workspace_write);
                 for (name, value) in [
                     ("run", true),
                     ("read_only", read_only),
                     ("cancel", true),
                     ("interrupt", true),
+                    ("steer", hints.is_some_and(|h| h.steer)),
                     ("stream_events", jsonl),
                     ("structured_output", jsonl),
                     ("native_session", resume),
@@ -1590,13 +1662,19 @@ impl RegistryRuntime {
                         def.manifest_uses_var("reasoning_effort"),
                     ),
                     ("background_execution", true),
+                    (
+                        "permission_request",
+                        hints.is_some_and(|h| h.permission_request),
+                    ),
+                    ("workspace_write", write),
+                    ("follow_up", true),
                 ] {
                     set(name, value, CapabilityState::Declared);
                 }
             }
             AdapterKind::Unavailable => {}
         }
-        // 声明与推导取交集之外，不授予任何 hint 独有的能力；保留全部 16 个键。
+        // 声明与推导取交集之外，不授予任何 hint 独有的能力；保留全部 17 个键。
         for name in [
             "run",
             "read_only",
@@ -1614,6 +1692,7 @@ impl RegistryRuntime {
             "background_execution",
             "permission_request",
             "workspace_write",
+            "follow_up",
         ] {
             sources
                 .entry(name.to_string())
@@ -1658,10 +1737,15 @@ impl RegistryRuntime {
         AgentDescriptor {
             id: def.id.clone(),
             name: def.name.clone(),
-            permissions: if caps.read_only {
-                vec![PermissionMode::ReadOnly]
-            } else {
-                vec![]
+            permissions: {
+                let mut modes = Vec::new();
+                if caps.read_only {
+                    modes.push(PermissionMode::ReadOnly);
+                }
+                if caps.workspace_write {
+                    modes.push(PermissionMode::WorkspaceWrite);
+                }
+                modes
             },
             supports_continuation: caps.continue_session,
             supports_cancel: caps.cancel,
@@ -1691,6 +1775,24 @@ impl RegistryRuntime {
             website: (!def.website.is_empty()).then(|| def.website.clone()),
             install_hint: (!def.install_hint.is_empty()).then(|| def.install_hint.clone()),
             error,
+            write_enforcement: (view.definition.adapter != AdapterKind::Unavailable).then(|| {
+                match view.definition.adapter {
+                    AdapterKind::NativeClaude | AdapterKind::NativePi => {
+                        if super::workspace::sandbox_supported() {
+                            "cli_flags+os_sandbox".to_string()
+                        } else {
+                            "cli_flags".to_string()
+                        }
+                    }
+                    AdapterKind::NativeCodex => "native_sandbox".to_string(),
+                    AdapterKind::DeclarativeCli => match view.definition.permission_enforcement() {
+                        Some("agent_native") => "agent_permission".to_string(),
+                        _ => "unsupported".to_string(),
+                    },
+                    AdapterKind::Acp => "protocol_permission".to_string(),
+                    AdapterKind::Unavailable => String::new(),
+                }
+            }),
         }
     }
 
@@ -1791,6 +1893,29 @@ impl RegistryRuntime {
                 ErrorCode::UnsupportedPlatform,
                 format!("agent `{}` does not support this platform", def.id),
             ));
+        }
+        if let Some(expected) = &def.expected_executable_sha256 {
+            let executable = view.discovery.executable.as_ref().ok_or_else(|| {
+                AgentError::new(
+                    ErrorCode::AgentNotInstalled,
+                    format!("agent `{}` executable was not found", def.id),
+                )
+            })?;
+            let actual = sha256_file(executable).map_err(|e| {
+                AgentError::new(
+                    ErrorCode::AgentNotInstalled,
+                    format!("cannot hash `{}` for integrity verification: {e}", def.id),
+                )
+            })?;
+            if &actual != expected {
+                return Err(AgentError::new(
+                    ErrorCode::AgentNotTrusted,
+                    format!(
+                        "agent `{}` executable digest {actual} does not match the ACP Registry pinned sha256 {expected}; refusing to run",
+                        def.id
+                    ),
+                ));
+            }
         }
         if !view.trusted {
             return Err(AgentError::new(
@@ -1896,6 +2021,18 @@ impl RegistryRuntime {
                 Some("agent_native") | Some("protocol_permission")
             ),
             args_count: manifest.args.len() as u32,
+            command: manifest.command.clone(),
+            args: manifest.args.clone(),
+            run_args: manifest
+                .run
+                .as_ref()
+                .map(|run| run.args.clone())
+                .unwrap_or_default(),
+            resume_args: manifest
+                .resume
+                .as_ref()
+                .map(|resume| resume.args.clone())
+                .unwrap_or_default(),
         })
     }
 
@@ -2410,10 +2547,10 @@ impl AgentProvider for RegistryRuntime {
         provider: Option<&str>,
         reasoning_effort: Option<&str>,
     ) -> Result<ResolvedAgent, AgentError> {
-        if permission != PermissionMode::ReadOnly {
+        if permission == PermissionMode::Execute {
             return Err(AgentError::new(
                 ErrorCode::UnsupportedPermission,
-                "execute/write is not enabled in R0; only read_only is available",
+                "execute/full-access is not an unrestricted Gateway mode",
             ));
         }
         let inner = self.inner.read().unwrap();
@@ -2429,14 +2566,26 @@ impl AgentProvider for RegistryRuntime {
                 ),
             ));
         }
-        if !caps.read_only {
-            return Err(AgentError::new(
-                ErrorCode::UnsupportedPermission,
-                format!(
-                    "agent `{}` does not guarantee read_only execution in this build",
-                    view.definition.id
-                ),
-            ));
+        match permission {
+            PermissionMode::ReadOnly if !caps.read_only => {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedPermission,
+                    format!(
+                        "agent `{}` does not guarantee read_only execution in this build",
+                        view.definition.id
+                    ),
+                ));
+            }
+            PermissionMode::WorkspaceWrite if !caps.workspace_write => {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedPermission,
+                    format!(
+                        "agent `{}` cannot enforce workspace_write in the current state",
+                        view.definition.id
+                    ),
+                ));
+            }
+            _ => {}
         }
         if model.is_some() && !caps.model_selection {
             return Err(AgentError::new(
@@ -2657,7 +2806,7 @@ permission_enforcement = "agent_native"
                             "darwin-aarch64": {
                                 "cmd": "./amp-acp",
                                 "args": ["--acp"],
-                                "sha256": "abc"
+                                "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
                             }
                         }
                     }
@@ -2685,5 +2834,37 @@ permission_enforcement = "agent_native"
         assert!(!amp.enabled);
         let npx = agents.iter().find(|a| a.id == "npx-agent").unwrap();
         assert!(npx.description.contains("NPX") || npx.name == "NPX Agent");
+        let inspect = registry.inspect("amp-acp").unwrap();
+        assert!(inspect.note.contains("verified before every run"));
+    }
+
+    #[test]
+    fn acp_registry_binary_requires_valid_sha256_pin() {
+        let (_dir, registry) = registry();
+        let missing = serde_json::json!({
+            "version": "1.0.0",
+            "agents": [{
+                "id": "nosha",
+                "distribution": {"binary": {"darwin-aarch64": {"cmd": "./nosha", "args": []}}}
+            }]
+        });
+        let err = registry
+            .import_acp_registry(&missing.to_string(), "test")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ManifestInvalid);
+        let invalid = serde_json::json!({
+            "version": "1.0.0",
+            "agents": [{
+                "id": "badsha",
+                "distribution": {"binary": {"darwin-aarch64": {
+                    "cmd": "./badsha", "args": [], "sha256": "abc"
+                }}}
+            }]
+        });
+        let err = registry
+            .import_acp_registry(&invalid.to_string(), "test")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ManifestInvalid);
+        assert!(err.message.contains("sha256"));
     }
 }

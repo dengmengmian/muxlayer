@@ -3,7 +3,7 @@ import * as api from "@/lib/api";
 import { toast } from "@/components/common/Toast";
 import { Button, Dialog, Notice } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import type { ManifestImportResult } from "@/lib/bindings";
+import type { ManifestImportResult, ManifestValidation } from "@/lib/bindings";
 import { useAgentGateway } from "@/store/agentGateway";
 import { Technical } from "./Info";
 import { agentErrorText } from "./model";
@@ -30,12 +30,17 @@ export function ManifestDialog({ onClose }: { onClose: () => void }) {
   const [imported, setImported] = useState<ManifestImportResult | null>(
     null
   );
+  const [validation, setValidation] = useState<ManifestValidation | null>(
+    null
+  );
 
   const validate = async () => {
     setBusy(true);
     setError(null);
+    setValidation(null);
     try {
       const result = await api.validateAgentGatewayManifest(raw);
+      setValidation(result);
       toast(
         "success",
         t("agents.manifest.valid", {
@@ -120,8 +125,30 @@ export function ManifestDialog({ onClose }: { onClose: () => void }) {
         onChange={(event) => {
           setRaw(event.target.value);
           setImported(null);
+          setValidation(null);
         }}
       />
+      {validation && (
+        <Notice tone="warn">
+          <p className="mb-1">{t("agents.manifest.exec_preview")}</p>
+          <Technical
+            lines={[
+              `${t("agents.manifest.command")}: ${validation.command}`,
+              `${t("agents.manifest.args")}: ${JSON.stringify(validation.args)}`,
+              ...(validation.run_args.length > 0
+                ? [
+                    `${t("agents.manifest.run_args")}: ${JSON.stringify(validation.run_args)}`,
+                  ]
+                : []),
+              ...(validation.resume_args.length > 0
+                ? [
+                    `${t("agents.manifest.resume_args")}: ${JSON.stringify(validation.resume_args)}`,
+                  ]
+                : []),
+            ]}
+          />
+        </Notice>
+      )}
       {imported && (
         <Notice tone="warn">
           {t("agents.manifest.imported_trust", { id: imported.id })}

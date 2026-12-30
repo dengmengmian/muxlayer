@@ -533,6 +533,85 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
     }
 }
 
+fn string_map_from_json(value: Option<&serde_json::Value>) -> BTreeMap<String, String> {
+    value
+        .and_then(|v| v.as_object())
+        .map(|map| {
+            map.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn server_entry_from_json(entry: &serde_json::Value) -> ServerConfig {
+    let command = entry
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let args = entry
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let url = entry
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let env = string_map_from_json(entry.get("env"));
+    let headers = string_map_from_json(entry.get("headers"));
+    let cwd = entry
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let is_enabled = entry
+        .get("enabled")
+        .or_else(|| entry.get("is_enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let known = [
+        "command",
+        "args",
+        "url",
+        "env",
+        "headers",
+        "cwd",
+        "enabled",
+        "is_enabled",
+        "type",
+    ];
+    let extra_fields = entry
+        .as_object()
+        .map(|map| {
+            map.keys()
+                .filter(|k| !known.contains(&k.as_str()))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    ServerConfig {
+        transport: if command.is_empty() {
+            McpTransport::Unknown
+        } else {
+            McpTransport::Stdio
+        },
+        command,
+        args,
+        cwd,
+        url,
+        headers,
+        env,
+        is_enabled,
+        extra_fields,
+    }
+}
+
 fn server_entry_from_toml(table: &toml_edit::Table) -> ServerConfig {
     let command = table
         .get("command")
@@ -549,6 +628,56 @@ fn server_entry_from_toml(table: &toml_edit::Table) -> ServerConfig {
                 .collect()
         })
         .unwrap_or_default();
+    let map_from = |key: &str| -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        if let Some(item) = table.get(key) {
+            if let Some(t) = item.as_table() {
+                for (k, v) in t.iter() {
+                    if let Some(s) = v.as_str() {
+                        out.insert(k.to_string(), s.to_string());
+                    }
+                }
+            } else if let Some(t) = item.as_inline_table() {
+                for (k, v) in t.iter() {
+                    if let Some(s) = v.as_str() {
+                        out.insert(k.to_string(), s.to_string());
+                    }
+                }
+            }
+        }
+        out
+    };
+    let cwd = table
+        .get("cwd")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let url = table
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let env = map_from("env");
+    let headers = map_from("headers");
+    let is_enabled = table
+        .get("enabled")
+        .or_else(|| table.get("is_enabled"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let known = [
+        "name",
+        "command",
+        "args",
+        "url",
+        "env",
+        "headers",
+        "cwd",
+        "enabled",
+        "is_enabled",
+    ];
+    let extra_fields = table
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .filter(|k| !known.contains(&k.as_str()))
+        .collect();
     ServerConfig {
         transport: if command.is_empty() {
             McpTransport::Unknown
@@ -557,12 +686,12 @@ fn server_entry_from_toml(table: &toml_edit::Table) -> ServerConfig {
         },
         command,
         args,
-        cwd: None,
-        url: None,
-        headers: BTreeMap::new(),
-        env: BTreeMap::new(),
-        is_enabled: true,
-        extra_fields: Vec::new(),
+        cwd,
+        url,
+        headers,
+        env,
+        is_enabled,
+        extra_fields,
     }
 }
 
@@ -657,36 +786,7 @@ impl McpFile {
                 else {
                     return Ok(None);
                 };
-                let command = entry
-                    .get("command")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string();
-                let args = entry
-                    .get("args")
-                    .and_then(|v| v.as_array())
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(|v| v.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Ok(Some(ServerConfig {
-                    transport: if command.is_empty() {
-                        McpTransport::Unknown
-                    } else {
-                        McpTransport::Stdio
-                    },
-                    command,
-                    args,
-                    cwd: None,
-                    url: None,
-                    headers: BTreeMap::new(),
-                    env: BTreeMap::new(),
-                    is_enabled: true,
-                    extra_fields: Vec::new(),
-                }))
+                Ok(Some(server_entry_from_json(entry)))
             }
             Self::Toml { doc, .. } => {
                 for table in codeleveler_tables(doc).into_iter().flatten() {
@@ -813,11 +913,14 @@ impl McpFile {
 
 fn entry_matches(entry: &ServerConfig, command: &str, args: &[String]) -> bool {
     entry.transport == McpTransport::Stdio
+        && entry.is_enabled
         && normalize(Path::new(&entry.command)) == normalize(Path::new(command))
         && entry.args == args
+        && entry.cwd.is_none()
         && entry.url.is_none()
         && entry.headers.is_empty()
         && entry.env.is_empty()
+        && entry.extra_fields.is_empty()
 }
 
 fn entry_looks_managed(entry: &ServerConfig) -> bool {
@@ -2822,5 +2925,54 @@ sys.exit(0)
         if let Some(value) = previous_leveler_home {
             std::env::set_var("LEVELER_HOME", value);
         }
+    }
+
+    #[test]
+    fn mcp_entry_comparison_normalizes_env_cwd_headers_and_extra_fields() {
+        let base = desired_server(Path::new("/opt/bin/agentgate-serve"));
+        assert!(entry_matches(&base, &base.command, &base.args));
+        // JSON parser must capture env / cwd / headers / extra fields instead of ignoring them.
+        let json_entry = serde_json::json!({
+            "command": "/opt/bin/agentgate-serve",
+            "args": ["mcp-agent"],
+            "env": {"FOO": "bar"},
+            "cwd": "/tmp",
+            "headers": {"X-Test": "1"},
+            "timeout": 30
+        });
+        let parsed = server_entry_from_json(&json_entry);
+        assert_eq!(parsed.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(parsed.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(parsed.headers.get("X-Test").map(String::as_str), Some("1"));
+        assert!(parsed.extra_fields.contains(&"timeout".to_string()));
+        assert!(!entry_matches(&parsed, &base.command, &base.args));
+        // A disabled entry is not "configured".
+        let disabled = server_entry_from_json(&serde_json::json!({
+            "command": "/opt/bin/agentgate-serve",
+            "args": ["mcp-agent"],
+            "enabled": false
+        }));
+        assert!(!entry_matches(&disabled, &base.command, &base.args));
+        // TOML parser (CodeLeveler) captures env/cwd instead of treating the entry as clean.
+        let doc: toml_edit::DocumentMut = r#"
+[[mcp_servers]]
+name = "muxlayer"
+command = "/opt/bin/agentgate-serve"
+args = ["mcp-agent"]
+env = { FOO = "bar" }
+cwd = "/tmp"
+"#
+        .parse()
+        .unwrap();
+        let table = codeleveler_tables(&doc).unwrap().iter().next().unwrap();
+        let parsed_toml = server_entry_from_toml(table);
+        assert_eq!(parsed_toml.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(parsed_toml.cwd.as_deref(), Some("/tmp"));
+        assert!(!entry_matches(&parsed_toml, &base.command, &base.args));
+        let host_entry = server_entry_from_json(&serde_json::json!({
+            "command": "/opt/bin/agentgate-serve",
+            "args": ["mcp-agent"]
+        }));
+        assert!(entry_matches(&host_entry, &base.command, &base.args));
     }
 }

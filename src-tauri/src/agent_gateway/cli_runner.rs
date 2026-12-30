@@ -10,10 +10,11 @@ use super::protocol::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    process::ChildStdin,
     sync::{mpsc, Mutex as AsyncMutex, Notify},
 };
 
@@ -176,6 +177,9 @@ struct CliAdapter {
     prompt_file: Mutex<Option<PathBuf>>,
     exit_status_file: Mutex<Option<PathBuf>>,
     session_dir: PathBuf,
+    /// 保持打开的 stdin（仅在 manifest 声明 [approvals] 时用于写回审批决定）。
+    stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
+    approvals: Option<manifest::ApprovalsSection>,
 }
 
 impl Drop for CliAdapter {
@@ -251,6 +255,8 @@ impl CliRunnerFactory {
             prompt_file: Mutex::new(None),
             exit_status_file: Mutex::new(None),
             session_dir: options.session_dir.clone(),
+            stdin: Arc::new(AsyncMutex::new(None)),
+            approvals: self.manifest.approvals.clone(),
         }))
     }
 }
@@ -395,10 +401,9 @@ impl CliAdapter {
             "reasoning_effort",
             "add_dir",
         ];
+        allowed.push("prompt_file");
         if input == "arg" {
             allowed.push("prompt");
-        } else {
-            allowed.push("prompt_file");
         }
         if resume {
             allowed.push("session_id");
@@ -424,7 +429,15 @@ impl CliAdapter {
                 );
             }
         }
-        if input == "arg" {
+        let permission_args = match section
+            .args_by_permission
+            .get(self.options.permission.as_str())
+        {
+            Some(permission_args) => manifest::render_args(permission_args, &allowed, &values)
+                .map_err(|e| protocol_error(format!("invalid manifest args_by_permission: {e}")))?,
+            None => Vec::new(),
+        };
+        if input == "arg" && !uses_prompt_file {
             if prompt.starts_with('-') {
                 return Err(AgentError::new(
                     ErrorCode::InvalidRequest,
@@ -443,6 +456,7 @@ impl CliAdapter {
                     .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
             args.extend(prefix);
             args.extend(conditional);
+            args.extend(permission_args);
             args.push("--".into());
             args.push(prompt.to_string());
         } else {
@@ -450,6 +464,7 @@ impl CliAdapter {
                 .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
             args.extend(rendered);
             args.extend(conditional);
+            args.extend(permission_args);
         }
         std::fs::create_dir_all(&self.session_dir)
             .map_err(|e| adapter_error(format!("cannot create session dir: {e}")))?;
@@ -499,6 +514,10 @@ impl CliAdapter {
         );
         cmd.env("MUXLAYER_AGENT_TASK_ID", &self.options.task_id);
         cmd.env("MUXLAYER_EXIT_STATUS_FILE", &exit_status_path);
+        if let Some(token) = &self.options.caller_token {
+            cmd.env(super::workspace::CALLER_TASK_ENV, &self.options.task_id);
+            cmd.env(super::workspace::CALLER_TOKEN_ENV, token);
+        }
         let mut child = super::process::spawn(&mut cmd).map_err(|e| {
             adapter_error(format!(
                 "could not launch CLI agent `{}`: {e}",
@@ -513,17 +532,27 @@ impl CliAdapter {
         // macOS process owner 将子进程 stderr 固定到 /dev/null；可用时采集截断脱敏。
         let stderr = child.stderr.take();
         let sender = self.sender.clone();
+        let keep_stdin = self.approvals.is_some();
+        {
+            let mut guard = self.stdin.lock().await;
+            *guard = stdin;
+        }
         let send_stdin = !uses_prompt_file && input == "stdin";
-        let prompt_bytes = prompt.as_bytes().to_vec();
-        tokio::spawn(async move {
-            if let Some(mut stdin) = stdin {
-                if send_stdin {
-                    let _ = stdin.write_all(&prompt_bytes).await;
-                    let _ = stdin.flush().await;
+        if !keep_stdin {
+            let stdin_slot = self.stdin.clone();
+            let prompt_bytes = prompt.as_bytes().to_vec();
+            tokio::spawn(async move {
+                let mut guard = stdin_slot.lock().await;
+                if let Some(stdin) = guard.as_mut() {
+                    if send_stdin {
+                        let _ = stdin.write_all(&prompt_bytes).await;
+                        let _ = stdin.flush().await;
+                    }
+                    let _ = stdin.shutdown().await;
                 }
-                let _ = stdin.shutdown().await;
-            }
-        });
+                *guard = None;
+            });
+        }
         let tail = self.stderr_tail.clone();
         let stderr_task = stderr.map(|mut stderr| {
             tokio::spawn(async move {
@@ -752,6 +781,87 @@ impl CliAdapter {
             });
         }
         None
+    }
+
+    /// 若该行是 manifest 声明的审批请求事件，返回解析后的 JSON。
+    fn approval_request_event(&self, line: &[u8]) -> Option<Value> {
+        let config = self.approvals.as_ref()?;
+        let output = self.manifest.output.as_ref()?;
+        let raw = String::from_utf8_lossy(line);
+        let value: Value = serde_json::from_str(raw.trim()).ok()?;
+        let event_name = output
+            .event
+            .as_deref()
+            .and_then(|pointer| manifest::pointer_string(&value, pointer))?;
+        if event_name != config.request_event {
+            return None;
+        }
+        Some(value)
+    }
+
+    /// 把 Agent 的审批请求转发给 Gateway ApprovalSink，并把决定写回 stdin。
+    fn bridge_approval(&self, value: Value) {
+        let approval_id = value["id"]
+            .as_str()
+            .or_else(|| value["approval_id"].as_str())
+            .unwrap_or("")
+            .to_string();
+        let operation = value["tool"]
+            .as_str()
+            .or_else(|| value["operation"].as_str())
+            .unwrap_or("other")
+            .to_string();
+        let description = value["description"].as_str().unwrap_or("").to_string();
+        let command = value["command"].as_str().map(str::to_string);
+        let file_targets = value["paths"]
+            .as_array()
+            .or_else(|| value["file_targets"].as_array())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let risk_level = value["risk"].as_str().unwrap_or("").to_string();
+        let prompt = ApprovalPrompt {
+            operation,
+            description: description.clone(),
+            command,
+            file_targets,
+            risk_level,
+            requested_scope: description,
+            raw: serde_json::json!({}),
+            native_request_id: Some(approval_id.clone()),
+        };
+        let sink = self.options.approval_sink.clone();
+        let stdin_slot = self.stdin.clone();
+        let response_event = self
+            .approvals
+            .as_ref()
+            .and_then(|config| config.response_event.clone())
+            .unwrap_or_else(|| "approval_response".into());
+        tokio::spawn(async move {
+            let decision = match sink {
+                Some(sink) => sink
+                    .request(prompt)
+                    .await
+                    .unwrap_or(GatewayApprovalDecision::Deny),
+                None => GatewayApprovalDecision::Deny,
+            };
+            let payload = serde_json::json!({
+                "type": response_event,
+                "approval_id": approval_id,
+                "decision": decision.as_str(),
+            });
+            let mut guard = stdin_slot.lock().await;
+            if let Some(stdin) = guard.as_mut() {
+                let mut line = payload.to_string();
+                line.push('\n');
+                let _ = stdin.write_all(line.as_bytes()).await;
+                let _ = stdin.flush().await;
+            }
+        });
     }
 
     fn finish(&self, exit_code: i32, state: &mut CliTurnState) -> AdapterEvent {
@@ -1090,6 +1200,12 @@ impl AgentAdapter for CliAdapter {
                     }
                     "_line" | "_partial" => {
                         let bytes = base64_decode(message["bytes"].as_str().unwrap_or(""));
+                        if kind == "_line" {
+                            if let Some(value) = self.approval_request_event(&bytes) {
+                                self.bridge_approval(value);
+                                continue;
+                            }
+                        }
                         let thread_id = self.thread.lock().unwrap().clone().unwrap_or_default();
                         let turn_id = self.turn.lock().unwrap().clone().unwrap_or_default();
                         let progress = {
@@ -1335,6 +1451,8 @@ authentication = "auth_required"
             prompt_file: Mutex::new(None),
             exit_status_file: Mutex::new(None),
             session_dir: PathBuf::from("/tmp"),
+            stdin: Arc::new(AsyncMutex::new(None)),
+            approvals: None,
         }
     }
 

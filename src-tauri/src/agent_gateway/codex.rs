@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader},
     process::{ChildStdin, Command},
     sync::{mpsc, oneshot, watch, Mutex},
 };
@@ -25,27 +25,57 @@ const TURN_START_GRACE: Duration = Duration::from_millis(500);
 fn protocol(message: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Protocol, message)
 }
-fn validate_disabled_mcp(status: &Value) -> Result<(), AgentError> {
+fn validate_disabled_mcp(status: &Value, allow_gateway_mcp: bool) -> Result<(), AgentError> {
     let servers = status["data"]
         .as_array()
         .ok_or_else(|| protocol("Missing MCP runtime inventory"))?;
-    if servers.iter().any(|server| {
-        server["runtimeStatus"] != "disabled"
+    for server in servers {
+        let name = server["name"].as_str().unwrap_or("");
+        if allow_gateway_mcp && name == "muxlayer" {
+            continue;
+        }
+        if server["runtimeStatus"] != "disabled"
             || server["tools"]
                 .as_object()
                 .is_none_or(|tools| !tools.is_empty())
-    }) {
-        return Err(protocol("Codex read-only thread has an active MCP server"));
+        {
+            return Err(protocol("Codex thread has an unexpected active MCP server"));
+        }
     }
     Ok(())
 }
-fn disabled_mcp(servers: &serde_json::Map<String, Value>) -> Value {
-    Value::Object(
-        servers
-            .keys()
-            .map(|name| (name.clone(), json!({"enabled":false})))
-            .collect(),
-    )
+fn disabled_mcp(
+    servers: &serde_json::Map<String, Value>,
+    gateway_mcp: Option<&GatewayMcpBridge>,
+) -> Value {
+    // thread.start 的 config.mcp_servers 会替换整张表，因此允许的 Gateway MCP
+    // 必须在这里给出干净、完整的定义（不复用 config/read 的序列化形状）。
+    let mut out = serde_json::Map::new();
+    for name in servers.keys() {
+        if gateway_mcp.is_some() && name == "muxlayer" {
+            continue;
+        }
+        out.insert(name.clone(), json!({"enabled":false}));
+    }
+    if let Some(bridge) = gateway_mcp {
+        out.insert(
+            "muxlayer".into(),
+            json!({
+                "command": bridge.executable.to_string_lossy(),
+                "args": ["--db-path", bridge.db_dir.to_string_lossy(), "mcp-agent"],
+                "env": {
+                    "MUXLAYER_CALLER_TASK_ID": bridge.caller_task_id,
+                    "MUXLAYER_CALLER_TOKEN": bridge.caller_token,
+                    "MUXLAYER_AGENT_TASK_ID": bridge.caller_task_id,
+                },
+                "default_tools_approval_mode": "approve",
+            }),
+        );
+    }
+    Value::Object(out)
+}
+fn toml_quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 fn turn_has_full_items(turn: &Value) -> bool {
     turn["itemsView"].is_null() || turn["itemsView"] == "full"
@@ -209,6 +239,96 @@ pub(crate) async fn discover(explicit: Option<&Path>) -> Result<PathBuf, AgentEr
     Err(AgentError::new(ErrorCode::Adapter,"Official Codex CLI is unavailable or cannot execute. Install the public Codex CLI or configure AGENTGATE_CODEX_BIN."))
 }
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, AgentError>>>>>;
+fn is_codex_approval_method(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+    )
+}
+
+fn codex_approval_prompt(method: &str, params: &Value) -> ApprovalPrompt {
+    let operation = if method.contains("commandExecution") {
+        "command_execution"
+    } else if method.contains("fileChange") {
+        "file_change"
+    } else {
+        "permissions"
+    };
+    let command = match &params["command"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) => {
+            let joined = items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            (!joined.is_empty()).then_some(joined)
+        }
+        _ => None,
+    };
+    let mut file_targets: Vec<String> = params["fileChanges"]
+        .as_object()
+        .map(|changes| changes.keys().cloned().collect())
+        .unwrap_or_default();
+    if file_targets.is_empty() {
+        if let Some(paths) = params["paths"].as_array() {
+            file_targets = paths
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect();
+        }
+    }
+    let reason = params["reason"].as_str().unwrap_or("").to_string();
+    let description = if !reason.trim().is_empty() {
+        reason
+    } else {
+        match operation {
+            "command_execution" => "Codex requests approval to run a command".into(),
+            "file_change" => "Codex requests approval to apply file changes".into(),
+            _ => "Codex requests additional permissions".into(),
+        }
+    };
+    let requested_scope = if let Some(cmd) = &command {
+        format!("command: {}", cmd.chars().take(200).collect::<String>())
+    } else if !file_targets.is_empty() {
+        format!("modify files: {}", file_targets.join(", "))
+    } else {
+        operation.to_string()
+    };
+    ApprovalPrompt {
+        operation: operation.into(),
+        description,
+        command,
+        file_targets,
+        risk_level: if operation == "command_execution" || operation == "permissions" {
+            "high".into()
+        } else {
+            "medium".into()
+        },
+        requested_scope,
+        raw: json!({"method": method}),
+        native_request_id: params["itemId"].as_str().map(str::to_string),
+    }
+}
+
+fn codex_approval_response(
+    method: &str,
+    decision: GatewayApprovalDecision,
+) -> Result<Value, String> {
+    if method == "item/permissions/requestApproval" {
+        return Err("permission escalation requests are not auto-approved by the Gateway".into());
+    }
+    let mapped = match decision {
+        GatewayApprovalDecision::AllowOnce => "accept",
+        GatewayApprovalDecision::AllowWithinTask => "acceptForSession",
+        GatewayApprovalDecision::Deny => "decline",
+        GatewayApprovalDecision::CancelTask => "cancel",
+    };
+    Ok(json!({ "decision": mapped }))
+}
+
 struct CodexAdapter {
     stdin: Arc<Mutex<ChildStdin>>,
     child: Mutex<super::process::OwnedChild>,
@@ -226,6 +346,8 @@ struct CodexAdapter {
     completion: watch::Receiver<Option<(String, String)>>,
     started: watch::Receiver<Option<(String, String)>>,
     exited: watch::Receiver<bool>,
+    permission: PermissionMode,
+    gateway_mcp: Option<GatewayMcpBridge>,
 }
 impl AdapterFactory for CodexFactory {
     fn descriptor(&self) -> AgentDescriptor {
@@ -291,10 +413,19 @@ impl CodexAdapter {
         executable: PathBuf,
         options: &RunOptions,
     ) -> Result<Self, AgentError> {
+        let workspace_write = options.permission == PermissionMode::WorkspaceWrite;
         let mut cmd = Command::new(&executable);
         let overrides = [
-            "approval_policy=\"never\"".to_string(),
-            "sandbox_mode=\"read-only\"".to_string(),
+            if workspace_write {
+                "approval_policy=\"on-request\"".to_string()
+            } else {
+                "approval_policy=\"never\"".to_string()
+            },
+            if workspace_write {
+                "sandbox_mode=\"workspace-write\"".to_string()
+            } else {
+                "sandbox_mode=\"read-only\"".to_string()
+            },
             "features.apps=false".into(),
             "features.plugins=false".into(),
             "features.hooks=false".into(),
@@ -305,6 +436,24 @@ impl CodexAdapter {
         ];
         for value in overrides {
             cmd.arg("-c").arg(value);
+        }
+        if let Some(bridge) = &options.gateway_mcp {
+            let exe = bridge.executable.to_string_lossy().to_string();
+            let db = bridge.db_dir.to_string_lossy().to_string();
+            cmd.arg("-c")
+                .arg(format!("mcp_servers.muxlayer.command={}", toml_quote(&exe)));
+            cmd.arg("-c").arg(format!(
+                "mcp_servers.muxlayer.args=[\"--db-path\",{}, \"mcp-agent\"]",
+                toml_quote(&db)
+            ));
+            cmd.arg("-c").arg(format!(
+                "mcp_servers.muxlayer.env.MUXLAYER_CALLER_TASK_ID={}",
+                toml_quote(&bridge.caller_task_id)
+            ));
+            cmd.arg("-c").arg(format!(
+                "mcp_servers.muxlayer.env.MUXLAYER_CALLER_TOKEN={}",
+                toml_quote(&bridge.caller_token)
+            ));
         }
         cmd.arg("app-server")
             .arg("--listen")
@@ -320,6 +469,10 @@ impl CodexAdapter {
             options.depth.saturating_add(1).to_string(),
         );
         cmd.env("MUXLAYER_AGENT_TASK_ID", &options.task_id);
+        if let Some(token) = &options.caller_token {
+            cmd.env(super::workspace::CALLER_TASK_ENV, &options.task_id);
+            cmd.env(super::workspace::CALLER_TOKEN_ENV, token);
+        }
         let mut child = super::process::spawn(&mut cmd).map_err(|_| {
             AgentError::new(ErrorCode::Adapter, "Could not launch Codex app-server")
         })?;
@@ -342,26 +495,93 @@ impl CodexAdapter {
         let (exited_tx, exited) = watch::channel(false);
         let reader_started = started_tx.clone();
         let reader_exited = exited_tx.clone();
+        let reader_sink = options.approval_sink.clone();
+        let reader_permission = options.permission;
+        let reader_writer = writer.clone();
         let reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(stdout);
+            let mut total = 0usize;
+            loop {
+                let line = match super::process::read_bounded_line(
+                    &mut lines,
+                    super::process::MAX_PROTOCOL_LINE_BYTES,
+                )
+                .await
+                {
+                    Ok(super::process::BoundedLine::Line(bytes)) => {
+                        total = total.saturating_add(bytes.len());
+                        if total > super::process::MAX_NATIVE_TURN_BYTES {
+                            let _ = tx.send(json!({
+                                "method": "_output_overflow",
+                                "params": {"reason": "cumulative"}
+                            }));
+                            break;
+                        }
+                        match String::from_utf8(bytes) {
+                            Ok(line) => line,
+                            Err(_) => {
+                                let _ = tx.send(json!({"method":"_protocol_error"}));
+                                break;
+                            }
+                        }
+                    }
+                    Ok(super::process::BoundedLine::Eof) => break,
+                    Ok(super::process::BoundedLine::TooLarge) => {
+                        let _ = tx.send(json!({
+                            "method": "_output_overflow",
+                            "params": {"reason": "line"}
+                        }));
+                        break;
+                    }
+                    Err(_) => break,
+                };
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                     let _ = tx.send(json!({"method":"_protocol_error"}));
                     break;
                 };
                 if msg.get("id").is_some() {
                     if msg.get("method").is_some() {
-                        let id = &msg["id"];
-                        // No client-mediated approval or dynamic tool is authorized in read-only mode.
-                        let response = json!({"id":id,"error":{"code":-32601,"message":"Client-mediated tools are disabled in read-only mode"}});
-                        if writer
-                            .lock()
-                            .await
-                            .write_all(format!("{response}\n").as_bytes())
-                            .await
-                            .is_err()
+                        let id = msg["id"].clone();
+                        let method = msg["method"].as_str().unwrap_or("").to_string();
+                        let params = msg["params"].clone();
+                        if reader_permission == PermissionMode::WorkspaceWrite
+                            && is_codex_approval_method(&method)
                         {
-                            break;
+                            let sink = reader_sink.clone();
+                            let writer = reader_writer.clone();
+                            tokio::spawn(async move {
+                                let prompt = codex_approval_prompt(&method, &params);
+                                let decision = match sink {
+                                    Some(sink) => sink
+                                        .request(prompt)
+                                        .await
+                                        .unwrap_or(GatewayApprovalDecision::Deny),
+                                    None => GatewayApprovalDecision::Deny,
+                                };
+                                let response = match codex_approval_response(&method, decision) {
+                                    Ok(result) => json!({"id": id, "result": result}),
+                                    Err(message) => {
+                                        json!({"id": id, "error": {"code": -32000, "message": message}})
+                                    }
+                                };
+                                let _ = writer
+                                    .lock()
+                                    .await
+                                    .write_all(format!("{response}\n").as_bytes())
+                                    .await;
+                            });
+                        } else {
+                            // No client-mediated approval or dynamic tool is authorized.
+                            let response = json!({"id":id,"error":{"code":-32601,"message":"Client-mediated tools are disabled for this task"}});
+                            if writer
+                                .lock()
+                                .await
+                                .write_all(format!("{response}\n").as_bytes())
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                     } else if let Some(waiter) = requests
                         .lock()
@@ -427,6 +647,8 @@ impl CodexAdapter {
             completion,
             started,
             exited,
+            permission: options.permission,
+            gateway_mcp: options.gateway_mcp.clone(),
         };
         let init = adapter
             .rpc(
@@ -569,7 +791,7 @@ impl CodexAdapter {
                     json!({"threadId":thread_id,"cursor":cursor}),
                 )
                 .await?;
-            validate_disabled_mcp(&status)?;
+            validate_disabled_mcp(&status, self.gateway_mcp.is_some())?;
             let next = status["nextCursor"]
                 .as_str()
                 .filter(|value| !value.is_empty())
@@ -598,7 +820,10 @@ impl CodexAdapter {
             overrides.insert("model_reasoning_effort".into(), json!(effort));
         }
         if let Some(servers) = config["mcp_servers"].as_object() {
-            overrides.insert("mcp_servers".into(), disabled_mcp(servers));
+            overrides.insert(
+                "mcp_servers".into(),
+                disabled_mcp(servers, self.gateway_mcp.as_ref()),
+            );
         }
         for key in [
             "features.apps",
@@ -622,11 +847,12 @@ impl CodexAdapter {
     }
 
     fn thread_params(&self, cwd: &Path, config: Value) -> Value {
+        let workspace_write = self.permission == PermissionMode::WorkspaceWrite;
         let mut params = json!({
             "cwd": cwd,
             "model": self.model,
-            "approvalPolicy": "never",
-            "sandbox": "read-only",
+            "approvalPolicy": if workspace_write { "on-request" } else { "never" },
+            "sandbox": if workspace_write { "workspace-write" } else { "read-only" },
             "config": config
         });
         if let Some(provider) = &self.provider {
@@ -657,9 +883,15 @@ impl CodexAdapter {
                 ));
             }
         }
-        if response["sandbox"]["type"] != "readOnly" {
+        let expected_sandbox = if self.permission == PermissionMode::WorkspaceWrite {
+            "workspaceWrite"
+        } else {
+            "readOnly"
+        };
+        if response["sandbox"]["type"] != expected_sandbox {
             return Err(protocol(format!(
-                "{what}: Codex thread is not in the read-only sandbox"
+                "{what}: Codex thread sandbox is {} but expected {expected_sandbox}",
+                response["sandbox"]["type"]
             )));
         }
         if let Some(effort) = &self.reasoning_effort {
@@ -729,13 +961,21 @@ impl AgentAdapter for CodexAdapter {
             let r = self
                 .rpc(
                     "turn/start",
-                    json!({
-                        "threadId": thread_id,
-                        "input": [{"type":"text","text":prompt}],
-                        "model": self.model,
-                        "approvalPolicy": "never",
-                        "sandboxPolicy": {"type":"readOnly"}
-                    }),
+                    {
+                        let workspace_write =
+                            self.permission == PermissionMode::WorkspaceWrite;
+                        json!({
+                            "threadId": thread_id,
+                            "input": [{"type":"text","text":prompt}],
+                            "model": self.model,
+                            "approvalPolicy": if workspace_write { "on-request" } else { "never" },
+                            "sandboxPolicy": if workspace_write {
+                                json!({"type":"workspaceWrite","writableRoots":[],"networkAccess":false})
+                            } else {
+                                json!({"type":"readOnly"})
+                            }
+                        })
+                    },
                 )
                 .await?;
             let turn_id = r["turn"]["id"]
@@ -759,6 +999,25 @@ impl AgentAdapter for CodexAdapter {
                 let p = &msg["params"];
                 if method == "_protocol_error" {
                     return Err(protocol("Codex emitted malformed JSON"));
+                }
+                if method == "_output_overflow" {
+                    let reason = p["reason"].as_str().unwrap_or("limit");
+                    return Err(AgentError::new(
+                        ErrorCode::OutputInvalid,
+                        format!(
+                            "Codex output exceeded the {} byte {} limit",
+                            if reason == "line" {
+                                super::process::MAX_PROTOCOL_LINE_BYTES
+                            } else {
+                                super::process::MAX_NATIVE_TURN_BYTES
+                            },
+                            if reason == "line" {
+                                "single-line"
+                            } else {
+                                "per-turn cumulative"
+                            }
+                        ),
+                    ));
                 }
                 if method == "_exit" {
                     return Ok(AdapterEvent::ProcessExited {
@@ -907,6 +1166,52 @@ impl AgentAdapter for CodexAdapter {
             Ok(())
         })
     }
+    fn steer<'a>(
+        &'a self,
+        thread_id: &'a str,
+        turn_id: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let target = (thread_id.to_owned(), turn_id.to_owned());
+            if self.active.lock().await.as_ref() != Some(&target) {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "Codex turn is no longer active; cannot steer",
+                ));
+            }
+            match self
+                .rpc(
+                    "turn/steer",
+                    json!({
+                        "threadId": thread_id,
+                        "expectedTurnId": turn_id,
+                        "input": [{"type":"text","text":prompt}]
+                    }),
+                )
+                .await
+            {
+                Ok(_) => Ok(()),
+                Err(error) => {
+                    let lower = error.message.to_ascii_lowercase();
+                    if lower.contains("activeturnnotsteerable")
+                        || lower.contains("not steerable")
+                        || lower.contains("no active turn")
+                        || lower.contains("expectedturnid")
+                        || lower.contains("expected turn")
+                    {
+                        Err(AgentError::new(
+                            ErrorCode::UnsupportedCapability,
+                            error.message,
+                        ))
+                    } else {
+                        Err(error)
+                    }
+                }
+            }
+        })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
             let active = self.active.lock().await.clone();
@@ -1011,7 +1316,8 @@ mod tests {
     #[test]
     fn enabled_mcp_runtime_is_rejected() {
         assert!(validate_disabled_mcp(
-            &json!({"data":[{"name":"writer","runtimeStatus":"ready","tools":{"write":{}}}]})
+            &json!({"data":[{"name":"writer","runtimeStatus":"ready","tools":{"write":{}}}]}),
+            false
         )
         .is_err());
     }
@@ -1022,7 +1328,10 @@ mod tests {
             "a.b".into(),
             json!({"tool_timeout_sec":null,"env":{"TOKEN":"secret"}}),
         );
-        assert_eq!(disabled_mcp(&servers), json!({"a.b":{"enabled":false}}));
+        assert_eq!(
+            disabled_mcp(&servers, None),
+            json!({"a.b":{"enabled":false}})
+        );
     }
     #[test]
     fn recovery_reads_a_real_terminal_turn_only() {

@@ -320,7 +320,13 @@ async fn mcp_initialize_list_and_run_status_round_trip() {
             "agent_continue",
             "agent_wait",
             "agent_status",
-            "agent_cancel"
+            "agent_cancel",
+            "agent_steer",
+            "agent_events",
+            "agent_result",
+            "agent_changes",
+            "agent_sessions",
+            "agent_approval"
         ]
     );
     assert!(listed["result"]["tools"][0]["inputSchema"]["type"] == "object");

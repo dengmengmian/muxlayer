@@ -1307,6 +1307,62 @@ async cancelAgentGatewayTask(taskId: string) : Promise<Result<AgentGatewayTaskDe
     else return { status: "error", error: e  as any };
 }
 },
+async runAgentGatewayTask(request: AgentGatewayRunRequest) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("run_agent_gateway_task", { request }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async continueAgentGatewayTask(sessionId: string, prompt: string, permission: string | null) : Promise<Result<AgentGatewayTaskDetail, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("continue_agent_gateway_task", { sessionId, prompt, permission }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async steerAgentGatewayTask(taskId: string, prompt: string, mode: string) : Promise<Result<AgentGatewaySteerResult, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("steer_agent_gateway_task", { taskId, prompt, mode }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async listAgentGatewayApprovals(taskId: string | null, status: string | null) : Promise<Result<ApprovalRequestRecord[], AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("list_agent_gateway_approvals", { taskId, status }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async respondAgentGatewayApproval(approvalId: string, decision: string) : Promise<Result<ApprovalRequestRecord, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("respond_agent_gateway_approval", { approvalId, decision }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentGatewayTaskTree(rootTaskId: string) : Promise<Result<TaskTreeResponse, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_gateway_task_tree", { rootTaskId }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async getAgentGatewayTaskEvents(taskId: string, afterSeq: number, limit: number) : Promise<Result<AgentGatewayEvents, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_agent_gateway_task_events", { taskId, afterSeq, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async configureAgentGatewayMcp(client: string, confirmed: boolean) : Promise<Result<AgentGatewayMcpResult, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("configure_agent_gateway_mcp", { client, confirmed }) };
@@ -3729,7 +3785,11 @@ export type AddProviderToRouteInput = { priority: number | null; model_override:
 /**
  * 对外暴露的有效能力。只有 Adapter 协商/观测 + Gateway 策略交集后才置 true。
  */
-export type AgentCapabilities = { run: boolean; read_only: boolean; resume: boolean; continue: boolean; cancel: boolean; interrupt: boolean; steer: boolean; stream_events: boolean; structured_output: boolean; model_selection: boolean; provider_selection: boolean; reasoning_effort: boolean; native_session: boolean; background_execution: boolean; permission_request: boolean; workspace_write: boolean }
+export type AgentCapabilities = { run: boolean; read_only: boolean; resume: boolean; continue: boolean; cancel: boolean; interrupt: boolean; steer: boolean; stream_events: boolean; structured_output: boolean; model_selection: boolean; provider_selection: boolean; reasoning_effort: boolean; native_session: boolean; background_execution: boolean; permission_request: boolean; workspace_write: boolean; 
+/**
+ * Gateway 运行中追加的 follow-up 队列（当前 Turn 结束后在同一原生 Session 执行）。
+ */
+follow_up: boolean }
 export type AgentDescriptor = { id: string; name: string; permissions: PermissionMode[]; supports_continuation: boolean; supports_cancel: boolean; aliases?: string[]; description?: string; 
 /**
  * "native" | "acp" | "cli"
@@ -3738,21 +3798,40 @@ protocol?: string;
 /**
  * "native-claude" | "native-codex" | "native-pi-rpc" | "acp" | "declarative-cli" | ...
  */
-adapter?: string; version?: string | null; installed?: boolean; discovery_status?: string; enabled?: boolean; trusted?: boolean; source?: string; capabilities?: AgentCapabilities; capability_sources?: Partial<{ [key in string]: CapabilityState }>; profiles?: AgentProfileSummary[]; executable?: string | null; icon?: string | null; website?: string | null; install_hint?: string | null; error?: string | null }
+adapter?: string; version?: string | null; installed?: boolean; discovery_status?: string; enabled?: boolean; trusted?: boolean; source?: string; capabilities?: AgentCapabilities; capability_sources?: Partial<{ [key in string]: CapabilityState }>; profiles?: AgentProfileSummary[]; executable?: string | null; icon?: string | null; website?: string | null; install_hint?: string | null; error?: string | null; 
+/**
+ * 写权限的实际强制方式（os_sandbox / native_sandbox / agent_permission / ...）。
+ */
+write_enforcement?: string | null }
 export type AgentError = { code: ErrorCode; message: string; 
 /**
  * 因为等太久而结束。单独成字段而不是新错误码：旧版本读到不认识的错误码会解码失败。
  */
 timed_out: boolean }
+export type AgentEventRecord = { event_id: string; task_id: string; session_id: string; run_id?: string; seq: number; ts: string; 
+/**
+ * task.created / task.started / message.delta / message.completed / task.completed ...
+ */
+kind: string; payload: JsonValue; 
+/**
+ * raw | normalized | inferred | unavailable
+ */
+source?: string; truncated?: boolean }
 export type AgentGatewayAgentStatus = { id: string; name: string; installed: boolean; executable: string | null; version: string | null; state: string; available: boolean; auth_state: string; auth_detail: string; source: string; model: string | null; config_path: string | null; configured_path: string | null; detection: string; warnings: string[]; error: string | null; aliases: string[]; description: string; protocol: string; adapter: string; discovery_status: string; enabled: boolean; trusted: boolean; capabilities: string[]; registry_source: string; profiles: AgentProfileSummary[]; website: string | null; install_hint: string | null; icon: string | null }
 export type AgentGatewayCliStatus = { installed: boolean; path: string | null; version: string | null; detection: string; error: string | null; install_hint: string; download_url: string }
 export type AgentGatewayClientStatus = { id: string; name: string; installed: boolean; version: string | null; executable: string | null; config_path: string; config_exists: boolean; mcp_name: string; config_status: string; configured: boolean; managed: boolean; matching: boolean; command: string | null; args: string[]; copy_command: string; copy_args: string[]; copy_json: string; copy_toml: string; compatibility: string; requires_upgrade: boolean; warning: string | null; error: string | null; live_status_available: boolean; live_status_note: string }
+export type AgentGatewayEvents = { events: AgentEventRecord[]; next_seq: number; terminal: boolean }
 export type AgentGatewayMcpCopy = { name: string; command: string; args: string[]; json: string; toml: string; note: string }
 export type AgentGatewayMcpResult = { status: AgentGatewayClientStatus; message: string }
 export type AgentGatewayOverview = { cli: AgentGatewayCliStatus; data_dir: string; agents: AgentGatewayAgentStatus[]; service: AgentGatewayServiceStatus; clients: AgentGatewayClientStatus[]; hosts: HostIntegrationStatus[]; registry_errors: RegistryErrorInfo[]; registry_revision: number | null }
 export type AgentGatewayPathResult = { status: AgentGatewayAgentStatus; requires_service_restart: boolean }
+/**
+ * Desktop 新建任务表单。
+ */
+export type AgentGatewayRunRequest = { agent: string; cwd: string; prompt: string; permission: string; workspace_mode?: string | null; profile?: string | null; model?: string | null; provider?: string | null; reasoning_effort?: string | null; timeout_secs?: number | null }
 export type AgentGatewayServiceAgent = { id: string; name: string; permissions: string[] }
 export type AgentGatewayServiceStatus = { installed: boolean; cli_path: string | null; cli_version: string | null; data_dir: string; running: boolean; service_version: string | null; running_tasks: string[]; agents: AgentGatewayServiceAgent[]; last_error: string | null; error: string | null; install_hint: string; download_url: string }
+export type AgentGatewaySteerResult = { control_id: string; task_id: string; status: string; native_steer: boolean; message: string; queued_followups: number }
 /**
  * 停止或重启的结果。正常停止遇到任务在跑时不停，`stopped` 为假，由调用方决定要不要强制。
  */
@@ -3764,7 +3843,7 @@ running_task_count: number; running_task_ids: string[]; status: AgentGatewayServ
 /**
  * 一条任务的完整记录。
  */
-export type AgentGatewayTaskDetail = { task_id: string; session_id: string; state: TaskState; prompt: string; final_answer: string | null; error: AgentError | null; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null }
+export type AgentGatewayTaskDetail = { task_id: string; session_id: string; state: TaskState; prompt: string; final_answer: string | null; error: AgentError | null; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; permission?: PermissionMode; root_task_id?: string | null; parent_task_id?: string | null; delegation_depth?: number; workspace_id?: string | null; workspace_mode?: WorkspaceMode; worktree_path?: string | null; worktree_branch?: string | null; model?: string | null; provider?: string | null; changes?: ChangesReport | null; events?: TaskEvent[] }
 export type AgentGatewayTaskList = { page: TaskPage; service_running: boolean }
 export type AgentGatewayTestResult = { success: boolean; agent: string; state: string; task_id: string | null; session_id: string | null; final_answer: string | null; error: string | null; 
 /**
@@ -3788,6 +3867,7 @@ export type ApprovalChoice = { decision: ApprovalDecision; scope: ApprovalScope;
  */
 requires_confirmation: boolean }
 export type ApprovalDecision = "approve_once" | "approve_session" | "approve_project" | "approve_always" | "deny"
+export type ApprovalRequestRecord = { approval_id: string; root_task_id: string; parent_task_id?: string | null; task_id: string; session_id: string; run_id: string; agent_id: string; caller_id?: string | null; workspace_id?: string | null; operation: string; requested_scope: string; file_targets?: string[]; command_summary?: string | null; description?: string; risk_level: string; created_at: string; expires_at: string; status?: ApprovalStatus; decision?: GatewayApprovalDecision | null; decided_by?: string | null; decided_at?: string | null }
 /**
  * 一次审批决定影响多久。
  */
@@ -3804,6 +3884,7 @@ export type ApprovalScope =
  * 写进授权记录，以后不再询问。必须显式确认。
  */
 "persistent"
+export type ApprovalStatus = "pending" | "allowed_once" | "allowed_task" | "denied" | "cancelled" | "expired"
 export type AtomCodeApplyConfigResult = { success: boolean; config_path: string; changed_keys: string[]; warnings: string[] }
 export type AtomCodeConfigStatus = { config_path: string; exists: boolean; has_agentgate: boolean; current_model: string | null; has_saved_official: boolean }
 export type AtomCodeToggleResult = { success: boolean; new_provider: string; config_path: string }
@@ -3820,6 +3901,7 @@ export type AttentionReason = "approval" | "clarification" | "outcome_unknown"
  */
 export type BillableConsent = "skip" | "confirmed"
 export type BudgetState = "normal" | "blocking" | "forcing_cheapest"
+export type BudgetState = { max_depth: number; max_total_tasks: number; max_children: number; root_timeout_secs?: number | null; deadline_at?: string | null }
 /**
  * 界面上「今天花了多少、还剩多少」。口径与预算闸一致:只算经网关花掉的钱。
  */
@@ -3836,10 +3918,17 @@ limit: number | null;
  * `notify_only` | `block` | `force_cheapest`
  */
 strategy: string }
+export type BudgetUsage = { total_tasks: number; active_tasks: number; max_depth_used: number }
 /**
  * 能力来源：声明 / 发现 / 协商 / 验证 / 生效 / 不支持 / 未知。
  */
 export type CapabilityState = "declared" | "discovered" | "negotiated" | "verified" | "effective" | "unsupported" | "unknown"
+export type ChangedFile = { path: string; old_path?: string | null; 
+/**
+ * added | modified | deleted | renamed | untracked
+ */
+status: string; additions?: number; deletions?: number; binary?: boolean }
+export type ChangesReport = { workspace: string; is_git?: boolean; base_commit?: string | null; base_tree?: string | null; head_commit?: string | null; base_dirty?: boolean; files?: ChangedFile[]; additions?: number; deletions?: number; untracked?: string[]; diff?: string; diff_truncated?: boolean; note?: string | null; captured_at?: string }
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null; 
 /**
  * 这一项查到的具体数字、名字或地址。界面按 `id` 写说明,再带上它。
@@ -4113,7 +4202,7 @@ export type ErrorCode = "invalid_request" | "unsupported_permission" | "unknown_
 /**
  * 本地 IPC 未通过认证（第二阶段新增）。
  */
-"unauthorized" | "agent_not_installed" | "agent_disabled" | "agent_not_trusted" | "agent_unavailable" | "adapter_unavailable" | "unsupported_capability" | "unsupported_protocol" | "manifest_invalid" | "auth_required" | "model_unavailable" | "provider_unavailable" | "permission_denied" | "workspace_denied" | "session_not_found" | "session_busy" | "session_mismatch" | "task_not_found" | "task_cancelled" | "task_timeout" | "output_invalid" | "rate_limited" | "idempotency_conflict" | "registry_conflict" | "recursion_detected" | "trust_required" | "version_mismatch" | "unsupported_platform" | "binary_missing"
+"unauthorized" | "agent_not_installed" | "agent_disabled" | "agent_not_trusted" | "agent_unavailable" | "adapter_unavailable" | "unsupported_capability" | "unsupported_protocol" | "manifest_invalid" | "auth_required" | "model_unavailable" | "provider_unavailable" | "permission_denied" | "workspace_denied" | "session_not_found" | "session_busy" | "session_mismatch" | "task_not_found" | "task_cancelled" | "task_timeout" | "output_invalid" | "rate_limited" | "idempotency_conflict" | "registry_conflict" | "recursion_detected" | "trust_required" | "version_mismatch" | "unsupported_platform" | "binary_missing" | "workspace_busy" | "approval_expired" | "budget_exceeded"
 export type ExpectedProvider = { provider_id: string; provider_name: string; model: string; reason: ExpectedReason }
 /**
  * 预计使用的供应商为什么不是配置的首选。
@@ -4151,6 +4240,7 @@ export type FullSelfTestReport = { overall_status: string; reports: CheckReport[
  * 进行中的请求或请求日志有变化。载荷是递增的版本号,前端收到后重新读后端状态。
  */
 export type GatewayActivityChanged = number
+export type GatewayApprovalDecision = "allow_once" | "allow_within_task" | "deny" | "cancel_task"
 export type GatewayAuthSettings = { gateway_auth_enabled: boolean; auth_mode: string; token_path: string; masked_token: string; codex_auth_type: string; claude_code_auth_type: string }
 export type GatewayManagerStatus = { model: GatewayStatus | null; model_error: string | null; model_start_error: string | null; model_starting: boolean; model_auto_start: boolean; agent: AgentGatewayServiceStatus; agent_start_error: string | null; agent_starting: boolean; agent_auto_start: boolean; bundled_cli: string | null }
 export type GatewaySettings = { id: number; host: string; port: number; active_provider_id: string | null; input_protocol: string; output_protocol: string; auto_start: boolean; log_retention_days: number; 
@@ -4468,7 +4558,15 @@ reachable: boolean;
  */
 models: string[]; hint: string }
 export type ManifestImportResult = { id: string; path: string; sha256: string; updated: boolean; needs_trust: boolean; descriptor: AgentDescriptor }
-export type ManifestValidation = { id: string; name: string; protocol: string; adapter: string; supports_resume: boolean; read_only: boolean; args_count: number }
+export type ManifestValidation = { id: string; name: string; protocol: string; adapter: string; supports_resume: boolean; read_only: boolean; args_count: number; 
+/**
+ * Trust preview: the exact executable and base argv the manifest will run.
+ */
+command: string; args: string[]; 
+/**
+ * Additional argv templates from `[run]` / `[resume]` (variables are substituted at run time).
+ */
+run_args: string[]; resume_args: string[] }
 /**
  * 一个 server 在某个客户端某个作用域里的取值。
  */
@@ -4670,7 +4768,15 @@ export type PerformAction = "paste" | "paste_plain" | "copy_only"
 export type PerformOutcome = "copied" | "dispatched" | "changed" | "unavailable" | "failed"
 export type PerformRequest = { session: string; write_id: string; entry_ids: string[]; revisions: number[]; action: PerformAction; draft: string | null }
 export type PerformResult = { outcome: PerformOutcome; message: string | null }
-export type PermissionMode = "read_only" | "execute"
+export type PermissionMode = "read_only" | 
+/**
+ * 授权工作区内的写操作（文件编辑 + 受控命令执行）。不等同 full access。
+ */
+"workspace_write" | 
+/**
+ * 历史遗留值：R0 起即被拒绝，仅为旧数据可读保留。
+ */
+"execute"
 /**
  * 宠物窗口顶部气泡——Gateway 启停、错误、统计提示等都走这条。
  * `r#type` 字面值:`"info" | "success" | "error" | "chat"`,前端窄类型在 src/types。
@@ -5292,6 +5398,7 @@ export type SyncMcpServerInput = { from_client: string; name: string; to_clients
  * the GUI's "synced X conversations, Y new messages" status.
  */
 export type SyncResult = { files_scanned: number; imported: number; skipped: number; errors: string[] }
+export type TaskEvent = { kind: string; message: string }
 export type TaskPage = { tasks: TaskSummary[]; total: number; next_offset: number | null; 
 /**
  * 不受筛选影响的未结束任务数。
@@ -5301,11 +5408,17 @@ running: number }
  * 任务列表的查询条件。都不填就是全部，新的在前。
  */
 export type TaskQuery = { states?: TaskState[]; agent?: string | null; session_id?: string | null; offset?: number; limit?: number | null }
-export type TaskState = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted"
+export type TaskState = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted" | 
+/**
+ * 任务在等待用户审批一项操作（非终态）。
+ */
+"waiting_approval"
 /**
  * 列表里的一条任务。不带完整提示词、回答和过程事件，那些用 `agent_status` 取。
  */
-export type TaskSummary = { task_id: string; session_id: string; agent: string; state: TaskState; prompt_preview: string; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; has_final_answer: boolean; error: AgentError | null }
+export type TaskSummary = { task_id: string; session_id: string; agent: string; state: TaskState; prompt_preview: string; cancel_requested: boolean; created_at: string; started_at: string | null; finished_at: string | null; timeout_secs: number | null; has_final_answer: boolean; error: AgentError | null; permission?: PermissionMode; root_task_id?: string | null; parent_task_id?: string | null; delegation_depth?: number; workspace_id?: string | null; workspace_mode?: WorkspaceMode; worktree_path?: string | null; model?: string | null; has_changes?: boolean }
+export type TaskTreeNode = { task_id: string; session_id: string; parent_task_id?: string | null; root_task_id?: string | null; delegation_depth?: number; agent: string; state: TaskState; permission: PermissionMode; workspace_id?: string | null; workspace_mode?: WorkspaceMode; worktree_path?: string | null; model?: string | null; prompt_preview: string; created_at: string; started_at?: string | null; finished_at?: string | null; error?: AgentError | null }
+export type TaskTreeResponse = { root_task_id: string; tasks: TaskTreeNode[]; budget?: BudgetState | null; usage?: BudgetUsage }
 export type TestDiagnostic = { code: string; title: string; hint: string; action_url?: string | null; action_label?: string | null; raw: string }
 export type TestStep = 
 /**
@@ -5372,6 +5485,7 @@ export type UpdateRouteProfileInput = { name: string | null; mode: string | null
 export type UpsertMcpServerInput = { client: string; name: string; command: string; args?: string[]; env?: McpEnvInput[] }
 export type WakeMode = "unsupported" | "disabled" | "continuous" | "request" | "cooldown" | "idle" | "error"
 export type WakeStatus = { supported: boolean; platform: string; enabled: boolean; request_control: boolean; active: boolean; active_requests: number; mode: WakeMode; cooldown_remaining: number; elapsed_seconds: number; keep_display_awake: boolean; last_error: string | null }
+export type WorkspaceMode = "current" | "isolated_worktree"
 
 /** tauri-specta globals **/
 

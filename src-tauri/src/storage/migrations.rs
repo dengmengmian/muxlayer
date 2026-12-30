@@ -314,6 +314,81 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
             probed_at TEXT NOT NULL
          );",
     )?;
+    // Agent Gateway R1：权限 / 任务树 / 工作区 / 预算 / Diff（全部 nullable 或默认值，不 bump 版本）。
+    add_column_if_missing(conn, "agent_tasks", "permission", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "root_task_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "parent_task_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "delegation_depth", "INTEGER")?;
+    add_column_if_missing(conn, "agent_tasks", "workspace_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "workspace_mode", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "worktree_path", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "worktree_branch", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "base_commit", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "base_tree", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "budget_json", "TEXT")?;
+    add_column_if_missing(conn, "agent_tasks", "changes_json", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "workspace_id", "TEXT")?;
+    add_column_if_missing(conn, "agent_sessions", "workspace_mode", "TEXT")?;
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS agent_approvals (
+            approval_id TEXT PRIMARY KEY,
+            root_task_id TEXT NOT NULL,
+            parent_task_id TEXT,
+            task_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            run_id TEXT NOT NULL DEFAULT '',
+            agent_id TEXT NOT NULL,
+            caller_id TEXT,
+            workspace_id TEXT,
+            operation TEXT NOT NULL,
+            requested_scope TEXT NOT NULL DEFAULT '',
+            file_targets_json TEXT NOT NULL DEFAULT '[]',
+            command_summary TEXT,
+            description TEXT NOT NULL DEFAULT '',
+            risk_level TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            status TEXT NOT NULL,
+            decision TEXT,
+            decided_by TEXT,
+            decided_at TEXT,
+            updated_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_approvals_task
+            ON agent_approvals(task_id);
+         CREATE INDEX IF NOT EXISTS idx_agent_approvals_status
+            ON agent_approvals(status);
+         CREATE TABLE IF NOT EXISTS agent_controls (
+            control_id TEXT PRIMARY KEY,
+            task_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            status TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_controls_task
+            ON agent_controls(task_id);
+         CREATE INDEX IF NOT EXISTS idx_agent_controls_session
+            ON agent_controls(session_id, created_at);
+         CREATE TABLE IF NOT EXISTS agent_workspace_leases (
+            lease_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL,
+            canonical_path TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            owner_task_id TEXT NOT NULL,
+            root_task_id TEXT,
+            worktree_path TEXT,
+            branch TEXT,
+            created_at TEXT NOT NULL,
+            renewed_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            state TEXT NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_agent_leases_workspace
+            ON agent_workspace_leases(workspace_id, state);",
+    )?;
     // Cleanup Center 的增量表（additive，不改既有表 / 不 bump user_version）。
     conn.execute_batch(CLEANUP_CENTER_DDL)?;
     // R3–Final 追加列：隔离区占用与通用文件计划历史（旧行取默认值）。

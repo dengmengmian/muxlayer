@@ -360,6 +360,102 @@ fn run_native_owner(args: Vec<std::ffi::CString>) -> ! {
     std::process::exit(unsafe { agentgate_process_owner(args.len() as _, pointers.as_mut_ptr()) });
 }
 
+/// 统一的有界 JSONL 行读取器：单行与单 Turn 累计输出都有硬上限，避免
+/// 恶意/异常 Agent 用超大行或无限流耗尽内存；越界返回明确的溢出信号，
+/// 由 Adapter 归一为 `output_invalid`，不静默截断、不误判成功。
+pub(crate) const MAX_PROTOCOL_LINE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_NATIVE_TURN_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) enum BoundedLine {
+    Line(Vec<u8>),
+    Eof,
+    TooLarge,
+}
+
+pub(crate) async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max: usize,
+) -> std::io::Result<BoundedLine> {
+    use tokio::io::AsyncBufReadExt;
+    let mut out = Vec::new();
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            return Ok(if out.is_empty() {
+                BoundedLine::Eof
+            } else {
+                BoundedLine::Line(out)
+            });
+        }
+        let (chunk, hit_newline) = match buf.iter().position(|&b| b == b'\n') {
+            Some(index) => (index + 1, true),
+            None => (buf.len(), false),
+        };
+        if out.len().saturating_add(chunk) > max {
+            reader.consume(chunk);
+            return Ok(BoundedLine::TooLarge);
+        }
+        out.extend_from_slice(&buf[..chunk]);
+        reader.consume(chunk);
+        if hit_newline {
+            if out.ends_with(b"\n") {
+                out.pop();
+            }
+            if out.ends_with(b"\r") {
+                out.pop();
+            }
+            return Ok(BoundedLine::Line(out));
+        }
+    }
+}
+
+#[cfg(test)]
+mod bounded_line_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reads_lines_and_reports_oversized_line() {
+        let data = b"{\"a\":1}\n{\"b\":2}".to_vec();
+        let mut reader = tokio::io::BufReader::new(&data[..]);
+        let BoundedLine::Line(first) = read_bounded_line(&mut reader, 64).await.unwrap() else {
+            panic!("expected first line");
+        };
+        assert_eq!(first, b"{\"a\":1}");
+        let BoundedLine::Line(second) = read_bounded_line(&mut reader, 64).await.unwrap() else {
+            panic!("expected second line");
+        };
+        assert_eq!(second, b"{\"b\":2}");
+        assert!(matches!(
+            read_bounded_line(&mut reader, 64).await.unwrap(),
+            BoundedLine::Eof
+        ));
+
+        let huge = vec![b'x'; 128];
+        let mut reader = tokio::io::BufReader::new(&huge[..]);
+        assert!(matches!(
+            read_bounded_line(&mut reader, 64).await.unwrap(),
+            BoundedLine::TooLarge
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_line_over_limit_without_unbounded_allocation() {
+        let mut data = vec![b'a'; 4096];
+        data.push(b'\n');
+        let mut reader = tokio::io::BufReader::with_capacity(32, &data[..]);
+        assert!(matches!(
+            read_bounded_line(&mut reader, 1024).await.unwrap(),
+            BoundedLine::TooLarge
+        ));
+        let mut reader = tokio::io::BufReader::with_capacity(32, &data[..]);
+        // The hard limit is enforced on the raw line bytes including the delimiter.
+        let BoundedLine::Line(line) = read_bounded_line(&mut reader, 4097).await.unwrap() else {
+            panic!("line at exact limit must be accepted");
+        };
+        assert_eq!(line.len(), 4096);
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

@@ -38,7 +38,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncWriteExt, BufReader},
     process::Command,
     sync::{mpsc, Mutex},
     task::JoinHandle,
@@ -46,6 +46,10 @@ use tokio::{
 
 /// 允许模型使用的内置工具白名单（全部是只读类）。
 pub const READ_ONLY_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
+
+/// workspace_write 允许的内置工具白名单（写文件 + 受控命令执行）。
+/// 不包含 WebFetch/WebSearch/Task 等外部网络或子 Agent 工具。
+pub const WORKSPACE_WRITE_TOOLS: [&str; 6] = ["Read", "Grep", "Glob", "Edit", "Write", "Bash"];
 
 /// 单条过程事件文本上限。最终回答不截断，这里只限制过程日志体积。
 const PROGRESS_CHARS: usize = 4000;
@@ -106,14 +110,20 @@ impl ClaudeFactory {
         options: &RunOptions,
     ) -> Result<Arc<ClaudeAdapter>, AgentError> {
         let executable = discover(self.executable.as_deref()).await?;
-        Ok(Arc::new(
-            ClaudeAdapter::connect_with_model(
-                executable,
-                auth_env_present(),
-                options.model.clone(),
-            )
-            .await?,
-        ))
+        let mut adapter = ClaudeAdapter::connect_with_model(
+            executable,
+            auth_env_present(),
+            options.model.clone(),
+            options.permission,
+        )
+        .await?;
+        adapter.session_dir = options.session_dir.clone();
+        adapter.caller_env = options
+            .caller_token
+            .clone()
+            .map(|token| (options.task_id.clone(), token));
+        adapter.gateway_mcp = options.gateway_mcp.clone();
+        Ok(Arc::new(adapter))
     }
 }
 impl AdapterFactory for ClaudeFactory {
@@ -268,8 +278,45 @@ pub fn read_only_cli_args(thread_id: &str, resume: bool) -> Vec<String> {
     args
 }
 
-/// Turn 级的只读校验：用 CLI 自报的 init 事件确认真实可用工具与 MCP server。
-fn validate_read_only_init(init: &Value) -> Result<(), AgentError> {
+/// workspace_write argv：acceptEdits 自动接受编辑，Bash 是唯一显式允许的命令工具；
+/// 项目 settings/MCP/skills 仍然被排除，写边界由外层 OS sandbox 限定到授权工作区。
+pub fn workspace_write_cli_args(thread_id: &str, resume: bool) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "--print".into(),
+        "--output-format".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        "--tools".into(),
+        WORKSPACE_WRITE_TOOLS.join(","),
+        "--strict-mcp-config".into(),
+        "--setting-sources".into(),
+        "user".into(),
+        "--disable-slash-commands".into(),
+        "--permission-mode".into(),
+        "acceptEdits".into(),
+        "--allowedTools".into(),
+        "Bash".into(),
+        "--permission-prompts".into(),
+        "none".into(),
+    ];
+    if resume {
+        args.push("--resume".into());
+    } else {
+        args.push("--session-id".into());
+    }
+    args.push(thread_id.into());
+    args
+}
+
+/// 按权限模式校验 init 事件（用 CLI 自报的真实工具/MCP/权限模式做兜底检查）。
+fn validate_cli_init(
+    init: &Value,
+    permission: PermissionMode,
+    allow_gateway_mcp: bool,
+) -> Result<(), AgentError> {
+    if permission == PermissionMode::ReadOnly {
+        return validate_read_only_init(init, allow_gateway_mcp);
+    }
     let tools_raw = init["tools"]
         .as_array()
         .ok_or_else(|| protocol("Claude Code init event is missing the tools array"))?;
@@ -283,16 +330,41 @@ fn validate_read_only_init(init: &Value) -> Result<(), AgentError> {
         .collect::<Result<_, _>>()?;
     let unexpected: Vec<&String> = tools
         .iter()
-        .filter(|t| !READ_ONLY_TOOLS.contains(&t.as_str()))
+        .filter(|t| {
+            !WORKSPACE_WRITE_TOOLS.contains(&t.as_str())
+                && !(allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
+        })
         .collect();
     if !unexpected.is_empty() {
         return Err(protocol(format!(
-            "Claude Code reported tools outside the read-only allowlist: {unexpected:?}"
+            "Claude Code reported tools outside the workspace_write allowlist: {unexpected:?}"
         )));
     }
+    for required in ["Read", "Edit", "Write", "Bash"] {
+        if !tools.iter().any(|t| t == required) {
+            return Err(protocol(format!(
+                "Claude Code init is missing required workspace_write tool `{required}`"
+            )));
+        }
+    }
+    validate_init_mcp_servers(init, allow_gateway_mcp)?;
+    let mode = init["permissionMode"].as_str().unwrap_or("");
+    if mode != "acceptEdits" {
+        return Err(protocol(format!(
+            "Claude Code reported permissionMode `{mode}`, expected acceptEdits for workspace_write"
+        )));
+    }
+    Ok(())
+}
+
+/// 校验 init 里的 MCP server：空，或恰好只有 Gateway 注入的 `muxlayer`。
+fn validate_init_mcp_servers(init: &Value, allow_gateway_mcp: bool) -> Result<(), AgentError> {
     let servers_raw = init["mcp_servers"]
         .as_array()
         .ok_or_else(|| protocol("Claude Code init event is missing the mcp_servers array"))?;
+    if servers_raw.is_empty() {
+        return Ok(());
+    }
     let servers: Vec<&str> = servers_raw
         .iter()
         .map(|s| {
@@ -302,11 +374,40 @@ fn validate_read_only_init(init: &Value) -> Result<(), AgentError> {
                 .ok_or_else(|| protocol("Claude Code init mcp_servers contains an invalid entry"))
         })
         .collect::<Result<_, _>>()?;
-    if !servers.is_empty() {
+    if allow_gateway_mcp && servers.iter().all(|name| *name == "muxlayer") {
+        return Ok(());
+    }
+    Err(protocol(format!(
+        "Claude Code loaded unexpected MCP servers despite --strict-mcp-config: {servers:?}"
+    )))
+}
+
+/// Turn 级的只读校验：用 CLI 自报的 init 事件确认真实可用工具与 MCP server。
+fn validate_read_only_init(init: &Value, allow_gateway_mcp: bool) -> Result<(), AgentError> {
+    let tools_raw = init["tools"]
+        .as_array()
+        .ok_or_else(|| protocol("Claude Code init event is missing the tools array"))?;
+    let tools: Vec<String> = tools_raw
+        .iter()
+        .map(|t| {
+            t.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| protocol("Claude Code init tools contains a non-string entry"))
+        })
+        .collect::<Result<_, _>>()?;
+    let unexpected: Vec<&String> = tools
+        .iter()
+        .filter(|t| {
+            !READ_ONLY_TOOLS.contains(&t.as_str())
+                && !(allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
+        })
+        .collect();
+    if !unexpected.is_empty() {
         return Err(protocol(format!(
-            "Claude Code loaded MCP servers despite --strict-mcp-config: {servers:?}"
+            "Claude Code reported tools outside the read-only allowlist: {unexpected:?}"
         )));
     }
+    validate_init_mcp_servers(init, allow_gateway_mcp)?;
     let mode = init["permissionMode"].as_str().unwrap_or("");
     if !matches!(mode, "default" | "plan") {
         return Err(protocol(format!(
@@ -348,7 +449,39 @@ fn progress_text(message: &Value) -> String {
             match block["type"].as_str() {
                 Some("text") => text.push_str(block["text"].as_str().unwrap_or("")),
                 Some("tool_use") => {
-                    text.push_str(&format!("[tool {}]", block["name"].as_str().unwrap_or("")))
+                    let name = block["name"].as_str().unwrap_or("");
+                    let input = &block["input"];
+                    let detail = if name == "Bash" {
+                        input["command"]
+                            .as_str()
+                            .map(|c| format!(": {}", c.chars().take(300).collect::<String>()))
+                            .unwrap_or_default()
+                    } else {
+                        input["file_path"]
+                            .as_str()
+                            .map(|p| format!(": {p}"))
+                            .or_else(|| input["pattern"].as_str().map(|p| format!(": {p}")))
+                            .unwrap_or_default()
+                    };
+                    text.push_str(&format!("[tool {name}{detail}]"))
+                }
+                Some("tool_result") => {
+                    let failed = block["is_error"].as_bool().unwrap_or(false);
+                    let body = match &block["content"] {
+                        Value::String(text) => text.clone(),
+                        Value::Array(items) => items
+                            .iter()
+                            .filter_map(|item| item["text"].as_str())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        _ => String::new(),
+                    };
+                    let snippet: String = body.chars().take(200).collect();
+                    text.push_str(&format!(
+                        "[tool_result{}] {}",
+                        if failed { " failed" } else { "" },
+                        snippet.replace('\n', " ")
+                    ))
                 }
                 Some(other) => text.push_str(&format!("[{other}]")),
                 None => {}
@@ -379,17 +512,22 @@ struct ClaudeAdapter {
     expected_model: Mutex<Option<String>>,
     identity: Mutex<Option<IdentityReport>>,
     init_seen_turn: std::sync::Mutex<Option<String>>,
+    permission: PermissionMode,
+    session_dir: PathBuf,
+    caller_env: Option<(String, String)>,
+    gateway_mcp: Option<GatewayMcpBridge>,
 }
 
 impl ClaudeAdapter {
     async fn connect(executable: PathBuf, env_auth: bool) -> Result<Self, AgentError> {
-        Self::connect_with_model(executable, env_auth, None).await
+        Self::connect_with_model(executable, env_auth, None, PermissionMode::ReadOnly).await
     }
 
     async fn connect_with_model(
         executable: PathBuf,
         env_auth: bool,
         expected_model: Option<String>,
+        permission: PermissionMode,
     ) -> Result<Self, AgentError> {
         verify_authentication(&executable, env_auth).await?;
         let (sender, events) = mpsc::unbounded_channel();
@@ -407,12 +545,20 @@ impl ClaudeAdapter {
             expected_model: Mutex::new(expected_model),
             identity: Mutex::new(None),
             init_seen_turn: std::sync::Mutex::new(None),
+            permission,
+            session_dir: PathBuf::new(),
+            caller_env: None,
+            gateway_mcp: None,
         })
     }
 
-    /// 只读任务参数。`--tools` 是真实工具白名单，不是提示词约束。
+    /// 任务参数。`--tools` 是真实工具白名单，不是提示词约束。
     fn read_only_arguments(&self, thread_id: &str, resume: bool) -> Vec<String> {
-        read_only_cli_args(thread_id, resume)
+        if self.permission == PermissionMode::WorkspaceWrite {
+            workspace_write_cli_args(thread_id, resume)
+        } else {
+            read_only_cli_args(thread_id, resume)
+        }
     }
 
     async fn read_turn(
@@ -423,13 +569,61 @@ impl ClaudeAdapter {
         resume: bool,
     ) -> Result<String, AgentError> {
         *self.init_seen_turn.lock().unwrap() = None;
-        let mut cmd = Command::new(&self.executable);
-        cmd.args(self.read_only_arguments(thread_id, resume));
+        let mut cli_args = self.read_only_arguments(thread_id, resume);
+        if let Some(bridge) = &self.gateway_mcp {
+            // 只在受控注入 Gateway 自身 MCP 时放开 muxlayer 工具；用户其它 MCP 仍然被 --strict-mcp-config 排除。
+            if self.permission == PermissionMode::ReadOnly {
+                // 只读模式原本没有 --allowedTools；显式只允许 Gateway MCP 工具。
+                cli_args.push("--allowedTools".into());
+                cli_args.push(bridge.allowed_mcp_tool_names().join(","));
+            } else if let Some(position) = cli_args.iter().position(|a| a == "Bash") {
+                cli_args[position] = format!("Bash,{}", bridge.allowed_mcp_tool_names().join(","));
+            }
+            cli_args.push("--mcp-config".into());
+            cli_args.push(bridge.claude_mcp_config_json());
+            // 允许 Skill 加载，使被委派 Agent 能遵循通用 agent-delegate Skill。
+            cli_args.retain(|arg| arg != "--disable-slash-commands");
+        }
+        let sandbox_profile = if self.permission == PermissionMode::WorkspaceWrite {
+            if !super::workspace::sandbox_supported() {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedPermission,
+                    "Claude Code workspace_write requires the OS write sandbox, which is unavailable on this platform",
+                ));
+            }
+            let session_dir = if self.session_dir.as_os_str().is_empty() {
+                std::env::temp_dir().join(format!("muxlayer-claude-{}", uuid::Uuid::new_v4()))
+            } else {
+                self.session_dir.clone()
+            };
+            let _ = std::fs::create_dir_all(&session_dir);
+            let mut roots = vec![cwd.to_path_buf(), session_dir.clone()];
+            roots.extend(super::workspace::default_agent_state_roots("claude-code"));
+            Some(super::workspace::write_macos_sandbox_profile(
+                &session_dir,
+                &roots,
+            )?)
+        } else {
+            None
+        };
+        let mut cmd = if let Some(profile) = &sandbox_profile {
+            let mut cmd = Command::new("/usr/bin/sandbox-exec");
+            cmd.args(super::workspace::sandbox_prefix(profile));
+            cmd.arg(&self.executable);
+            cmd
+        } else {
+            Command::new(&self.executable)
+        };
+        cmd.args(&cli_args);
         if let Some(model) = self.expected_model.lock().await.as_ref() {
             // 显式模型选择：由 init 事件校验真实生效值，不静默替换。
             cmd.arg("--model").arg(model);
         }
         super::process::sanitize_child_env(&mut cmd, &[], true);
+        if let Some((task_id, token)) = &self.caller_env {
+            cmd.env(super::workspace::CALLER_TASK_ENV, task_id);
+            cmd.env(super::workspace::CALLER_TOKEN_ENV, token);
+        }
         cmd.current_dir(cwd)
             // Prompt 走 stdin，绝不进入 argv（避免进程列表/日志泄露与参数注入）。
             .stdin(Stdio::piped())
@@ -457,10 +651,30 @@ impl ClaudeAdapter {
         let thread = thread_id.to_owned();
         let turn = turn_id.clone();
         let reader = tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
+            let mut lines = BufReader::new(stdout);
+            let mut total = 0usize;
             loop {
-                match lines.next_line().await {
-                    Ok(Some(line)) => {
+                match super::process::read_bounded_line(
+                    &mut lines,
+                    super::process::MAX_PROTOCOL_LINE_BYTES,
+                )
+                .await
+                {
+                    Ok(super::process::BoundedLine::Line(bytes)) => {
+                        total = total.saturating_add(bytes.len());
+                        if total > super::process::MAX_NATIVE_TURN_BYTES {
+                            let _ = sender.send(tagged(
+                                &thread,
+                                &turn,
+                                json!({"_output_overflow": true, "reason": "cumulative"}),
+                            ));
+                            break;
+                        }
+                        let Ok(line) = String::from_utf8(bytes) else {
+                            let _ =
+                                sender.send(tagged(&thread, &turn, json!({"_parse_error": true})));
+                            break;
+                        };
                         let trimmed = line.trim();
                         if trimmed.is_empty() {
                             continue;
@@ -474,7 +688,15 @@ impl ClaudeAdapter {
                             break;
                         }
                     }
-                    Ok(None) => break,
+                    Ok(super::process::BoundedLine::Eof) => break,
+                    Ok(super::process::BoundedLine::TooLarge) => {
+                        let _ = sender.send(tagged(
+                            &thread,
+                            &turn,
+                            json!({"_output_overflow": true, "reason": "line"}),
+                        ));
+                        break;
+                    }
                     Err(_) => {
                         let _ = sender.send(tagged(&thread, &turn, json!({"_parse_error": true})));
                         break;
@@ -599,6 +821,25 @@ impl AgentAdapter for ClaudeAdapter {
                 if !message["_parse_error"].is_null() {
                     return Err(protocol("Claude Code emitted malformed JSON"));
                 }
+                if !message["_output_overflow"].is_null() {
+                    let reason = message["reason"].as_str().unwrap_or("limit");
+                    return Err(AgentError::new(
+                        ErrorCode::OutputInvalid,
+                        format!(
+                            "Claude Code output exceeded the {} byte {} limit",
+                            if reason == "line" {
+                                super::process::MAX_PROTOCOL_LINE_BYTES
+                            } else {
+                                super::process::MAX_NATIVE_TURN_BYTES
+                            },
+                            if reason == "line" {
+                                "single-line"
+                            } else {
+                                "per-turn cumulative"
+                            }
+                        ),
+                    ));
+                }
                 if !message["_eof"].is_null() {
                     let cancelled = {
                         let mut requested = self.interrupt_requested.lock().await;
@@ -639,7 +880,7 @@ impl AgentAdapter for ClaudeAdapter {
                                 "Claude Code started session {reported} but {thread_id} was requested"
                             )));
                         }
-                        validate_read_only_init(message)?;
+                        validate_cli_init(message, self.permission, self.gateway_mcp.is_some())?;
                         let reported_model = message["model"].as_str().map(str::to_string);
                         if let Some(expected) = self.expected_model.lock().await.as_ref() {
                             if reported_model.as_deref() != Some(expected.as_str()) {
@@ -728,6 +969,14 @@ impl AgentAdapter for ClaudeAdapter {
                             thread_id,
                             turn_id,
                             kind: "assistant".into(),
+                            message: progress_text(&message["message"]),
+                        });
+                    }
+                    "user" => {
+                        return Ok(AdapterEvent::Progress {
+                            thread_id,
+                            turn_id,
+                            kind: "user".into(),
                             message: progress_text(&message["message"]),
                         });
                     }
@@ -947,6 +1196,10 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"FINAL AN
             expected_model: Mutex::new(None),
             identity: Mutex::new(None),
             init_seen_turn: std::sync::Mutex::new(None),
+            permission: PermissionMode::ReadOnly,
+            session_dir: PathBuf::new(),
+            caller_env: None,
+            gateway_mcp: None,
         }
     }
 
@@ -1028,26 +1281,52 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"FINAL AN
     #[test]
     fn init_outside_the_read_only_allowlist_is_rejected() {
         assert!(validate_read_only_init(
-            &json!({"tools":["Read","Grep","Glob"],"mcp_servers":[],"permissionMode":"default"})
+            &json!({"tools":["Read","Grep","Glob"],"mcp_servers":[],"permissionMode":"default"}),
+            false
         )
         .is_ok());
-        let err = validate_read_only_init(&json!({
-            "tools":["Read","Bash"],"mcp_servers":[],"permissionMode":"default"
-        }))
+        let err = validate_read_only_init(
+            &json!({
+                "tools":["Read","Bash"],"mcp_servers":[],"permissionMode":"default"
+            }),
+            false,
+        )
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::Protocol);
-        let err = validate_read_only_init(&json!({
-            "tools":["Read"],"mcp_servers":[{"name":"fs"}],"permissionMode":"default"
-        }))
+        let err = validate_read_only_init(
+            &json!({
+                "tools":["Read"],"mcp_servers":[{"name":"fs"}],"permissionMode":"default"
+            }),
+            false,
+        )
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::Protocol);
+        // Gateway 注入时只允许 muxlayer。
+        assert!(validate_read_only_init(
+            &json!({
+                "tools":["Read"],"mcp_servers":[{"name":"muxlayer"}],"permissionMode":"default"
+            }),
+            true
+        )
+        .is_ok());
+        assert_eq!(
+            validate_read_only_init(
+                &json!({
+                    "tools":["Read"],"mcp_servers":[{"name":"fs"}],"permissionMode":"default"
+                }),
+                true
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::Protocol
+        );
         for bad in [
             json!({"mcp_servers":[],"permissionMode":"default"}),
             json!({"tools":["Read"],"permissionMode":"default"}),
             json!({"tools":["Read"],"mcp_servers":[],"permissionMode":"bypassPermissions"}),
         ] {
             assert_eq!(
-                validate_read_only_init(&bad).unwrap_err().code,
+                validate_read_only_init(&bad, false).unwrap_err().code,
                 ErrorCode::Protocol
             );
         }

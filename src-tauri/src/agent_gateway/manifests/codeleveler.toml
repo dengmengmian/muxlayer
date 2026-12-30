@@ -4,11 +4,11 @@
 schema = 1
 id = "codeleveler"
 name = "CodeLeveler"
-description = "CodeLeveler coding agent CLI (declarative JSONL adapter; read-only through the native Plan collaboration boundary)."
+description = "CodeLeveler coding agent CLI (declarative JSONL adapter; read_only via Plan collaboration, workspace_write via Chat collaboration + request-approval workspace fence + approval bridge)."
 protocol = "cli"
 command = "leveler"
 aliases = ["leveler"]
-required_version = ">=1.0.31"
+required_version = ">=1.0.32"
 vendor = "CodeLeveler"
 icon = "leveler"
 
@@ -20,14 +20,14 @@ version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
 probe_timeout_secs = 5
 
 [run]
+# Prompt is delivered through a 0600 prompt file ({{prompt_file}}) so it never
+# appears in argv/stdout and stdin stays available for approval responses.
 args = [
   "run",
   "--output", "jsonl",
-  "--collaboration", "plan",
-  "--permission", "request-approval",
   "--deny-network",
   "--max-model-steps", "60",
-  "{{prompt}}",
+  "--task-file", "{{prompt_file}}",
 ]
 input = "arg"
 timeout_secs = 900
@@ -36,22 +36,33 @@ cancel_signal = "sigint"
 [run.args_when]
 model = ["--model", "{{model}}"]
 
+[run.args_by_permission]
+read_only = ["--collaboration", "plan", "--permission", "request-approval"]
+workspace_write = ["--collaboration", "chat", "--permission", "request-approval", "--approval-channel", "jsonl"]
+
 [resume]
-# Plan collaboration and the session's model persist on the durable session row;
-# --resume continues that native session and never starts a replacement.
+# Plan/Chat collaboration and the session's model persist on the durable session
+# row; --resume continues that native session and never starts a replacement.
 args = [
   "run",
   "--resume", "{{session_id}}",
   "--output", "jsonl",
-  "--permission", "request-approval",
   "--deny-network",
   "--confirm-recovery",
   "--max-model-steps", "60",
-  "{{prompt}}",
+  "--task-file", "{{prompt_file}}",
 ]
 input = "arg"
 timeout_secs = 900
 cancel_signal = "sigint"
+
+[resume.args_by_permission]
+read_only = ["--permission", "request-approval"]
+workspace_write = ["--approval-channel", "jsonl"]
+
+[approvals]
+request_event = "approval_request"
+response_event = "approval_response"
 
 [output]
 format = "jsonl"
@@ -125,3 +136,5 @@ max_events = 100000
 
 [capabilities]
 permission_enforcement = "agent_native"
+workspace_write = true
+permission_request = true

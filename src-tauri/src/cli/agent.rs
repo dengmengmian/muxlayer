@@ -50,52 +50,79 @@ pub enum AgentCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
-    /// Run a read-only task
+    /// Run a task (read_only by default; workspace_write must be requested explicitly)
     Run {
         agent: String,
+        /// Working directory for the target agent (absolute path)
         #[arg(long)]
         cwd: Option<PathBuf>,
+        /// Permission mode: read_only (default) or workspace_write
         #[arg(long, default_value = "read_only")]
         permission: String,
+        /// Workspace mode: current (default) or isolated_worktree (requires workspace_write)
+        #[arg(long, alias = "workspace")]
+        workspace_mode: Option<String>,
+        /// Native agent profile name (only when the capability is supported)
         #[arg(long)]
         profile: Option<String>,
+        /// Explicit model (only when model_selection is supported)
         #[arg(long)]
         model: Option<String>,
+        /// Explicit provider (only when provider_selection is supported)
         #[arg(long)]
         provider: Option<String>,
+        /// Explicit reasoning effort (only when reasoning_effort is supported)
         #[arg(long)]
         reasoning_effort: Option<String>,
+        /// Task timeout in seconds (default: manifest/provider default)
         #[arg(long)]
         timeout_secs: Option<u64>,
+        /// Return immediately after submitting; task keeps running in the background
         #[arg(long)]
         background: bool,
+        /// Idempotency key: resubmitting the same request returns the original task
         #[arg(long)]
         request_id: Option<String>,
+        /// Read the prompt from a file (keeps it out of argv)
         #[arg(long)]
         prompt_file: Option<String>,
+        /// Bounded wait slice in seconds after submission (not a total wait cap; 0 returns immediately)
         #[arg(long)]
         wait_secs: Option<u64>,
+        /// On Ctrl-C, cancel the submitted task instead of detaching
         #[arg(long)]
         cancel_on_interrupt: bool,
+        /// Machine-readable JSON output
         #[arg(long)]
         json: bool,
+        /// Prompt text (prefer --prompt-file for long or sensitive prompts)
         prompt: Option<String>,
     },
-    /// Continue an existing session
+    /// Continue an existing native session (never creates a replacement session)
     Continue {
         session_id: String,
+        /// Read the follow-up prompt from a file (keeps it out of argv)
         #[arg(long)]
         prompt_file: Option<String>,
+        /// Must equal the session's current permission; cannot change permission in place
+        #[arg(long)]
+        permission: Option<String>,
+        /// Task timeout in seconds
         #[arg(long)]
         timeout_secs: Option<u64>,
+        /// Return immediately after submitting
         #[arg(long)]
         background: bool,
+        /// Idempotency key
         #[arg(long)]
         request_id: Option<String>,
+        /// On Ctrl-C, cancel the submitted task instead of detaching
         #[arg(long)]
         cancel_on_interrupt: bool,
+        /// Machine-readable JSON output
         #[arg(long)]
         json: bool,
+        /// Follow-up prompt text
         prompt: Option<String>,
     },
     /// Query task status
@@ -108,11 +135,13 @@ pub enum AgentCommand {
         #[arg(long)]
         after_seq: Option<u64>,
     },
-    /// Bounded wait for a task
+    /// Bounded wait for a task (returns on timeout without cancelling the task)
     Wait {
         task_id: String,
+        /// Maximum seconds to wait for this call (default: server slice)
         #[arg(long)]
         wait_secs: Option<u64>,
+        /// Machine-readable JSON output
         #[arg(long)]
         json: bool,
     },
@@ -171,6 +200,70 @@ pub enum AgentCommand {
     },
     /// List configured profiles
     Profiles {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send a runtime instruction to a running task (native steer or queued follow-up)
+    Steer {
+        task_id: String,
+        #[arg(long)]
+        prompt_file: Option<String>,
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        #[arg(long)]
+        request_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+        prompt: Option<String>,
+    },
+    /// Inspect or answer permission approvals
+    Approvals {
+        #[command(subcommand)]
+        command: ApprovalsCommand,
+    },
+    /// Show the task tree for a root task (lineage, budget usage)
+    Tree {
+        root_task_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show Gateway-captured workspace changes for a task
+    Changes {
+        task_id: String,
+        #[arg(long)]
+        include_diff: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List workspace leases and Gateway-managed worktrees
+    Workspaces {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a Gateway-managed worktree (refuses unmerged/dirty unless --discard)
+    WorktreeRemove {
+        path: String,
+        #[arg(long)]
+        discard: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Clone)]
+pub enum ApprovalsCommand {
+    List {
+        #[arg(long)]
+        task_id: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    Respond {
+        approval_id: String,
+        #[arg(long)]
+        decision: String,
         #[arg(long)]
         json: bool,
     },
@@ -242,7 +335,16 @@ impl Client {
         let inner = ipc::ensure_service(db_dir, &executable).await?;
         Ok(Self { inner })
     }
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, AgentError> {
+    async fn call(&mut self, method: &str, mut params: Value) -> Result<Value, AgentError> {
+        if let Value::Object(map) = &mut params {
+            let (task_id, token) = agentgate_lib::agent_gateway::workspace::current_caller_env();
+            if let (Some(task_id), Some(token)) = (task_id, token) {
+                map.entry("caller_task_id".to_string())
+                    .or_insert(json!(task_id));
+                map.entry("caller_token".to_string())
+                    .or_insert(json!(token));
+            }
+        }
         match self.inner.call(method, params).await {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(error)) => Err(error),
@@ -268,8 +370,11 @@ fn exit_code(error: &AgentError) -> i32 {
         ErrorCode::TaskCancelled => EXIT_CANCELLED,
         ErrorCode::Busy
         | ErrorCode::SessionBusy
+        | ErrorCode::WorkspaceBusy
         | ErrorCode::IdempotencyConflict
+        | ErrorCode::BudgetExceeded
         | ErrorCode::RecursionDetected => EXIT_BUSY,
+        ErrorCode::ApprovalExpired => EXIT_TIMEOUT,
         ErrorCode::AgentNotInstalled
         | ErrorCode::AgentDisabled
         | ErrorCode::AgentUnavailable
@@ -304,6 +409,7 @@ fn state_exit_code(task: &Value) -> i32 {
             }
         }
         "cancelled" | "interrupted" => EXIT_CANCELLED,
+        "waiting_approval" => EXIT_TIMEOUT,
         _ => EXIT_FAILED,
     }
 }
@@ -376,6 +482,7 @@ pub async fn run(db_dir: &Path, args: AgentArgs) -> i32 {
             agent,
             cwd,
             permission,
+            workspace_mode,
             profile,
             model,
             provider,
@@ -402,11 +509,24 @@ pub async fn run(db_dir: &Path, args: AgentArgs) -> i32 {
                     return EXIT_USAGE;
                 }
             };
+            let permission = permission.replace('-', "_");
+            if !matches!(permission.as_str(), "read_only" | "workspace_write") {
+                eprintln!("Error: unsupported --permission `{permission}` (expected read_only or workspace_write)");
+                return EXIT_USAGE;
+            }
+            let workspace_mode = workspace_mode
+                .unwrap_or_else(|| "current".into())
+                .replace('-', "_");
+            if !matches!(workspace_mode.as_str(), "current" | "isolated_worktree") {
+                eprintln!("Error: unsupported --workspace-mode `{workspace_mode}` (expected current or isolated_worktree)");
+                return EXIT_USAGE;
+            }
             let mut params = json!({
                 "agent": agent,
                 "cwd": cwd,
                 "prompt": prompt,
                 "permission": permission,
+                "workspace_mode": workspace_mode,
                 "caller": "cli",
                 "caller_depth": std::env::var("MUXLAYER_AGENT_DEPTH").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),
             });
@@ -438,6 +558,7 @@ pub async fn run(db_dir: &Path, args: AgentArgs) -> i32 {
         AgentCommand::Continue {
             session_id,
             prompt_file,
+            permission,
             timeout_secs,
             background,
             request_id,
@@ -457,6 +578,14 @@ pub async fn run(db_dir: &Path, args: AgentArgs) -> i32 {
             });
             if let Some(secs) = timeout_secs {
                 params["timeout_secs"] = json!(secs);
+            }
+            if let Some(permission) = permission {
+                let normalized = permission.replace('-', "_");
+                if !matches!(normalized.as_str(), "read_only" | "workspace_write") {
+                    eprintln!("Error: unsupported --permission `{permission}`");
+                    return EXIT_USAGE;
+                }
+                params["permission"] = json!(normalized);
             }
             if let Some(request_id) = request_id {
                 params["request_id"] = json!(request_id);
@@ -520,6 +649,133 @@ pub async fn run(db_dir: &Path, args: AgentArgs) -> i32 {
         AgentCommand::Enable { agent, json } => cmd_enable(db_dir, &agent, true, json).await,
         AgentCommand::Disable { agent, json } => cmd_enable(db_dir, &agent, false, json).await,
         AgentCommand::Profiles { json } => cmd_profiles(db_dir, json).await,
+        AgentCommand::Steer {
+            task_id,
+            prompt_file,
+            mode,
+            request_id,
+            json,
+            prompt,
+        } => {
+            let prompt = match read_prompt(prompt, prompt_file).await {
+                Ok(prompt) => prompt,
+                Err(code) => return code,
+            };
+            let mode = mode.replace('-', "_");
+            if !matches!(mode.as_str(), "auto" | "steer" | "follow_up") {
+                eprintln!("Error: unsupported --mode `{mode}` (expected auto, steer or follow_up)");
+                return EXIT_USAGE;
+            }
+            let mut params = json!({"task_id": task_id, "prompt": prompt, "mode": mode});
+            if let Some(request_id) = request_id {
+                params["request_id"] = json!(request_id);
+            }
+            cmd_simple(db_dir, "agent_steer", params, json).await
+        }
+        AgentCommand::Approvals { command } => match command {
+            ApprovalsCommand::List {
+                task_id,
+                status,
+                json,
+            } => {
+                let mut params = json!({});
+                if let Some(task_id) = task_id {
+                    params["task_id"] = json!(task_id);
+                }
+                if let Some(status) = status {
+                    params["status"] = json!(status.replace('-', "_"));
+                }
+                cmd_simple(db_dir, "agent_approvals", params, json).await
+            }
+            ApprovalsCommand::Respond {
+                approval_id,
+                decision,
+                json,
+            } => {
+                let normalized = decision.replace('-', "_");
+                if !matches!(
+                    normalized.as_str(),
+                    "allow_once" | "allow_within_task" | "allow_task" | "deny" | "cancel_task"
+                ) {
+                    eprintln!("Error: unsupported --decision `{decision}` (allow_once, allow_within_task, deny, cancel_task)");
+                    return EXIT_USAGE;
+                }
+                cmd_simple(
+                    db_dir,
+                    "agent_approval_respond",
+                    json!({
+                        "approval_id": approval_id,
+                        "decision": normalized,
+                        "responder": "cli",
+                    }),
+                    json,
+                )
+                .await
+            }
+        },
+        AgentCommand::Tree { root_task_id, json } => {
+            cmd_simple(
+                db_dir,
+                "agent_task_tree",
+                json!({"root_task_id": root_task_id}),
+                json,
+            )
+            .await
+        }
+        AgentCommand::Changes {
+            task_id,
+            include_diff,
+            json,
+        } => {
+            cmd_simple(
+                db_dir,
+                "agent_changes",
+                json!({"task_id": task_id, "include_diff": include_diff}),
+                json,
+            )
+            .await
+        }
+        AgentCommand::Workspaces { json } => {
+            cmd_simple(db_dir, "agent_workspaces", json!({}), json).await
+        }
+        AgentCommand::WorktreeRemove {
+            path,
+            discard,
+            json,
+        } => {
+            cmd_simple(
+                db_dir,
+                "agent_worktree_remove",
+                json!({"path": path, "discard": discard}),
+                json,
+            )
+            .await
+        }
+    }
+}
+
+async fn cmd_simple(db_dir: &Path, method: &str, params: Value, json: bool) -> i32 {
+    let mut client = match Client::open(db_dir).await {
+        Ok(client) => client,
+        Err(error) => return fail(error),
+    };
+    let value = match client.call(method, params).await {
+        Ok(value) => value,
+        Err(error) => return fail(error),
+    };
+    if json {
+        print_json(&value)
+    } else {
+        match serde_json::to_string_pretty(&value) {
+            Ok(text) => {
+                println!("{text}");
+                EXIT_OK
+            }
+            Err(error) => {
+                eprintln!("Error: cannot encode JSON: {error}");
+                EXIT_INTERNAL
+            }
+        }
     }
 }
 

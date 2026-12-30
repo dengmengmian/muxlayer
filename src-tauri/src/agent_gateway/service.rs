@@ -1,14 +1,16 @@
 //! Orchestration over a write-through store. TaskRecord/SessionRecord are storage DTOs;
 //! adapters, workers, locks, channels and JoinHandles must never be persisted.
 //! SQLite (see `store.rs`) is the single source of truth for Task / Session state.
+use super::policy::{self, CallerContext};
 use super::protocol::*;
 use super::registry::{AgentProvider, RegistryRuntime, ResolvedAgent, MAX_RECURSION_DEPTH};
 use super::store::{MemoryStore, TaskStore};
+use super::workspace::{self, WorkspaceBaseline};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -60,6 +62,16 @@ struct State {
     /// task/session thread_id may advance to the provider-native session id
     /// while the connected adapter still expects the gateway thread id.
     adapter_turns: HashMap<String, (String, String)>,
+    // ---- R1 ----
+    /// task_id → scoped caller token（仅存活任务；终态/取消后撤销）。
+    caller_tokens: HashMap<String, String>,
+    /// task_id → 执行前工作区基线（内存；重启后缺失时如实标注）。
+    baselines: HashMap<String, WorkspaceBaseline>,
+    approvals: HashMap<String, ApprovalRequestRecord>,
+    /// task_id → 已授予「当前任务内」免重复询问的操作键。
+    task_grants: HashMap<String, Vec<String>>,
+    controls: HashMap<String, ControlRecord>,
+    leases: HashMap<String, WorkspaceLeaseRecord>,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -252,6 +264,76 @@ fn apply_identity_report(task: &mut TaskRecord, report: Option<IdentityReport>) 
 }
 
 impl AgentService {
+    /// 由被 Gateway 启动的子 Agent 携带的 scoped 凭据（env → MCP/CLI → IPC）。
+    /// 不接受请求体里的 caller/parent/budget 参数作为身份依据。
+    fn resolve_caller(
+        &self,
+        auth: Option<&CallerAuth>,
+    ) -> Result<Option<CallerContext>, AgentError> {
+        let state = self.inner.state.lock().unwrap();
+        resolve_caller_state(&state, auth)
+    }
+}
+
+/// 请求中携带的调用方凭据（由 IPC 层从受信任环境/参数解析后传入）。
+#[derive(Debug, Clone)]
+pub struct CallerAuth {
+    pub task_id: String,
+    pub token: String,
+}
+
+fn resolve_caller_state(
+    state: &State,
+    auth: Option<&CallerAuth>,
+) -> Result<Option<CallerContext>, AgentError> {
+    let Some(auth) = auth else {
+        return Ok(None);
+    };
+    let Some(expected) = state.caller_tokens.get(&auth.task_id) else {
+        return Err(error(
+            ErrorCode::Unauthorized,
+            "caller task token is missing, expired or revoked",
+        ));
+    };
+    if expected != &auth.token {
+        return Err(error(ErrorCode::Unauthorized, "invalid caller token"));
+    }
+    let Some(task) = state.tasks.get(&auth.task_id) else {
+        return Err(error(
+            ErrorCode::Unauthorized,
+            "caller task no longer exists",
+        ));
+    };
+    if task.state.is_terminal() {
+        return Err(error(
+            ErrorCode::Unauthorized,
+            "caller task is no longer active; its caller token is revoked",
+        ));
+    }
+    let Some(session) = state.sessions.get(&task.session_id) else {
+        return Err(error(ErrorCode::Unauthorized, "caller session is missing"));
+    };
+    let root = task
+        .root_task_id
+        .clone()
+        .unwrap_or_else(|| task.task_id.clone());
+    let budget = state
+        .tasks
+        .get(&root)
+        .and_then(|root_task| root_task.budget.clone())
+        .or_else(|| task.budget.clone());
+    Ok(Some(CallerContext {
+        task_id: task.task_id.clone(),
+        root_task_id: Some(root),
+        session_id: task.session_id.clone(),
+        agent_id: session.record.agent.clone(),
+        permission: task.permission,
+        depth: task.delegation_depth,
+        budget,
+    }))
+}
+
+impl AgentService {
     /// Must be used inside a Tokio runtime. Register only factories whose executable
     /// discovery succeeded; authentication and source validation happen on connect.
     /// In-memory store: tests only. Production hosts must use [`AgentService::with_store`].
@@ -360,6 +442,32 @@ impl AgentService {
                 .insert(task.task_id.clone(), seq.min(u32::MAX as u64) as u32);
             state.tasks.insert(task.task_id.clone(), task);
         }
+        // R1 恢复：未决审批过期、待执行控制输入失效、旧实例 Lease 标记 orphaned。
+        for mut approval in self.inner.store.approvals().unwrap_or_default() {
+            if approval.status.is_pending() {
+                approval.status = ApprovalStatus::Expired;
+                approval.decided_at = Some(now());
+                let _ = self.inner.store.save_approval(&approval);
+            }
+            state
+                .approvals
+                .insert(approval.approval_id.clone(), approval);
+        }
+        for mut control in self.inner.store.controls().unwrap_or_default() {
+            if matches!(control.status.as_str(), "queued" | "accepted") {
+                control.status = "expired".into();
+                control.updated_at = now();
+                let _ = self.inner.store.save_control(&control);
+            }
+            state.controls.insert(control.control_id.clone(), control);
+        }
+        for mut lease in self.inner.store.leases().unwrap_or_default() {
+            if lease.state == "active" {
+                lease.state = "orphaned".into();
+                let _ = self.inner.store.save_lease(&lease);
+            }
+            state.leases.insert(lease.lease_id.clone(), lease);
+        }
         bump(&self.inner);
         Ok(())
     }
@@ -410,6 +518,10 @@ impl AgentService {
                         .join(&canonical)
                         .join(&session.session_id),
                     depth: 0,
+                    permission: session.permission,
+                    approval_sink: None,
+                    caller_token: None,
+                    gateway_mcp: None,
                 };
                 let Ok(factory) = self.inner.provider.build_factory(&canonical, &options) else {
                     continue;
@@ -640,21 +752,27 @@ impl AgentService {
     }
 
     pub fn run(&self, request: RunRequest) -> Result<Submission, AgentError> {
+        self.run_with_caller(request, None)
+    }
+
+    pub fn run_with_caller(
+        &self,
+        request: RunRequest,
+        caller_auth: Option<CallerAuth>,
+    ) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_timeout(request.timeout_secs)?;
         validate_request_id(request.request_id.as_deref())?;
-        if request.permission != PermissionMode::ReadOnly {
-            return Err(error(
-                ErrorCode::UnsupportedPermission,
-                "execute is not enabled",
-            ));
-        }
-        let depth = request.caller_depth.unwrap_or(0);
-        if depth >= MAX_RECURSION_DEPTH {
+        let caller = self.resolve_caller(caller_auth.as_ref())?;
+        // 先做调用方权限上限校验（Execute 永远不可用）；目标 Agent 能力随后由
+        // resolve_agent 做真实交集。
+        policy::effective_permission(request.permission, caller.as_ref(), true, true)?;
+        let legacy_depth = request.caller_depth.unwrap_or(0);
+        if caller.is_none() && legacy_depth >= MAX_RECURSION_DEPTH {
             return Err(error(
                 ErrorCode::RecursionDetected,
                 format!(
-                    "delegation depth {depth} reached the R0 limit ({MAX_RECURSION_DEPTH}); refusing recursive agent delegation"
+                    "delegation depth {legacy_depth} reached the limit ({MAX_RECURSION_DEPTH}); refusing recursive agent delegation"
                 ),
             ));
         }
@@ -671,6 +789,7 @@ impl AgentService {
             "cwd": request.cwd.to_string_lossy(),
             "prompt": request.prompt,
             "permission": request.permission,
+            "workspace_mode": request.workspace_mode,
             "profile": profile_id,
             "model": model,
             "provider": provider,
@@ -690,25 +809,153 @@ impl AgentService {
             provider.as_deref(),
             reasoning_effort.as_deref(),
         )?;
-        let effective_timeout = request.timeout_secs.or_else(|| {
+        let manifest_timeout = request.timeout_secs.or_else(|| {
             self.inner
                 .provider
                 .default_timeout_secs(&resolved.canonical_id)
         });
-        let cwd = std::fs::canonicalize(&request.cwd)
+        let requested_cwd = std::fs::canonicalize(&request.cwd)
             .map_err(|e| AgentError::new(ErrorCode::InvalidRequest, format!("invalid cwd: {e}")))?;
-        if !cwd.is_dir() {
+        if !requested_cwd.is_dir() {
             return Err(error(ErrorCode::InvalidRequest, "cwd must be a directory"));
         }
+        let task_id = id();
+        // ---- 预算、血缘、递归与并发上限 ----
+        let (root_task_id, parent_task_id, delegation_depth, budget, remaining) =
+            if let Some(caller) = &caller {
+                let root = caller
+                    .root_task_id
+                    .clone()
+                    .unwrap_or_else(|| caller.task_id.clone());
+                let budget = caller
+                    .budget
+                    .clone()
+                    .unwrap_or_else(|| policy::root_budget(None));
+                let depth = caller.depth.saturating_add(1);
+                if depth > budget.max_depth {
+                    return Err(error(
+                        ErrorCode::RecursionDetected,
+                        format!(
+                            "delegation depth {depth} exceeds the root budget max_depth {}",
+                            budget.max_depth
+                        ),
+                    ));
+                }
+                {
+                    let state = self.inner.state.lock().unwrap();
+                    let total = state
+                        .tasks
+                        .values()
+                        .filter(|t| t.root_task_id.as_deref() == Some(root.as_str()))
+                        .count() as u32;
+                    if total >= budget.max_total_tasks {
+                        return Err(error(
+                            ErrorCode::BudgetExceeded,
+                            format!(
+                                "root task budget exhausted: {total}/{} tasks",
+                                budget.max_total_tasks
+                            ),
+                        ));
+                    }
+                    let children = state
+                        .tasks
+                        .values()
+                        .filter(|t| t.parent_task_id.as_deref() == Some(caller.task_id.as_str()))
+                        .count() as u32;
+                    if children >= budget.max_children {
+                        return Err(error(
+                            ErrorCode::BudgetExceeded,
+                            format!(
+                                "task child budget exhausted: {children}/{} children",
+                                budget.max_children
+                            ),
+                        ));
+                    }
+                }
+                let remaining = policy::remaining_root_seconds(&budget)?;
+                (
+                    Some(root),
+                    Some(caller.task_id.clone()),
+                    depth,
+                    budget,
+                    remaining,
+                )
+            } else {
+                let budget = policy::root_budget(request.budget.as_ref());
+                let remaining = policy::remaining_root_seconds(&budget)?;
+                (Some(task_id.clone()), None, legacy_depth, budget, remaining)
+            };
+        let effective_timeout = match (manifest_timeout, remaining) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (None, Some(b)) => Some(b),
+            (a, None) => a,
+        };
+        // ---- 工作区：当前目录或隔离 Git Worktree ----
+        let (cwd, workspace_mode, worktree_path, worktree_branch, base_commit, base_tree) =
+            match request.workspace_mode {
+                WorkspaceMode::IsolatedWorktree => {
+                    if request.permission != PermissionMode::WorkspaceWrite {
+                        return Err(error(
+                            ErrorCode::InvalidRequest,
+                            "isolated_worktree requires permission = workspace_write",
+                        ));
+                    }
+                    let repo = workspace::repo_root(&requested_cwd)?;
+                    let worktrees_dir = self.inner.data_dir.join("worktrees");
+                    let (wt_path, branch, base) =
+                        workspace::create_worktree(&repo, &worktrees_dir, &task_id)?;
+                    let base_tree = workspace::git_stdout(&wt_path, &["rev-parse", "HEAD^{tree}"])
+                        .ok()
+                        .map(|s| s.trim().to_string());
+                    (
+                        wt_path.clone(),
+                        WorkspaceMode::IsolatedWorktree,
+                        Some(wt_path.to_string_lossy().to_string()),
+                        Some(branch),
+                        Some(base),
+                        base_tree,
+                    )
+                }
+                WorkspaceMode::Current => {
+                    let identity = workspace::detect_identity(&requested_cwd);
+                    (
+                        requested_cwd,
+                        WorkspaceMode::Current,
+                        None,
+                        None,
+                        identity.base_commit,
+                        identity.base_tree,
+                    )
+                }
+            };
+        let identity = workspace::detect_identity(&cwd);
+        let workspace_id = identity.workspace_id.clone();
+        let lease_mode = if request.permission == PermissionMode::ReadOnly {
+            "shared_read"
+        } else if workspace_mode == WorkspaceMode::IsolatedWorktree {
+            "isolated_worktree"
+        } else {
+            "exclusive_write"
+        };
+        let lease = self.acquire_lease(
+            &workspace_id,
+            &cwd,
+            lease_mode,
+            &task_id,
+            root_task_id.as_deref(),
+            worktree_path.clone(),
+            worktree_branch.clone(),
+        )?;
         let session_id = id();
         if self.inner.state.lock().unwrap().rejects_work() {
+            let _ = self.release_lease_by_id(&lease.lease_id);
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         // 先落库再改内存：持久化失败时不能返回一个只在内存里存在的 Session。
         let session_record = SessionRecord {
             session_id: session_id.clone(),
             agent: resolved.canonical_id.clone(),
-            cwd,
+            cwd: cwd.clone(),
             permission: request.permission,
             thread_id: None,
             active_task_id: None,
@@ -717,12 +964,18 @@ impl AgentService {
             installation_id: resolved.installation_id.clone(),
             adapter_id: Some(resolved.adapter_id.clone()),
             profile_id: profile_id.clone(),
-
+            workspace_id: Some(workspace_id.clone()),
+            workspace_mode,
             ..Default::default()
         };
-        self.inner.store.upsert_session(&session_record)?;
+        if let Err(e) = self.inner.store.upsert_session(&session_record) {
+            let _ = self.release_lease_by_id(&lease.lease_id);
+            return Err(e);
+        }
         let mut state = self.inner.state.lock().unwrap();
         if state.rejects_work() {
+            drop(state);
+            let _ = self.release_lease_by_id(&lease.lease_id);
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         state.sessions.insert(
@@ -733,7 +986,8 @@ impl AgentService {
                 cleanup_error: None,
             },
         );
-        let identity = identity_record(
+        state.leases.insert(lease.lease_id.clone(), lease.clone());
+        let identity_record = identity_record(
             model.as_deref(),
             provider.as_deref(),
             reasoning_effort.as_deref(),
@@ -742,6 +996,7 @@ impl AgentService {
             provider.as_deref(),
             reasoning_effort.as_deref(),
         );
+        let caller_token = uuid::Uuid::new_v4().simple().to_string();
         let submission = self.submit(
             &mut state,
             session_id.clone(),
@@ -755,9 +1010,23 @@ impl AgentService {
                 reasoning_effort,
                 request_id: request.request_id.clone(),
                 caller: request.caller.clone(),
-                caller_depth: Some(depth),
-                identity: Some(identity),
+                caller_depth: Some(delegation_depth),
+                identity: Some(identity_record),
                 fingerprint: Some(fingerprint),
+                task_id: Some(task_id),
+                permission: request.permission,
+                root_task_id,
+                parent_task_id,
+                delegation_depth,
+                workspace_id: Some(workspace_id),
+                workspace_mode,
+                worktree_path,
+                worktree_branch,
+                base_commit,
+                base_tree,
+                budget: Some(budget),
+                caller_token: Some(caller_token),
+                lease_id: Some(lease.lease_id.clone()),
             },
         )?;
         let created_task = state.tasks[&submission.task_id].clone();
@@ -777,22 +1046,52 @@ impl AgentService {
             &self.inner,
             &mut state,
             &created_task,
+            "workspace.leased",
+            json!({
+                "lease_id": lease.lease_id,
+                "workspace_id": lease.workspace_id,
+                "mode": lease.mode,
+                "worktree_path": lease.worktree_path,
+                "branch": lease.branch,
+            }),
+        );
+        let _ = append_event_locked(
+            &self.inner,
+            &mut state,
+            &created_task,
             "task.created",
-            json!({"agent": resolved.canonical_id, "permission": "read_only"}),
+            json!({
+                "agent": resolved.canonical_id,
+                "permission": request.permission.as_str(),
+                "workspace_mode": workspace_mode.as_str(),
+                "parent_task_id": created_task.parent_task_id,
+                "delegation_depth": delegation_depth,
+            }),
         );
         bump(&self.inner);
         Ok(submission)
     }
 
     pub fn continue_session(&self, request: ContinueRequest) -> Result<Submission, AgentError> {
+        self.continue_with_caller(request, None)
+    }
+
+    pub fn continue_with_caller(
+        &self,
+        request: ContinueRequest,
+        caller_auth: Option<CallerAuth>,
+    ) -> Result<Submission, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_timeout(request.timeout_secs)?;
         validate_request_id(request.request_id.as_deref())?;
-        let depth = request.caller_depth.unwrap_or(0);
-        if depth >= MAX_RECURSION_DEPTH {
+        let caller = self.resolve_caller(caller_auth.as_ref())?;
+        let legacy_depth = request.caller_depth.unwrap_or(0);
+        if caller.is_none() && legacy_depth >= MAX_RECURSION_DEPTH {
             return Err(error(
                 ErrorCode::RecursionDetected,
-                format!("delegation depth {depth} reached the R0 limit ({MAX_RECURSION_DEPTH})"),
+                format!(
+                    "delegation depth {legacy_depth} reached the limit ({MAX_RECURSION_DEPTH})"
+                ),
             ));
         }
         let fingerprint = fingerprint(&json!({
@@ -800,6 +1099,7 @@ impl AgentService {
             "session_id": request.session_id,
             "prompt": request.prompt,
             "timeout_secs": request.timeout_secs,
+            "permission": request.permission,
         }));
         let _idempotency_guard = self.inner.idempotency.lock().unwrap();
         if let Some(existing) =
@@ -807,6 +1107,7 @@ impl AgentService {
         {
             return Ok(existing);
         }
+        let task_id = id();
         let mut state = self.inner.state.lock().unwrap();
         if state.rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
@@ -835,6 +1136,14 @@ impl AgentService {
                 "session workspace path changed (symlink retarget or move); refusing to continue",
             ));
         }
+        let session_permission = session.record.permission;
+        let session_workspace_id = session.record.workspace_id.clone();
+        let session_workspace_mode = session.record.workspace_mode;
+        let effective_permission = policy::continuation_permission(
+            request.permission,
+            session_permission,
+            caller.as_ref(),
+        )?;
         let stored_agent = session.record.agent.clone();
         let canonical = self
             .inner
@@ -851,8 +1160,7 @@ impl AgentService {
         });
         let (mut sess_model, mut sess_provider, mut sess_effort, mut sess_profile) =
             session_identity.unwrap_or((None, None, None, None));
-        // 旧版本创建的 Session 没有记录身份：从该 Session 最近一次显式配置的任务继承，
-        // 避免续跑时静默切回原生默认模型（例如 Codex 用户配置被账号拒绝的模型）。
+        // 旧版本创建的 Session 没有记录身份：从该 Session 最近一次显式配置的任务继承。
         if sess_model.is_none() && sess_provider.is_none() && sess_effort.is_none() {
             let latest = state
                 .tasks
@@ -868,9 +1176,10 @@ impl AgentService {
                 }
             }
         }
+        // 续跑时重新核实当前有效权限与目标能力（权限收紧时必须拒绝或降级）。
         let resolved = self.inner.provider.resolve_agent(
             &canonical,
-            PermissionMode::ReadOnly,
+            effective_permission,
             sess_model.as_deref(),
             sess_provider.as_deref(),
             sess_effort.as_deref(),
@@ -881,11 +1190,78 @@ impl AgentService {
                 "agent does not support continuation",
             ));
         }
-        let effective_timeout = request.timeout_secs.or_else(|| {
+        let manifest_timeout = request.timeout_secs.or_else(|| {
             self.inner
                 .provider
                 .default_timeout_secs(&resolved.canonical_id)
         });
+        // ---- 预算、血缘 ----
+        let (root_task_id, parent_task_id, delegation_depth, budget, remaining) =
+            if let Some(caller) = &caller {
+                let root = caller
+                    .root_task_id
+                    .clone()
+                    .unwrap_or_else(|| caller.task_id.clone());
+                let budget = caller
+                    .budget
+                    .clone()
+                    .unwrap_or_else(|| policy::root_budget(None));
+                let depth = caller.depth.saturating_add(1);
+                if depth > budget.max_depth {
+                    return Err(error(
+                        ErrorCode::RecursionDetected,
+                        format!(
+                            "delegation depth {depth} exceeds the root budget max_depth {}",
+                            budget.max_depth
+                        ),
+                    ));
+                }
+                let total = state
+                    .tasks
+                    .values()
+                    .filter(|t| t.root_task_id.as_deref() == Some(root.as_str()))
+                    .count() as u32;
+                if total >= budget.max_total_tasks {
+                    return Err(error(
+                        ErrorCode::BudgetExceeded,
+                        format!(
+                            "root task budget exhausted: {total}/{} tasks",
+                            budget.max_total_tasks
+                        ),
+                    ));
+                }
+                let children = state
+                    .tasks
+                    .values()
+                    .filter(|t| t.parent_task_id.as_deref() == Some(caller.task_id.as_str()))
+                    .count() as u32;
+                if children >= budget.max_children {
+                    return Err(error(
+                        ErrorCode::BudgetExceeded,
+                        format!(
+                            "task child budget exhausted: {children}/{} children",
+                            budget.max_children
+                        ),
+                    ));
+                }
+                let remaining = policy::remaining_root_seconds(&budget)?;
+                (
+                    Some(root),
+                    Some(caller.task_id.clone()),
+                    depth,
+                    budget,
+                    remaining,
+                )
+            } else {
+                let budget = policy::root_budget(None);
+                let remaining = policy::remaining_root_seconds(&budget)?;
+                (Some(task_id.clone()), None, legacy_depth, budget, remaining)
+            };
+        let effective_timeout = match (manifest_timeout, remaining) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (None, Some(b)) => Some(b),
+            (a, None) => a,
+        };
         // 旧会话里的别名 ID 在续跑时收敛为规范 ID（不丢失历史）。
         if stored_agent != canonical {
             let session = state.sessions.get_mut(&request.session_id).unwrap();
@@ -893,7 +1269,73 @@ impl AgentService {
             let record = session.record.clone();
             self.inner.store.upsert_session(&record)?;
         }
-        let identity = identity_record(
+        // ---- 工作区 Lease（续跑重新申请；父任务持有同一写 Lease 时拒绝以防死锁）----
+        let identity = workspace::detect_identity(&stored_cwd);
+        let workspace_id = session_workspace_id
+            .clone()
+            .unwrap_or_else(|| identity.workspace_id.clone());
+        let lease_mode = if effective_permission == PermissionMode::ReadOnly {
+            "shared_read"
+        } else if session_workspace_mode == WorkspaceMode::IsolatedWorktree {
+            "isolated_worktree"
+        } else {
+            "exclusive_write"
+        };
+        let worktree_path = (session_workspace_mode == WorkspaceMode::IsolatedWorktree)
+            .then(|| stored_cwd.to_string_lossy().to_string());
+        let latest_worktree = state
+            .tasks
+            .values()
+            .filter(|t| t.session_id == request.session_id && t.base_commit.is_some())
+            .max_by(|a, b| a.created_at.cmp(&b.created_at))
+            .cloned();
+        let worktree_branch = latest_worktree
+            .as_ref()
+            .and_then(|t| t.worktree_branch.clone())
+            .or_else(|| {
+                (session_workspace_mode == WorkspaceMode::IsolatedWorktree)
+                    .then(|| identity.branch.clone())
+                    .flatten()
+            });
+        let base_commit = latest_worktree
+            .as_ref()
+            .and_then(|t| t.base_commit.clone())
+            .or_else(|| identity.base_commit.clone());
+        let base_tree = latest_worktree
+            .as_ref()
+            .and_then(|t| t.base_tree.clone())
+            .or_else(|| identity.base_tree.clone());
+        let lease = {
+            // acquire_lease 需要 state 锁之外的状态检查；释放锁后重新获取以避免死锁。
+            drop(state);
+            self.acquire_lease(
+                &workspace_id,
+                &stored_cwd,
+                lease_mode,
+                &task_id,
+                root_task_id.as_deref(),
+                worktree_path.clone(),
+                worktree_branch.clone(),
+            )?
+        };
+        let mut state = self.inner.state.lock().unwrap();
+        if state.rejects_work() {
+            drop(state);
+            let _ = self.release_lease_by_id(&lease.lease_id);
+            return Err(error(ErrorCode::Closed, "service is shut down"));
+        }
+        // 重新检查 Session 在释放锁期间没有被并发占用。
+        if state
+            .sessions
+            .get(&request.session_id)
+            .is_some_and(|s| s.record.active_task_id.is_some())
+        {
+            drop(state);
+            let _ = self.release_lease_by_id(&lease.lease_id);
+            return Err(error(ErrorCode::Busy, "session already has an active task"));
+        }
+        state.leases.insert(lease.lease_id.clone(), lease.clone());
+        let identity_record = identity_record(
             sess_model.as_deref(),
             sess_provider.as_deref(),
             sess_effort.as_deref(),
@@ -903,6 +1345,7 @@ impl AgentService {
             sess_effort.as_deref(),
         );
         let profile_id = sess_profile.clone();
+        let caller_token = uuid::Uuid::new_v4().simple().to_string();
         let submission = self.submit(
             &mut state,
             request.session_id.clone(),
@@ -916,9 +1359,23 @@ impl AgentService {
                 reasoning_effort: sess_effort.clone(),
                 request_id: request.request_id.clone(),
                 caller: request.caller.clone(),
-                caller_depth: Some(depth),
-                identity: Some(identity),
+                caller_depth: Some(delegation_depth),
+                identity: Some(identity_record),
                 fingerprint: Some(fingerprint),
+                task_id: Some(task_id),
+                permission: effective_permission,
+                root_task_id,
+                parent_task_id,
+                delegation_depth,
+                workspace_id: Some(workspace_id),
+                workspace_mode: session_workspace_mode,
+                worktree_path,
+                worktree_branch,
+                base_commit,
+                base_tree,
+                budget: Some(budget),
+                caller_token: Some(caller_token),
+                lease_id: Some(lease.lease_id.clone()),
             },
         )?;
         let created_task = state.tasks[&submission.task_id].clone();
@@ -926,8 +1383,20 @@ impl AgentService {
             &self.inner,
             &mut state,
             &created_task,
+            "workspace.leased",
+            json!({
+                "lease_id": lease.lease_id,
+                "workspace_id": lease.workspace_id,
+                "mode": lease.mode,
+                "continued": true,
+            }),
+        );
+        let _ = append_event_locked(
+            &self.inner,
+            &mut state,
+            &created_task,
             "task.created",
-            json!({"continued": true}),
+            json!({"continued": true, "permission": effective_permission.as_str()}),
         );
         bump(&self.inner);
         Ok(submission)
@@ -941,78 +1410,7 @@ impl AgentService {
         timeout_secs: Option<u64>,
         meta: SubmitMeta,
     ) -> Result<Submission, AgentError> {
-        state.workers.retain(|worker| !worker.is_finished());
-        let task_id = id();
-        let run_id = id();
-        let session = state.sessions.get(&session_id).unwrap();
-        let record = TaskRecord {
-            task_id: task_id.clone(),
-            session_id: session_id.clone(),
-            prompt,
-            state: TaskState::Queued,
-            thread_id: session.record.thread_id.clone(),
-            turn_id: None,
-            final_answer: None,
-            error: None,
-            events: vec![],
-            cancel_requested: false,
-            created_at: now(),
-            started_at: None,
-            finished_at: None,
-            timeout_secs,
-            run_id: run_id.clone(),
-            request_id: meta.request_id.clone(),
-            profile_id: meta.profile_id.clone(),
-            model: meta.model.clone(),
-            provider: meta.provider.clone(),
-            reasoning_effort: meta.reasoning_effort.clone(),
-            caller: meta.caller.clone(),
-            caller_depth: meta.caller_depth,
-            identity: meta.identity.clone(),
-        };
-        // 任务行有 Session 外键，且 Session 占位必须同时落库，否则重启后
-        // 可能出现「有 Task 没有占位」或反之的不一致。任一步失败都不改内存。
-        let mut updated_session = session.record.clone();
-        updated_session.active_task_id = Some(task_id.clone());
-        updated_session.task_ids.push(task_id.clone());
-        self.inner.store.submit_task(&record, &updated_session)?;
-        if let (Some(request_id), Some(fingerprint)) =
-            (meta.request_id.as_deref(), meta.fingerprint.clone())
-        {
-            let request = RequestRecord {
-                request_id: request_id.to_string(),
-                task_id: task_id.clone(),
-                session_id: session_id.clone(),
-                fingerprint,
-                created_at: now(),
-            };
-            if let Err(error) = self.inner.store.save_request(&request) {
-                // 幂等记录写失败：回滚任务提交，避免留下无法去重的半成品。
-                let mut rollback = updated_session.clone();
-                rollback.active_task_id = session.record.active_task_id.clone();
-                rollback.task_ids = session.record.task_ids.clone();
-                let _ = self.inner.store.upsert_session(&rollback);
-                return Err(error);
-            }
-        }
-        let session = state.sessions.get_mut(&session_id).unwrap();
-        session.record.active_task_id = Some(task_id.clone());
-        session.record.task_ids.push(task_id.clone());
-        state.tasks.insert(task_id.clone(), record);
-        state.event_seq.insert(task_id.clone(), 0);
-        state.event_count.insert(task_id.clone(), 0);
-        let weak = Arc::downgrade(&self.inner);
-        let worker_id = task_id.clone();
-        state.workers.push(tokio::spawn(async move {
-            worker(weak, worker_id).await;
-        }));
-        Ok(Submission {
-            task_id,
-            session_id,
-            run_id,
-            agent: meta.agent,
-            state: TaskState::Queued,
-        })
+        submit_internal(&self.inner, state, session_id, prompt, timeout_secs, meta)
     }
 
     pub fn status(&self, task_id: &str) -> Result<TaskRecord, AgentError> {
@@ -1244,51 +1642,95 @@ impl AgentService {
     /// Sending an interrupt only sets cancel_requested. The adapter's terminal
     /// event remains authoritative, including completion racing with cancellation.
     pub async fn cancel(&self, task_id: &str) -> Result<TaskRecord, AgentError> {
-        let interrupt = {
+        let interrupts = {
             let mut state = self.inner.state.lock().unwrap();
-            let task = state
+            let root_task = state
                 .tasks
-                .get_mut(task_id)
+                .get(task_id)
+                .cloned()
                 .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
-            if task.state.is_terminal() {
-                return Ok(task.clone());
+            if root_task.state.is_terminal() {
+                return Ok(root_task);
             }
-            let mut task = task.clone();
-            task.cancel_requested = true;
-            // 只有耐久写入成功才应用取消意图。
-            self.inner.store.update_task(&task)?;
-            state.tasks.insert(task_id.to_owned(), task);
-            bump(&self.inner);
-            let not_started = !state.initializing.contains(task_id);
-            let task = &state.tasks[task_id];
-            if task.state == TaskState::Queued && not_started {
-                // The worker checks terminal state before creating a process or turn.
-                let session_id = task.session_id.clone();
-                finish(
-                    &self.inner,
-                    &mut state,
-                    task_id,
-                    TaskState::Cancelled,
-                    None,
-                    None,
-                )?;
-                debug_assert!(state.sessions[&session_id].record.active_task_id.is_none());
-                None
-            } else {
-                let task = &state.tasks[task_id];
-                let live = state.adapter_turns.get(task_id).cloned().or_else(|| {
-                    match (&task.thread_id, &task.turn_id) {
-                        (Some(thread), Some(turn)) => Some((thread.clone(), turn.clone())),
-                        _ => None,
+            // 收集任务及其全部后代（父子任务取消传播）。
+            let mut ids = vec![task_id.to_string()];
+            loop {
+                let mut added = false;
+                for task in state.tasks.values() {
+                    if !ids.contains(&task.task_id)
+                        && task
+                            .parent_task_id
+                            .as_ref()
+                            .is_some_and(|parent| ids.contains(parent))
+                    {
+                        ids.push(task.task_id.clone());
+                        added = true;
                     }
-                });
-                match (live, &state.sessions[&task.session_id].adapter) {
-                    (Some((thread, turn)), Some(adapter)) => Some((adapter.clone(), thread, turn)),
-                    _ => None,
+                }
+                if !added {
+                    break;
                 }
             }
+            let mut interrupts = Vec::new();
+            for id in ids {
+                let Some(task) = state.tasks.get(&id).cloned() else {
+                    continue;
+                };
+                if task.state.is_terminal() {
+                    continue;
+                }
+                let mut updated = task.clone();
+                updated.cancel_requested = true;
+                self.inner.store.update_task(&updated)?;
+                state.tasks.insert(id.clone(), updated.clone());
+                // 相关未决审批一并失效。
+                let pending: Vec<String> = state
+                    .approvals
+                    .values()
+                    .filter(|approval| approval.task_id == id && approval.status.is_pending())
+                    .map(|approval| approval.approval_id.clone())
+                    .collect();
+                for approval_id in pending {
+                    if let Some(mut approval) = state.approvals.get(&approval_id).cloned() {
+                        approval.status = ApprovalStatus::Cancelled;
+                        approval.decided_at = Some(now());
+                        approval.decided_by = Some("system".into());
+                        let _ = self.inner.store.save_approval(&approval);
+                        state.approvals.insert(approval_id, approval);
+                    }
+                }
+                let not_started = !state.initializing.contains(&id);
+                if updated.state == TaskState::Queued && not_started {
+                    finish(
+                        &self.inner,
+                        &mut state,
+                        &id,
+                        TaskState::Cancelled,
+                        None,
+                        None,
+                    )?;
+                } else {
+                    let live = state
+                        .adapter_turns
+                        .get(&id)
+                        .cloned()
+                        .or_else(|| updated.thread_id.clone().zip(updated.turn_id.clone()));
+                    if let Some((thread, turn)) = live {
+                        if let Some(adapter) = state
+                            .sessions
+                            .get(&updated.session_id)
+                            .and_then(|session| session.adapter.clone())
+                        {
+                            interrupts.push((adapter, thread, turn));
+                        }
+                    }
+                }
+            }
+            bump(&self.inner);
+            interrupts
         };
-        if let Some((adapter, thread, turn)) = interrupt {
+        let mut first_error: Option<AgentError> = None;
+        for (adapter, thread, turn) in interrupts {
             // Detach interrupt delivery from this request future: if the caller
             // disconnects or times out, the adapter must still receive cancel.
             let (done_tx, done_rx) = tokio::sync::oneshot::channel();
@@ -1298,15 +1740,14 @@ impl AgentService {
             });
             match done_rx.await {
                 Ok(Err(e)) => {
-                    // Preserve a terminal event observed during the failed RPC.
-                    if !self.status(task_id)?.state.is_terminal() {
-                        return Err(e);
+                    if first_error.is_none() {
+                        first_error = Some(e);
                     }
                 }
                 Ok(Ok(())) => {}
                 Err(_) => {
-                    if !self.status(task_id)?.state.is_terminal() {
-                        return Err(error(
+                    if first_error.is_none() {
+                        first_error = Some(error(
                             ErrorCode::Adapter,
                             "adapter interrupt task ended unexpectedly",
                         ));
@@ -1314,8 +1755,615 @@ impl AgentService {
                 }
             }
         }
-        self.status(task_id)
+        let status = self.status(task_id)?;
+        if let Some(e) = first_error {
+            if !status.state.is_terminal() {
+                return Err(e);
+            }
+        }
+        Ok(status)
     }
+    // ------------------------------------------------------------ R1 工作区 Lease
+
+    fn acquire_lease(
+        &self,
+        workspace_id: &str,
+        cwd: &Path,
+        mode: &str,
+        task_id: &str,
+        root_task_id: Option<&str>,
+        worktree_path: Option<String>,
+        branch: Option<String>,
+    ) -> Result<WorkspaceLeaseRecord, AgentError> {
+        let mut state = self.inner.state.lock().unwrap();
+        // 已终态任务的残留活动 Lease 先释放（不根据超时判断运行中写任务失效）。
+        let stale: Vec<String> = state
+            .leases
+            .values()
+            .filter(|lease| {
+                lease.state == "active"
+                    && lease.owner_task_id != task_id
+                    && state
+                        .tasks
+                        .get(&lease.owner_task_id)
+                        .is_none_or(|task| task.state.is_terminal())
+            })
+            .map(|lease| lease.lease_id.clone())
+            .collect();
+        for lease_id in stale {
+            if let Some(mut lease) = state.leases.get(&lease_id).cloned() {
+                lease.state = "released".into();
+                let _ = self.inner.store.save_lease(&lease);
+                state.leases.insert(lease_id, lease);
+            }
+        }
+        if mode != "shared_read" {
+            if let Some(holder) = state
+                .leases
+                .values()
+                .find(|lease| {
+                    lease.state == "active"
+                        && lease.workspace_id == workspace_id
+                        && lease.mode != "shared_read"
+                        && lease.owner_task_id != task_id
+                })
+                .cloned()
+            {
+                return Err(error(
+                    ErrorCode::WorkspaceBusy,
+                    format!(
+                        "workspace {} already has an active write lease held by task {} (mode {}); use workspace_mode=isolated_worktree, wait for it to finish, or read-only",
+                        cwd.display(),
+                        holder.owner_task_id,
+                        holder.mode
+                    ),
+                ));
+            }
+        }
+        let created = now();
+        let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(3600)).to_rfc3339();
+        let lease = WorkspaceLeaseRecord {
+            lease_id: id(),
+            workspace_id: workspace_id.to_string(),
+            canonical_path: cwd.to_string_lossy().to_string(),
+            mode: mode.to_string(),
+            owner_task_id: task_id.to_string(),
+            root_task_id: root_task_id.map(str::to_string),
+            worktree_path,
+            branch,
+            created_at: created.clone(),
+            renewed_at: created,
+            expires_at,
+            state: "active".into(),
+        };
+        self.inner.store.save_lease(&lease)?;
+        state.leases.insert(lease.lease_id.clone(), lease.clone());
+        Ok(lease)
+    }
+
+    fn release_lease_by_id(&self, lease_id: &str) -> Result<(), AgentError> {
+        let snapshot = {
+            let mut state = self.inner.state.lock().unwrap();
+            let Some(lease) = state.leases.get_mut(lease_id) else {
+                return Ok(());
+            };
+            lease.state = "released".into();
+            lease.clone()
+        };
+        self.inner.store.save_lease(&snapshot)
+    }
+
+    // ------------------------------------------------------------ R1 运行中控制
+
+    pub async fn steer(
+        &self,
+        request: SteerRequest,
+        caller_auth: Option<CallerAuth>,
+    ) -> Result<SteerResponse, AgentError> {
+        validate_prompt(&request.prompt)?;
+        validate_request_id(request.request_id.as_deref())?;
+        let _caller = self.resolve_caller(caller_auth.as_ref())?;
+        let (task, adapter_turn, caps_steer) = {
+            let state = self.inner.state.lock().unwrap();
+            let task = state
+                .tasks
+                .get(&request.task_id)
+                .cloned()
+                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+            if task.state.is_terminal() {
+                return Err(error(
+                    ErrorCode::InvalidRequest,
+                    "task is not running; use agent_continue on its session for follow-up work",
+                ));
+            }
+            let session = state
+                .sessions
+                .get(&task.session_id)
+                .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))?;
+            let caps_steer = self
+                .inner
+                .provider
+                .list()
+                .into_iter()
+                .find(|d| d.id == session.record.agent)
+                .map(|d| d.capabilities.steer)
+                .unwrap_or(false);
+            let live = state
+                .adapter_turns
+                .get(&request.task_id)
+                .cloned()
+                .or_else(|| task.thread_id.clone().zip(task.turn_id.clone()));
+            let adapter = session.adapter.clone();
+            (
+                task,
+                live.zip(adapter)
+                    .map(|((thread, turn), adapter)| (adapter, thread, turn)),
+                caps_steer,
+            )
+        };
+        let control_id = id();
+        let created = now();
+        let want_native = matches!(request.mode, SteerMode::Auto | SteerMode::Steer);
+        if want_native {
+            if caps_steer && task.state == TaskState::Running {
+                if let Some((adapter, thread, turn)) = adapter_turn {
+                    match adapter.steer(&thread, &turn, &request.prompt).await {
+                        Ok(()) => {
+                            let _ = self.record_control(
+                                &task,
+                                &control_id,
+                                "steer",
+                                "queued",
+                                &request.prompt,
+                                &created,
+                            )?;
+                            let _ = append_event_locked(
+                                &self.inner,
+                                &mut self.inner.state.lock().unwrap(),
+                                &task,
+                                "control.steer",
+                                json!({
+                                    "control_id": control_id,
+                                    "status": "queued",
+                                    "native_steer": true,
+                                    "message": "native steer was accepted by the agent; delivery occurs before the next model call and is not yet proven",
+                                }),
+                            );
+                            bump(&self.inner);
+                            return Ok(SteerResponse {
+                                control_id,
+                                task_id: task.task_id.clone(),
+                                status: SteerStatus::Queued,
+                                native_steer: true,
+                                message: "native steer queued by the agent (delivery pending)"
+                                    .into(),
+                                queued_followups: count_queued_followups(
+                                    &self.inner,
+                                    &task.session_id,
+                                ),
+                            });
+                        }
+                        Err(e) if e.code == ErrorCode::UnsupportedCapability => {
+                            // 当前 Turn 已不可 steer 或 Agent 实测不支持 → 进入下面的队列/拒绝路径。
+                        }
+                        Err(e) => {
+                            let _ = self.record_control(
+                                &task,
+                                &control_id,
+                                "steer",
+                                "rejected",
+                                &request.prompt,
+                                &created,
+                            );
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+            if request.mode == SteerMode::Steer {
+                let _ = self.record_control(
+                    &task,
+                    &control_id,
+                    "steer",
+                    "rejected",
+                    &request.prompt,
+                    &created,
+                );
+                return Err(error(
+                    ErrorCode::UnsupportedCapability,
+                    "agent does not support native in-turn steer (or the turn is not actively steerable); use mode=follow_up to queue the instruction for the next turn in the same native session",
+                ));
+            }
+        }
+        // Follow-up 队列：当前 Turn 结束后在同一原生 Session 执行下一条输入。
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            let Some(current) = state.tasks.get(&task.task_id).cloned() else {
+                return Err(error(ErrorCode::TaskNotFound, "task not found"));
+            };
+            if current.state.is_terminal() {
+                return Err(error(
+                    ErrorCode::InvalidRequest,
+                    "task finished before the follow-up could be queued; use agent_continue",
+                ));
+            }
+            let control = ControlRecord {
+                control_id: control_id.clone(),
+                task_id: task.task_id.clone(),
+                session_id: task.session_id.clone(),
+                mode: "follow_up".into(),
+                status: "queued".into(),
+                prompt: request.prompt.clone(),
+                created_at: created.clone(),
+                updated_at: created.clone(),
+            };
+            self.inner.store.save_control(&control)?;
+            state.controls.insert(control_id.clone(), control);
+            let _ = append_event_locked(
+                &self.inner,
+                &mut state,
+                &current,
+                "control.follow_up_queued",
+                json!({
+                    "control_id": control_id,
+                    "status": "queued",
+                    "message": "queued for the next turn in the same native session after the current turn finishes",
+                }),
+            );
+            bump(&self.inner);
+        }
+        Ok(SteerResponse {
+            control_id,
+            task_id: task.task_id.clone(),
+            status: SteerStatus::Queued,
+            native_steer: false,
+            message: "follow-up queued for the next turn in the same native session (runs after the current turn finishes)".into(),
+            queued_followups: count_queued_followups(&self.inner, &task.session_id),
+        })
+    }
+
+    fn record_control(
+        &self,
+        task: &TaskRecord,
+        control_id: &str,
+        mode: &str,
+        status: &str,
+        prompt: &str,
+        created: &str,
+    ) -> Result<SteerResponse, AgentError> {
+        let control = ControlRecord {
+            control_id: control_id.to_string(),
+            task_id: task.task_id.clone(),
+            session_id: task.session_id.clone(),
+            mode: mode.to_string(),
+            status: status.to_string(),
+            prompt: prompt.to_string(),
+            created_at: created.to_string(),
+            updated_at: now(),
+        };
+        self.inner.store.save_control(&control)?;
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            state.controls.insert(control_id.to_string(), control);
+            bump(&self.inner);
+        }
+        Ok(SteerResponse {
+            control_id: control_id.to_string(),
+            task_id: task.task_id.clone(),
+            status: SteerStatus::Queued,
+            native_steer: mode == "steer",
+            message: String::new(),
+            queued_followups: count_queued_followups(&self.inner, &task.session_id),
+        })
+    }
+
+    // ------------------------------------------------------------ R1 审批
+
+    pub fn approvals(&self, query: &ApprovalListQuery) -> Vec<ApprovalRequestRecord> {
+        let state = self.inner.state.lock().unwrap();
+        let mut records: Vec<ApprovalRequestRecord> = state
+            .approvals
+            .values()
+            .filter(|record| {
+                query
+                    .task_id
+                    .as_ref()
+                    .is_none_or(|task_id| *task_id == record.task_id)
+            })
+            .filter(|record| query.status.is_none_or(|status| status == record.status))
+            .cloned()
+            .collect();
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        records.truncate(query.limit.unwrap_or(100).clamp(1, 500) as usize);
+        records
+    }
+
+    pub fn approval(&self, approval_id: &str) -> Result<ApprovalRequestRecord, AgentError> {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .approvals
+            .get(approval_id)
+            .cloned()
+            .ok_or_else(|| error(ErrorCode::NotFound, "approval not found"))
+    }
+
+    pub async fn respond_approval(
+        &self,
+        request: &ApprovalRespondRequest,
+        caller_auth: Option<CallerAuth>,
+    ) -> Result<ApprovalRequestRecord, AgentError> {
+        let caller = self.resolve_caller(caller_auth.as_ref())?;
+        if let Some(caller) = &caller {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "caller task {} belongs to the acting subtree and cannot approve permission requests; a user/parent-level decision is required",
+                    caller.task_id
+                ),
+            ));
+        }
+        let decision = GatewayApprovalDecision::parse(&request.decision).ok_or_else(|| {
+            error(
+                ErrorCode::InvalidRequest,
+                "decision must be allow_once, allow_within_task, deny or cancel_task",
+            )
+        })?;
+        let (record, cancel_task) = {
+            let mut state = self.inner.state.lock().unwrap();
+            let Some(mut record) = state.approvals.get(&request.approval_id).cloned() else {
+                return Err(error(ErrorCode::NotFound, "approval not found"));
+            };
+            if !record.status.is_pending() {
+                return Err(error(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "approval {} was already resolved ({:?})",
+                        record.approval_id, record.status
+                    ),
+                ));
+            }
+            if timestamp_expired(&record.expires_at) {
+                record.status = ApprovalStatus::Expired;
+                record.decided_at = Some(now());
+                record.decided_by = Some("system".into());
+                self.inner.store.save_approval(&record)?;
+                state
+                    .approvals
+                    .insert(record.approval_id.clone(), record.clone());
+                restore_waiting_task_state(&self.inner, &mut state, &record.task_id);
+                bump(&self.inner);
+                return Err(error(
+                    ErrorCode::ApprovalExpired,
+                    "approval request expired before a decision was recorded",
+                ));
+            }
+            record.decision = Some(decision);
+            record.status = match decision {
+                GatewayApprovalDecision::AllowOnce => ApprovalStatus::AllowedOnce,
+                GatewayApprovalDecision::AllowWithinTask => ApprovalStatus::AllowedTask,
+                GatewayApprovalDecision::Deny => ApprovalStatus::Denied,
+                GatewayApprovalDecision::CancelTask => ApprovalStatus::Cancelled,
+            };
+            record.decided_by = Some(request.responder.clone().unwrap_or_else(|| "user".into()));
+            record.decided_at = Some(now());
+            self.inner.store.save_approval(&record)?;
+            state
+                .approvals
+                .insert(record.approval_id.clone(), record.clone());
+            if decision == GatewayApprovalDecision::AllowWithinTask {
+                let key = grant_key(
+                    &record.operation,
+                    record.command_summary.as_deref(),
+                    &record.file_targets,
+                );
+                state
+                    .task_grants
+                    .entry(record.task_id.clone())
+                    .or_default()
+                    .push(key);
+            }
+            restore_waiting_task_state(&self.inner, &mut state, &record.task_id);
+            if let Some(task) = state.tasks.get(&record.task_id).cloned() {
+                let _ = append_event_locked(
+                    &self.inner,
+                    &mut state,
+                    &task,
+                    "approval.resolved",
+                    json!({
+                        "approval_id": record.approval_id,
+                        "status": record.status,
+                        "decision": decision.as_str(),
+                        "decided_by": record.decided_by,
+                    }),
+                );
+            }
+            bump(&self.inner);
+            let cancel_task =
+                (decision == GatewayApprovalDecision::CancelTask).then(|| record.task_id.clone());
+            (record, cancel_task)
+        };
+        if let Some(task_id) = cancel_task {
+            let _ = self.cancel(&task_id).await;
+        }
+        Ok(self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .approvals
+            .get(&record.approval_id)
+            .cloned()
+            .unwrap_or(record))
+    }
+
+    // ------------------------------------------------------------ R1 Task Tree / Workspaces
+
+    pub fn task_tree(&self, root_task_id: &str) -> Result<TaskTreeResponse, AgentError> {
+        let state = self.inner.state.lock().unwrap();
+        let task = state
+            .tasks
+            .get(root_task_id)
+            .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+        let root = task
+            .root_task_id
+            .clone()
+            .unwrap_or_else(|| task.task_id.clone());
+        let root_task = state.tasks.get(&root).cloned();
+        let mut tasks: Vec<TaskTreeNode> = state
+            .tasks
+            .values()
+            .filter(|t| t.task_id == root || t.root_task_id.as_deref() == Some(root.as_str()))
+            .map(|task| {
+                let agent = state
+                    .sessions
+                    .get(&task.session_id)
+                    .map(|s| s.record.agent.clone())
+                    .unwrap_or_default();
+                let summary = TaskSummary::new(task, &agent);
+                TaskTreeNode {
+                    task_id: task.task_id.clone(),
+                    session_id: task.session_id.clone(),
+                    parent_task_id: task.parent_task_id.clone(),
+                    root_task_id: task.root_task_id.clone(),
+                    delegation_depth: task.delegation_depth,
+                    agent,
+                    state: task.state,
+                    permission: task.permission,
+                    workspace_id: task.workspace_id.clone(),
+                    workspace_mode: task.workspace_mode,
+                    worktree_path: task.worktree_path.clone(),
+                    model: task.model.clone(),
+                    prompt_preview: summary.prompt_preview,
+                    created_at: task.created_at.clone(),
+                    started_at: task.started_at.clone(),
+                    finished_at: task.finished_at.clone(),
+                    error: task.error.clone(),
+                }
+            })
+            .collect();
+        tasks.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        let usage = BudgetUsage {
+            total_tasks: tasks.len() as u32,
+            active_tasks: tasks.iter().filter(|t| !t.state.is_terminal()).count() as u32,
+            max_depth_used: tasks.iter().map(|t| t.delegation_depth).max().unwrap_or(0),
+        };
+        Ok(TaskTreeResponse {
+            root_task_id: root,
+            tasks,
+            budget: root_task.and_then(|t| t.budget.clone()),
+            usage,
+        })
+    }
+
+    pub fn workspaces(&self) -> Value {
+        let state = self.inner.state.lock().unwrap();
+        let leases: Vec<WorkspaceLeaseRecord> = state
+            .leases
+            .values()
+            .filter(|lease| lease.state == "active" || lease.state == "orphaned")
+            .cloned()
+            .collect();
+        let mut worktrees = Vec::new();
+        for task in state.tasks.values() {
+            if let (Some(path), Some(branch)) = (&task.worktree_path, &task.worktree_branch) {
+                let wt_path = PathBuf::from(path);
+                let exists = wt_path.is_dir();
+                let dirty = exists.then(|| workspace::worktree_dirty(&wt_path));
+                let merged = exists.then(|| {
+                    workspace::git_stdout(&wt_path, &["worktree", "list", "--porcelain"])
+                        .ok()
+                        .and_then(|raw| {
+                            raw.lines()
+                                .find_map(|line| line.strip_prefix("worktree ").map(str::to_string))
+                        })
+                        .map(|main| workspace::branch_merged(Path::new(&main), branch))
+                        .unwrap_or(false)
+                });
+                worktrees.push(json!({
+                    "task_id": task.task_id,
+                    "session_id": task.session_id,
+                    "path": path,
+                    "branch": branch,
+                    "base_commit": task.base_commit,
+                    "owner_terminal": task.state.is_terminal(),
+                    "exists": exists,
+                    "dirty": dirty,
+                    "merged": merged,
+                    "created_at": task.created_at,
+                }));
+            }
+        }
+        json!({ "leases": leases, "worktrees": worktrees })
+    }
+
+    pub async fn remove_worktree(&self, path: &str, discard: bool) -> Result<Value, AgentError> {
+        let task = {
+            let state = self.inner.state.lock().unwrap();
+            state
+                .tasks
+                .values()
+                .find(|t| t.worktree_path.as_deref() == Some(path))
+                .cloned()
+                .ok_or_else(|| {
+                    error(
+                        ErrorCode::NotFound,
+                        "worktree path does not belong to a Gateway task",
+                    )
+                })?
+        };
+        if !task.state.is_terminal() {
+            return Err(error(
+                ErrorCode::Busy,
+                "worktree is owned by a task that is still running",
+            ));
+        }
+        let branch = task
+            .worktree_branch
+            .clone()
+            .ok_or_else(|| error(ErrorCode::Storage, "worktree task has no recorded branch"))?;
+        let wt_path = PathBuf::from(path);
+        // 只允许清理本服务数据目录下的 Gateway 创建的工作树。
+        let allowed_root = std::fs::canonicalize(self.inner.data_dir.join("worktrees")).ok();
+        let canonical = std::fs::canonicalize(&wt_path).unwrap_or_else(|_| wt_path.clone());
+        if let Some(root) = allowed_root {
+            if !canonical.starts_with(&root) {
+                return Err(error(
+                    ErrorCode::WorkspaceDenied,
+                    "refusing to remove a worktree outside the Gateway-managed worktrees directory",
+                ));
+            }
+        }
+        let repo = workspace::git_stdout(&wt_path, &["worktree", "list", "--porcelain"])
+            .ok()
+            .and_then(|raw| {
+                raw.lines()
+                    .find_map(|line| line.strip_prefix("worktree ").map(str::to_string))
+            })
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                error(
+                    ErrorCode::WorkspaceDenied,
+                    "cannot determine main repository for this worktree",
+                )
+            })?;
+        workspace::remove_worktree(&repo, &canonical, &branch, discard)?;
+        {
+            let mut state = self.inner.state.lock().unwrap();
+            if let Some(lease) = state
+                .leases
+                .values_mut()
+                .find(|lease| lease.worktree_path.as_deref() == Some(path))
+            {
+                lease.state = "removed".into();
+                let snapshot = lease.clone();
+                let _ = self.inner.store.save_lease(&snapshot);
+            }
+        }
+        Ok(json!({"removed": true, "path": path, "branch": branch}))
+    }
+
     /// 正常停止的第一步：有任务在跑就不停，原样返回这些任务的编号；否则不再接新任务。
     /// 检查和关门在同一把锁里，中间不会再有新任务插进来。
     pub fn close_if_idle(&self) -> Vec<String> {
@@ -1388,6 +2436,633 @@ struct SubmitMeta {
     caller_depth: Option<u32>,
     identity: Option<IdentityRecord>,
     fingerprint: Option<String>,
+    task_id: Option<String>,
+    permission: PermissionMode,
+    root_task_id: Option<String>,
+    parent_task_id: Option<String>,
+    delegation_depth: u32,
+    workspace_id: Option<String>,
+    workspace_mode: WorkspaceMode,
+    worktree_path: Option<String>,
+    worktree_branch: Option<String>,
+    base_commit: Option<String>,
+    base_tree: Option<String>,
+    budget: Option<BudgetState>,
+    caller_token: Option<String>,
+    lease_id: Option<String>,
+}
+
+fn submit_internal(
+    inner: &Arc<Inner>,
+    state: &mut State,
+    session_id: String,
+    prompt: String,
+    timeout_secs: Option<u64>,
+    meta: SubmitMeta,
+) -> Result<Submission, AgentError> {
+    state.workers.retain(|worker| !worker.is_finished());
+    let task_id = meta.task_id.clone().unwrap_or_else(id);
+    let run_id = id();
+    let session = state
+        .sessions
+        .get(&session_id)
+        .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))?;
+    let record = TaskRecord {
+        task_id: task_id.clone(),
+        session_id: session_id.clone(),
+        prompt,
+        state: TaskState::Queued,
+        thread_id: session.record.thread_id.clone(),
+        turn_id: None,
+        final_answer: None,
+        error: None,
+        events: vec![],
+        cancel_requested: false,
+        created_at: now(),
+        started_at: None,
+        finished_at: None,
+        timeout_secs,
+        run_id: run_id.clone(),
+        request_id: meta.request_id.clone(),
+        profile_id: meta.profile_id.clone(),
+        model: meta.model.clone(),
+        provider: meta.provider.clone(),
+        reasoning_effort: meta.reasoning_effort.clone(),
+        caller: meta.caller.clone(),
+        caller_depth: meta.caller_depth,
+        identity: meta.identity.clone(),
+        permission: meta.permission,
+        root_task_id: meta.root_task_id.clone(),
+        parent_task_id: meta.parent_task_id.clone(),
+        delegation_depth: meta.delegation_depth,
+        workspace_id: meta.workspace_id.clone(),
+        workspace_mode: meta.workspace_mode,
+        worktree_path: meta.worktree_path.clone(),
+        worktree_branch: meta.worktree_branch.clone(),
+        base_commit: meta.base_commit.clone(),
+        base_tree: meta.base_tree.clone(),
+        budget: meta.budget.clone(),
+        changes: None,
+    };
+    let mut updated_session = session.record.clone();
+    updated_session.active_task_id = Some(task_id.clone());
+    updated_session.task_ids.push(task_id.clone());
+    inner.store.submit_task(&record, &updated_session)?;
+    if let (Some(request_id), Some(fingerprint)) =
+        (meta.request_id.as_deref(), meta.fingerprint.clone())
+    {
+        let request = RequestRecord {
+            request_id: request_id.to_string(),
+            task_id: task_id.clone(),
+            session_id: session_id.clone(),
+            fingerprint,
+            created_at: now(),
+        };
+        if let Err(error) = inner.store.save_request(&request) {
+            let mut rollback = updated_session.clone();
+            rollback.active_task_id = session.record.active_task_id.clone();
+            rollback.task_ids = session.record.task_ids.clone();
+            let _ = inner.store.upsert_session(&rollback);
+            return Err(error);
+        }
+    }
+    let session = state.sessions.get_mut(&session_id).unwrap();
+    session.record.active_task_id = Some(task_id.clone());
+    session.record.task_ids.push(task_id.clone());
+    state.tasks.insert(task_id.clone(), record);
+    state.event_seq.insert(task_id.clone(), 0);
+    state.event_count.insert(task_id.clone(), 0);
+    if let Some(token) = meta.caller_token {
+        state.caller_tokens.insert(task_id.clone(), token);
+    }
+    let _ = meta.lease_id;
+    let weak = Arc::downgrade(inner);
+    let worker_id = task_id.clone();
+    let spawned = tokio::spawn(async move {
+        worker(weak, worker_id).await;
+    });
+    // `state.workers` push after spawning; worker may finish before join handle stored,
+    // retain() on next submit cleans finished handles.
+    state.workers.push(spawned);
+    Ok(Submission {
+        task_id,
+        session_id,
+        run_id,
+        agent: meta.agent,
+        state: TaskState::Queued,
+    })
+}
+
+fn timestamp_expired(rfc3339: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(rfc3339)
+        .map(|deadline| chrono::Utc::now() >= deadline.with_timezone(&chrono::Utc))
+        .unwrap_or(true)
+}
+
+fn grant_key(operation: &str, command: Option<&str>, targets: &[String]) -> String {
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        operation,
+        command.unwrap_or(""),
+        targets.join("\u{1e}")
+    )
+}
+
+fn describe_scope(prompt: &ApprovalPrompt) -> String {
+    if let Some(command) = &prompt.command {
+        return format!(
+            "run command: {}",
+            command.chars().take(200).collect::<String>()
+        );
+    }
+    if !prompt.file_targets.is_empty() {
+        return format!("modify files: {}", prompt.file_targets.join(", "));
+    }
+    prompt.operation.clone()
+}
+
+fn default_risk(prompt: &ApprovalPrompt) -> String {
+    match prompt.operation.as_str() {
+        "command_execution" => "high".into(),
+        "file_change" => "medium".into(),
+        "permissions" => "high".into(),
+        _ => "medium".into(),
+    }
+}
+
+fn restore_waiting_task_state(inner: &Arc<Inner>, state: &mut State, task_id: &str) {
+    let Some(task) = state.tasks.get(task_id).cloned() else {
+        return;
+    };
+    if task.state == TaskState::WaitingApproval && !task.cancel_requested {
+        let mut updated = task;
+        updated.state = TaskState::Running;
+        if let Err(e) = inner.store.update_task(&updated) {
+            tracing::warn!(task = %task_id, error = %e.message, "task state could not be restored after approval");
+        }
+        state.tasks.insert(task_id.to_string(), updated);
+    }
+}
+
+fn count_queued_followups(inner: &Inner, session_id: &str) -> u32 {
+    let state = inner.state.lock().unwrap();
+    state
+        .controls
+        .values()
+        .filter(|control| {
+            control.session_id == session_id
+                && control.mode == "follow_up"
+                && control.status == "queued"
+        })
+        .count() as u32
+}
+
+struct ServiceApprovalSink {
+    weak: Weak<Inner>,
+    task_id: String,
+}
+impl ApprovalSink for ServiceApprovalSink {
+    fn request(
+        &self,
+        prompt: ApprovalPrompt,
+    ) -> BoxFuture<'_, Result<GatewayApprovalDecision, AgentError>> {
+        let weak = self.weak.clone();
+        let task_id = self.task_id.clone();
+        Box::pin(async move { approval_request(&weak, &task_id, prompt).await })
+    }
+}
+
+enum ApprovalPrep {
+    Reuse,
+    Wait { approval_id: String },
+}
+
+async fn approval_request(
+    weak: &Weak<Inner>,
+    task_id: &str,
+    prompt: ApprovalPrompt,
+) -> Result<GatewayApprovalDecision, AgentError> {
+    let prep = {
+        let Some(inner) = weak.upgrade() else {
+            return Err(error(ErrorCode::Closed, "service state closed"));
+        };
+        let mut state = inner.state.lock().unwrap();
+        let Some(task) = state.tasks.get(task_id).cloned() else {
+            return Err(error(ErrorCode::TaskNotFound, "task not found"));
+        };
+        if task.state.is_terminal() || task.cancel_requested {
+            return Ok(GatewayApprovalDecision::CancelTask);
+        }
+        let key = grant_key(
+            &prompt.operation,
+            prompt.command.as_deref(),
+            &prompt.file_targets,
+        );
+        if state
+            .task_grants
+            .get(task_id)
+            .is_some_and(|grants| grants.contains(&key))
+        {
+            let _ = append_event_locked(
+                &inner,
+                &mut state,
+                &task,
+                "approval.reused",
+                json!({"operation": prompt.operation, "scope": describe_scope(&prompt)}),
+            );
+            bump(&inner);
+            ApprovalPrep::Reuse
+        } else {
+            let approval_id = id();
+            let created = now();
+            let expires_at = (chrono::Utc::now()
+                + chrono::Duration::seconds(policy::APPROVAL_TTL_SECS as i64))
+            .to_rfc3339();
+            let agent_id = state
+                .sessions
+                .get(&task.session_id)
+                .map(|s| s.record.agent.clone())
+                .unwrap_or_default();
+            let record = ApprovalRequestRecord {
+                approval_id: approval_id.clone(),
+                root_task_id: task
+                    .root_task_id
+                    .clone()
+                    .unwrap_or_else(|| task.task_id.clone()),
+                parent_task_id: task.parent_task_id.clone(),
+                task_id: task.task_id.clone(),
+                session_id: task.session_id.clone(),
+                run_id: task.run_id.clone(),
+                agent_id,
+                caller_id: task.parent_task_id.clone(),
+                workspace_id: task.workspace_id.clone(),
+                operation: prompt.operation.clone(),
+                requested_scope: if prompt.requested_scope.is_empty() {
+                    describe_scope(&prompt)
+                } else {
+                    prompt.requested_scope.clone()
+                },
+                file_targets: prompt.file_targets.clone(),
+                command_summary: prompt.command.clone(),
+                description: prompt.description.clone(),
+                risk_level: if prompt.risk_level.is_empty() {
+                    default_risk(&prompt)
+                } else {
+                    prompt.risk_level.clone()
+                },
+                created_at: created,
+                expires_at,
+                status: ApprovalStatus::Pending,
+                decision: None,
+                decided_by: None,
+                decided_at: None,
+            };
+            inner.store.save_approval(&record)?;
+            state.approvals.insert(approval_id.clone(), record.clone());
+            let mut updated = task;
+            if updated.state == TaskState::Running {
+                updated.state = TaskState::WaitingApproval;
+                inner.store.update_task(&updated)?;
+                state.tasks.insert(task_id.to_string(), updated.clone());
+            }
+            let _ = append_event_locked(
+                &inner,
+                &mut state,
+                &updated,
+                "approval.requested",
+                json!({
+                    "approval_id": approval_id,
+                    "operation": record.operation,
+                    "scope": record.requested_scope,
+                    "description": record.description,
+                    "command": record.command_summary,
+                    "file_targets": record.file_targets,
+                    "risk_level": record.risk_level,
+                    "expires_at": record.expires_at,
+                }),
+            );
+            bump(&inner);
+            ApprovalPrep::Wait { approval_id }
+        }
+    };
+    let approval_id = match prep {
+        ApprovalPrep::Reuse => return Ok(GatewayApprovalDecision::AllowWithinTask),
+        ApprovalPrep::Wait { approval_id } => approval_id,
+    };
+    let mut rx = {
+        let Some(inner) = weak.upgrade() else {
+            return Err(error(ErrorCode::Closed, "service state closed"));
+        };
+        inner.changes.subscribe()
+    };
+    loop {
+        let Some(inner) = weak.upgrade() else {
+            return Err(error(ErrorCode::Closed, "service state closed"));
+        };
+        let (status, task_stopped, expires_at) = {
+            let state = inner.state.lock().unwrap();
+            let status = state
+                .approvals
+                .get(&approval_id)
+                .map(|record| record.status)
+                .unwrap_or(ApprovalStatus::Expired);
+            let task_stopped = state
+                .tasks
+                .get(task_id)
+                .is_none_or(|task| task.cancel_requested || task.state.is_terminal());
+            let expires_at = state
+                .approvals
+                .get(&approval_id)
+                .map(|record| record.expires_at.clone())
+                .unwrap_or_else(now);
+            (status, task_stopped, expires_at)
+        };
+        if !status.is_pending() {
+            return Ok(match status {
+                ApprovalStatus::AllowedOnce => GatewayApprovalDecision::AllowOnce,
+                ApprovalStatus::AllowedTask => GatewayApprovalDecision::AllowWithinTask,
+                ApprovalStatus::Denied => GatewayApprovalDecision::Deny,
+                ApprovalStatus::Expired | ApprovalStatus::Cancelled | ApprovalStatus::Pending => {
+                    if task_stopped {
+                        GatewayApprovalDecision::CancelTask
+                    } else {
+                        GatewayApprovalDecision::Deny
+                    }
+                }
+            });
+        }
+        if task_stopped {
+            let mut state = inner.state.lock().unwrap();
+            if let Some(record) = state.approvals.get_mut(&approval_id) {
+                if record.status.is_pending() {
+                    record.status = ApprovalStatus::Cancelled;
+                    record.decided_at = Some(now());
+                    record.decided_by = Some("system".into());
+                    let snapshot = record.clone();
+                    let _ = inner.store.save_approval(&snapshot);
+                }
+            }
+            bump(&inner);
+            return Ok(GatewayApprovalDecision::CancelTask);
+        }
+        if timestamp_expired(&expires_at) {
+            let mut state = inner.state.lock().unwrap();
+            if let Some(record) = state.approvals.get_mut(&approval_id) {
+                if record.status.is_pending() {
+                    record.status = ApprovalStatus::Expired;
+                    record.decided_at = Some(now());
+                    record.decided_by = Some("system".into());
+                    let snapshot = record.clone();
+                    let _ = inner.store.save_approval(&snapshot);
+                }
+            }
+            restore_waiting_task_state(&inner, &mut state, task_id);
+            if let Some(task) = state.tasks.get(task_id).cloned() {
+                let _ = append_event_locked(
+                    &inner,
+                    &mut state,
+                    &task,
+                    "approval.resolved",
+                    json!({"approval_id": approval_id, "status": "expired"}),
+                );
+            }
+            bump(&inner);
+            return Ok(GatewayApprovalDecision::Deny);
+        }
+        tokio::select! {
+            result = rx.changed() => {
+                if result.is_err() {
+                    return Err(error(ErrorCode::Closed, "service state closed"));
+                }
+            }
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+        }
+    }
+}
+
+fn try_acquire_lease_locked(
+    inner: &Inner,
+    state: &mut State,
+    workspace_id: &str,
+    cwd: &Path,
+    mode: &str,
+    task_id: &str,
+    root_task_id: Option<&str>,
+    worktree_path: Option<String>,
+    branch: Option<String>,
+) -> Result<WorkspaceLeaseRecord, AgentError> {
+    if mode != "shared_read" {
+        if let Some(holder) = state
+            .leases
+            .values()
+            .find(|lease| {
+                lease.state == "active"
+                    && lease.workspace_id == workspace_id
+                    && lease.mode != "shared_read"
+                    && lease.owner_task_id != task_id
+            })
+            .cloned()
+        {
+            return Err(error(
+                ErrorCode::WorkspaceBusy,
+                format!(
+                    "workspace {} already has an active write lease held by task {} (mode {})",
+                    cwd.display(),
+                    holder.owner_task_id,
+                    holder.mode
+                ),
+            ));
+        }
+    }
+    let created = now();
+    let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(3600)).to_rfc3339();
+    let lease = WorkspaceLeaseRecord {
+        lease_id: id(),
+        workspace_id: workspace_id.to_string(),
+        canonical_path: cwd.to_string_lossy().to_string(),
+        mode: mode.to_string(),
+        owner_task_id: task_id.to_string(),
+        root_task_id: root_task_id.map(str::to_string),
+        worktree_path,
+        branch,
+        created_at: created.clone(),
+        renewed_at: created,
+        expires_at,
+        state: "active".into(),
+    };
+    inner.store.save_lease(&lease)?;
+    state.leases.insert(lease.lease_id.clone(), lease.clone());
+    Ok(lease)
+}
+
+/// 当前 Turn 结束后，把排队的 follow-up 作为同一 Session 的下一个任务启动。
+fn maybe_schedule_followup(weak: &Weak<Inner>, task_id: &str) {
+    let Some(inner) = weak.upgrade() else {
+        return;
+    };
+    let mut state = inner.state.lock().unwrap();
+    let Some(task) = state.tasks.get(task_id).cloned() else {
+        return;
+    };
+    if !matches!(task.state, TaskState::Completed | TaskState::Failed) {
+        return;
+    }
+    let session_id = task.session_id.clone();
+    let Some(session) = state.sessions.get(&session_id).map(|s| s.record.clone()) else {
+        return;
+    };
+    if session.active_task_id.is_some() || state.closed || state.draining {
+        return;
+    }
+    let mut queued: Vec<ControlRecord> = state
+        .controls
+        .values()
+        .filter(|control| {
+            control.session_id == session_id
+                && control.mode == "follow_up"
+                && control.status == "queued"
+        })
+        .cloned()
+        .collect();
+    queued.sort_by(|a, b| (&a.created_at, &a.control_id).cmp(&(&b.created_at, &b.control_id)));
+    let Some(control) = queued.into_iter().next() else {
+        return;
+    };
+    if let Some(entry) = state.controls.get_mut(&control.control_id) {
+        entry.status = "accepted".into();
+        entry.updated_at = now();
+        let snapshot = entry.clone();
+        let _ = inner.store.save_control(&snapshot);
+    }
+    let new_task_id = id();
+    let workspace_id = task
+        .workspace_id
+        .clone()
+        .or_else(|| Some(workspace::detect_identity(&session.cwd).workspace_id));
+    let lease_mode = if task.permission == PermissionMode::ReadOnly {
+        "shared_read"
+    } else if task.workspace_mode == WorkspaceMode::IsolatedWorktree {
+        "isolated_worktree"
+    } else {
+        "exclusive_write"
+    };
+    let lease = match workspace_id.as_deref() {
+        Some(workspace_id) => match try_acquire_lease_locked(
+            &inner,
+            &mut state,
+            workspace_id,
+            &session.cwd,
+            lease_mode,
+            &new_task_id,
+            task.root_task_id.as_deref(),
+            task.worktree_path.clone(),
+            task.worktree_branch.clone(),
+        ) {
+            Ok(lease) => Some(lease),
+            Err(e) => {
+                if let Some(entry) = state.controls.get_mut(&control.control_id) {
+                    entry.status = "rejected".into();
+                    entry.updated_at = now();
+                    let snapshot = entry.clone();
+                    let _ = inner.store.save_control(&snapshot);
+                }
+                if let Some(current) = state.tasks.get(&task.task_id).cloned() {
+                    let _ = append_event_locked(
+                        &inner,
+                        &mut state,
+                        &current,
+                        "control.follow_up_rejected",
+                        json!({"control_id": control.control_id, "error": e.message}),
+                    );
+                }
+                bump(&inner);
+                return;
+            }
+        },
+        None => None,
+    };
+    let meta = SubmitMeta {
+        agent: session.agent.clone(),
+        profile_id: task.profile_id.clone(),
+        model: task.model.clone(),
+        provider: task.provider.clone(),
+        reasoning_effort: task.reasoning_effort.clone(),
+        request_id: None,
+        caller: task.caller.clone(),
+        caller_depth: Some(task.delegation_depth),
+        identity: task.identity.clone(),
+        fingerprint: None,
+        task_id: Some(new_task_id),
+        permission: task.permission,
+        root_task_id: task.root_task_id.clone(),
+        parent_task_id: task.parent_task_id.clone(),
+        delegation_depth: task.delegation_depth,
+        workspace_id: workspace_id.clone(),
+        workspace_mode: task.workspace_mode,
+        worktree_path: task.worktree_path.clone(),
+        worktree_branch: task.worktree_branch.clone(),
+        base_commit: task.base_commit.clone(),
+        base_tree: task.base_tree.clone(),
+        budget: task.budget.clone(),
+        caller_token: Some(uuid::Uuid::new_v4().simple().to_string()),
+        lease_id: lease.as_ref().map(|l| l.lease_id.clone()),
+    };
+    match submit_internal(
+        &inner,
+        &mut state,
+        session_id,
+        control.prompt.clone(),
+        task.timeout_secs,
+        meta,
+    ) {
+        Ok(submission) => {
+            if let Some(created) = state.tasks.get(&submission.task_id).cloned() {
+                let _ = append_event_locked(
+                    &inner,
+                    &mut state,
+                    &created,
+                    "control.follow_up_started",
+                    json!({
+                        "control_id": control.control_id,
+                        "source_task_id": task.task_id,
+                    }),
+                );
+                if let Some(lease) = &lease {
+                    let _ = append_event_locked(
+                        &inner,
+                        &mut state,
+                        &created,
+                        "workspace.leased",
+                        json!({
+                            "lease_id": lease.lease_id,
+                            "workspace_id": lease.workspace_id,
+                            "mode": lease.mode,
+                            "follow_up": true,
+                        }),
+                    );
+                }
+            }
+            bump(&inner);
+        }
+        Err(e) => {
+            if let Some(entry) = state.controls.get_mut(&control.control_id) {
+                entry.status = "rejected".into();
+                entry.updated_at = now();
+                let snapshot = entry.clone();
+                let _ = inner.store.save_control(&snapshot);
+            }
+            if let Some(current) = state.tasks.get(&task.task_id).cloned() {
+                let _ = append_event_locked(
+                    &inner,
+                    &mut state,
+                    &current,
+                    "control.follow_up_rejected",
+                    json!({"control_id": control.control_id, "error": e.message}),
+                );
+            }
+            bump(&inner);
+        }
+    }
 }
 
 struct StaticProvider {
@@ -1500,7 +3175,7 @@ fn terminal_event_kind(state: TaskState) -> &'static str {
         TaskState::Failed => "task.failed",
         TaskState::Cancelled => "task.cancelled",
         TaskState::Interrupted => "task.interrupted",
-        TaskState::Queued | TaskState::Running => "task.progress",
+        TaskState::Queued | TaskState::Running | TaskState::WaitingApproval => "task.progress",
     }
 }
 
@@ -1611,6 +3286,42 @@ fn finish(
     if record.state.is_terminal() {
         return Ok(());
     }
+    // R1：终态前采集任务期间的真实工作区修改（含取消/失败时保留已产生的修改证据）。
+    if record.changes.is_none() && record.workspace_id.is_some() {
+        let session_cwd = state
+            .sessions
+            .get(&record.session_id)
+            .map(|session| session.record.cwd.clone());
+        if let Some(cwd) = session_cwd {
+            if cwd.is_dir() {
+                let baseline = state.baselines.remove(task_id);
+                let report = match baseline {
+                    Some(baseline) => Some(workspace::compute_changes(&baseline, &cwd)),
+                    None => {
+                        // 重启后基线哈希不可用：以 base commit 为基准差分，并明确标注。
+                        record.base_commit.as_ref().map(|base| {
+                            let identity = workspace::detect_identity(&cwd);
+                            let mut fallback = workspace::WorkspaceBaseline {
+                                identity,
+                                git_dirty: Default::default(),
+                                git_untracked: Default::default(),
+                                file_snapshot: Default::default(),
+                                snapshot_note: None,
+                            };
+                            fallback.identity.base_commit = Some(base.clone());
+                            let mut report = workspace::compute_changes(&fallback, &cwd);
+                            report.note = Some(
+                                "workspace baseline hashes were unavailable (service restart); diff is relative to the base commit and may include pre-existing uncommitted changes"
+                                    .into(),
+                            );
+                            report
+                        })
+                    }
+                };
+                record.changes = report;
+            }
+        }
+    }
     record.state = status;
     record.final_answer = answer;
     record.error = err.map(redact_agent_error);
@@ -1654,10 +3365,82 @@ fn finish(
     state.sessions.get_mut(&session_id).unwrap().record = session;
     state.initializing.remove(task_id);
     state.persistence_errors.remove(task_id);
+    // R1 终态清理：调用方凭据撤销、Lease 释放、未决审批取消、排队控制输入失效。
+    state.caller_tokens.remove(task_id);
+    state.baselines.remove(task_id);
+    state.task_grants.remove(task_id);
+    let lease_snapshot = {
+        let leases: Vec<String> = state
+            .leases
+            .values()
+            .filter(|lease| lease.state == "active" && lease.owner_task_id == task_id)
+            .map(|lease| lease.lease_id.clone())
+            .collect();
+        let mut snapshot = None;
+        for lease_id in leases {
+            if let Some(lease) = state.leases.get_mut(&lease_id) {
+                lease.state = "released".into();
+                snapshot = Some(lease.clone());
+            }
+            if let Some(lease) = snapshot.take() {
+                let _ = inner.store.save_lease(&lease);
+                let _ = append_event_locked(
+                    inner,
+                    state,
+                    &record,
+                    "workspace.released",
+                    json!({"lease_id": lease.lease_id, "workspace_id": lease.workspace_id}),
+                );
+            }
+        }
+        snapshot
+    };
+    let _ = lease_snapshot;
+    let pending_approvals: Vec<ApprovalRequestRecord> = state
+        .approvals
+        .values()
+        .filter(|approval| approval.task_id == task_id && approval.status.is_pending())
+        .cloned()
+        .collect();
+    for mut approval in pending_approvals {
+        approval.status = ApprovalStatus::Cancelled;
+        approval.decided_at = Some(now());
+        approval.decided_by = Some("system".into());
+        let _ = inner.store.save_approval(&approval);
+        state
+            .approvals
+            .insert(approval.approval_id.clone(), approval.clone());
+        let _ = append_event_locked(
+            inner,
+            state,
+            &record,
+            "approval.resolved",
+            json!({"approval_id": approval.approval_id, "status": "cancelled", "reason": "task_terminal"}),
+        );
+    }
+    if matches!(final_state, TaskState::Cancelled | TaskState::Interrupted) {
+        let queued: Vec<ControlRecord> = state
+            .controls
+            .values()
+            .filter(|control| {
+                control.session_id == record.session_id
+                    && control.mode == "follow_up"
+                    && control.status == "queued"
+            })
+            .cloned()
+            .collect();
+        for mut control in queued {
+            control.status = "cancelled".into();
+            control.updated_at = now();
+            let _ = inner.store.save_control(&control);
+            state.controls.insert(control.control_id.clone(), control);
+        }
+    }
     let payload = json!({
         "state": final_state,
         "error": record.error,
         "final_answer_chars": record.final_answer.as_ref().map(|a| a.chars().count()).unwrap_or(0),
+        "changed_files": record.changes.as_ref().map(|c| c.files.len()).unwrap_or(0),
     });
     let _ = append_event_locked(
         inner,
@@ -1684,10 +3467,88 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
         String,
         Option<u64>,
         RunOptions,
+        bool,
     );
     enum Step {
         Ready(Box<Prepared>),
         Failed(AgentError),
+    }
+    enum SlotDecision {
+        Admit,
+        Stop,
+        Wait,
+    }
+    // 并发槽位：全局上限；等待中的父任务（祖先链）不计入阻塞，防止父子任务互相占满槽位死锁。
+    let mut changes = {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        inner.changes.subscribe()
+    };
+    loop {
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let decision = {
+            let mut state = inner.state.lock().unwrap();
+            let Some(task) = state.tasks.get(&task_id).cloned() else {
+                return;
+            };
+            if state.closed || task.state.is_terminal() {
+                return;
+            }
+            if task.cancel_requested {
+                let _ = finish(
+                    &inner,
+                    &mut state,
+                    &task_id,
+                    TaskState::Cancelled,
+                    None,
+                    None,
+                );
+                SlotDecision::Stop
+            } else {
+                let mut ancestors = HashSet::new();
+                let mut cursor = task.parent_task_id.clone();
+                while let Some(parent) = cursor {
+                    if !ancestors.insert(parent.clone()) {
+                        break;
+                    }
+                    cursor = state
+                        .tasks
+                        .get(&parent)
+                        .and_then(|t| t.parent_task_id.clone());
+                }
+                let running_others = state
+                    .tasks
+                    .values()
+                    .filter(|t| {
+                        matches!(t.state, TaskState::Running | TaskState::WaitingApproval)
+                            && t.task_id != task_id
+                            && !ancestors.contains(&t.task_id)
+                    })
+                    .count() as u32;
+                if running_others < policy::max_concurrent_runs() {
+                    SlotDecision::Admit
+                } else {
+                    SlotDecision::Wait
+                }
+            }
+        };
+        match decision {
+            SlotDecision::Admit => break,
+            SlotDecision::Stop => return,
+            SlotDecision::Wait => {
+                tokio::select! {
+                    result = changes.changed() => {
+                        if result.is_err() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                }
+            }
+        }
     }
     let step = {
         let Some(inner) = weak.upgrade() else {
@@ -1712,24 +3573,40 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             .provider
             .canonical_id(&session.agent)
             .unwrap_or_else(|| session.agent.clone());
-        let options = RunOptions {
-            agent_id: canonical.clone(),
-            task_id: task_id.clone(),
-            thread_id: session.thread_id.clone(),
-            cwd: session.cwd.clone(),
-            model: task.model.clone().or_else(|| session.model.clone()),
-            provider: task.provider.clone().or_else(|| session.provider.clone()),
-            reasoning_effort: task
-                .reasoning_effort
-                .clone()
-                .or_else(|| session.reasoning_effort.clone()),
-            session_dir: inner
-                .data_dir
-                .join("agent-sessions")
-                .join(&canonical)
-                .join(&session.session_id),
-            depth: task.caller_depth.unwrap_or(0).saturating_add(1),
-        };
+        let options =
+            RunOptions {
+                agent_id: canonical.clone(),
+                task_id: task_id.clone(),
+                thread_id: session.thread_id.clone(),
+                cwd: session.cwd.clone(),
+                model: task.model.clone().or_else(|| session.model.clone()),
+                provider: task.provider.clone().or_else(|| session.provider.clone()),
+                reasoning_effort: task
+                    .reasoning_effort
+                    .clone()
+                    .or_else(|| session.reasoning_effort.clone()),
+                session_dir: inner
+                    .data_dir
+                    .join("agent-sessions")
+                    .join(&canonical)
+                    .join(&session.session_id),
+                depth: task.caller_depth.unwrap_or(0).saturating_add(1),
+                permission: task.permission,
+                approval_sink: Some(Arc::new(ServiceApprovalSink {
+                    weak: weak.clone(),
+                    task_id: task_id.clone(),
+                })),
+                caller_token: state.caller_tokens.get(&task_id).cloned(),
+                gateway_mcp: state.caller_tokens.get(&task_id).cloned().map(|token| {
+                    GatewayMcpBridge {
+                        executable: std::env::current_exe().unwrap_or_default(),
+                        db_dir: inner.data_dir.clone(),
+                        caller_task_id: task_id.clone(),
+                        caller_token: token,
+                    }
+                }),
+            };
+        let capture_baseline = task.workspace_id.is_some();
         match inner.provider.build_factory(&canonical, &options) {
             Ok(factory) => {
                 let existing = state
@@ -1744,20 +3621,40 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
                     task.prompt,
                     task.timeout_secs,
                     options,
+                    capture_baseline,
                 )))
             }
             Err(error) => Step::Failed(error),
         }
     };
-    let (factory, existing, cwd, thread, prompt, timeout_secs, options) = match step {
-        Step::Ready(prepared) => *prepared,
-        Step::Failed(error) => {
-            with_state(&weak, |inner, state| {
-                let _ = finish(inner, state, &task_id, TaskState::Failed, None, Some(error));
-            });
-            return;
+    let (factory, existing, cwd, thread, prompt, timeout_secs, options, capture_baseline) =
+        match step {
+            Step::Ready(prepared) => *prepared,
+            Step::Failed(error) => {
+                with_state(&weak, |inner, state| {
+                    let _ = finish(inner, state, &task_id, TaskState::Failed, None, Some(error));
+                });
+                maybe_schedule_followup(&weak, &task_id);
+                return;
+            }
+        };
+    // 执行前采集工作区基线（真实执行开始时，而非提交时）。
+    if capture_baseline {
+        let already_captured =
+            with_state(&weak, |_, state| state.baselines.contains_key(&task_id)).unwrap_or(true);
+        if !already_captured {
+            match workspace::capture_baseline(&cwd) {
+                Ok(baseline) => {
+                    with_state(&weak, |_, state| {
+                        state.baselines.insert(task_id.clone(), baseline);
+                    });
+                }
+                Err(e) => {
+                    tracing::warn!(task = %task_id, error = %e.message, "workspace baseline capture failed");
+                }
+            }
         }
-    };
+    }
     let work = execute(
         &weak, &task_id, factory, existing, cwd, thread, prompt, options,
     );
@@ -1825,6 +3722,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             }
         }
     });
+    maybe_schedule_followup(&weak, &task_id);
 }
 
 async fn update_identity_from_adapter(
@@ -2231,10 +4129,14 @@ mod tests {
             AgentDescriptor {
                 id: "test".into(),
                 name: "test".into(),
-                permissions: vec![PermissionMode::ReadOnly],
+                permissions: vec![PermissionMode::ReadOnly, PermissionMode::WorkspaceWrite],
                 supports_continuation: true,
                 supports_cancel: true,
-
+                capabilities: AgentCapabilities {
+                    read_only: true,
+                    workspace_write: true,
+                    ..Default::default()
+                },
                 ..Default::default()
             }
         }
@@ -3337,5 +5239,371 @@ mod tests {
         // 确认空闲之后再提交，必须被拒绝，不能被随后的停止打断。
         assert_eq!(service.run(request()).unwrap_err().code, ErrorCode::Closed);
         service.shutdown().await.unwrap();
+    }
+
+    fn write_request(cwd: &Path) -> RunRequest {
+        RunRequest {
+            agent: "test".into(),
+            cwd: cwd.to_path_buf(),
+            prompt: "implement the feature".into(),
+            permission: PermissionMode::WorkspaceWrite,
+            timeout_secs: None,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_write_lease_changes_and_release() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("existing.txt"), "before").unwrap();
+        let first = s.run(write_request(dir.path())).unwrap();
+        running(&s, &first.task_id).await;
+        // Same workspace: a second independent writer is rejected with workspace_busy.
+        let busy = s.run(write_request(dir.path())).unwrap_err();
+        assert_eq!(busy.code, ErrorCode::WorkspaceBusy);
+        assert!(busy.message.contains(&first.task_id));
+        // Concurrent read-only access to the same workspace remains allowed.
+        let reader = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "audit".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &reader.task_id).await;
+        // Simulate real edits made by the executing agent.
+        std::fs::write(dir.path().join("existing.txt"), "after").unwrap();
+        std::fs::write(dir.path().join("created.txt"), "new").unwrap();
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("done"));
+        let done = terminal(&s, &first.task_id).await;
+        assert_eq!(done.state, TaskState::Completed);
+        let changes = done
+            .changes
+            .as_ref()
+            .expect("changes report must be captured");
+        let paths: Vec<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"existing.txt"), "changes: {paths:?}");
+        assert!(paths.contains(&"created.txt"), "changes: {paths:?}");
+        f.adapters.lock().unwrap()[1].finish(TurnOutcome::Completed, Some("ok"));
+        let _ = terminal(&s, &reader.task_id).await;
+        // The lease is released after the writer reaches a terminal state.
+        let second = s.run(write_request(dir.path())).unwrap();
+        running(&s, &second.task_id).await;
+        s.cancel(&second.task_id).await.unwrap();
+        s.cancel(&reader.task_id).await.unwrap();
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn caller_token_controls_inheritance_recursion_and_task_tree() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "coordinate".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &parent.task_id).await;
+        let token = "caller-secret-token".to_string();
+        s.inner
+            .state
+            .lock()
+            .unwrap()
+            .caller_tokens
+            .insert(parent.task_id.clone(), token.clone());
+        let auth = CallerAuth {
+            task_id: parent.task_id.clone(),
+            token: token.clone(),
+        };
+        // A read-only parent cannot escalate a child to workspace_write through token auth.
+        let denied = s
+            .run_with_caller(write_request(dir.path()), Some(auth.clone()))
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        // Invalid caller token is rejected, not trusted from request parameters.
+        let bad = s
+            .run_with_caller(
+                RunRequest {
+                    agent: "test".into(),
+                    cwd: dir.path().to_path_buf(),
+                    prompt: "child".into(),
+                    ..Default::default()
+                },
+                Some(CallerAuth {
+                    task_id: parent.task_id.clone(),
+                    token: "wrong".into(),
+                }),
+            )
+            .unwrap_err();
+        assert_eq!(bad.code, ErrorCode::Unauthorized);
+        // A valid read-only delegation is recorded with lineage.
+        let child = s
+            .run_with_caller(
+                RunRequest {
+                    agent: "test".into(),
+                    cwd: dir.path().to_path_buf(),
+                    prompt: "child".into(),
+                    ..Default::default()
+                },
+                Some(auth),
+            )
+            .unwrap();
+        running(&s, &child.task_id).await;
+        let child_task = s.status(&child.task_id).unwrap();
+        assert_eq!(
+            child_task.parent_task_id.as_deref(),
+            Some(parent.task_id.as_str())
+        );
+        assert_eq!(
+            child_task.root_task_id.as_deref(),
+            Some(parent.task_id.as_str())
+        );
+        assert_eq!(child_task.delegation_depth, 1);
+        let tree = s.task_tree(&parent.task_id).unwrap();
+        assert_eq!(tree.tasks.len(), 2);
+        assert!(tree.tasks.iter().any(|n| n.task_id == child.task_id));
+        assert_eq!(
+            tree.budget.as_ref().unwrap().max_depth,
+            policy::DEFAULT_MAX_DEPTH
+        );
+        f.adapters.lock().unwrap()[1].finish(TurnOutcome::Completed, Some("child done"));
+        let _ = terminal(&s, &child.task_id).await;
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("parent done"));
+        let _ = terminal(&s, &parent.task_id).await;
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn approval_decisions_are_one_shot_expire_and_reject_acting_subtree() {
+        let (s, _f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let submission = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "run command".into(),
+                permission: PermissionMode::WorkspaceWrite,
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &submission.task_id).await;
+        let task = s.status(&submission.task_id).unwrap();
+        let make = |id: &str, expires: &str| ApprovalRequestRecord {
+            approval_id: id.into(),
+            root_task_id: task.task_id.clone(),
+            parent_task_id: None,
+            task_id: task.task_id.clone(),
+            session_id: task.session_id.clone(),
+            run_id: task.run_id.clone(),
+            agent_id: "test".into(),
+            caller_id: None,
+            workspace_id: task.workspace_id.clone(),
+            operation: "command_execution".into(),
+            requested_scope: "workspace_write".into(),
+            file_targets: vec![],
+            command_summary: Some("echo hi".into()),
+            description: "run a command in the workspace".into(),
+            risk_level: "high".into(),
+            created_at: now(),
+            expires_at: expires.into(),
+            status: ApprovalStatus::Pending,
+            decision: None,
+            decided_by: None,
+            decided_at: None,
+        };
+        let future = "2999-01-01T00:00:00+00:00";
+        let pending = make("ap-1", future);
+        s.inner.store.save_approval(&pending).unwrap();
+        s.inner
+            .state
+            .lock()
+            .unwrap()
+            .approvals
+            .insert(pending.approval_id.clone(), pending.clone());
+        // Acting task subtree (including the task itself) can never approve its own escalation.
+        let token = "own-token".to_string();
+        s.inner
+            .state
+            .lock()
+            .unwrap()
+            .caller_tokens
+            .insert(task.task_id.clone(), token.clone());
+        let denied = s
+            .respond_approval(
+                &ApprovalRespondRequest {
+                    approval_id: "ap-1".into(),
+                    decision: "allow_once".into(),
+                    responder: Some("self".into()),
+                },
+                Some(CallerAuth {
+                    task_id: task.task_id.clone(),
+                    token: token.clone(),
+                }),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        // A user-level caller can approve exactly once; replay is rejected.
+        let approved = s
+            .respond_approval(
+                &ApprovalRespondRequest {
+                    approval_id: "ap-1".into(),
+                    decision: "allow_once".into(),
+                    responder: Some("desktop".into()),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(approved.status, ApprovalStatus::AllowedOnce);
+        assert_eq!(approved.decision, Some(GatewayApprovalDecision::AllowOnce));
+        let replay = s
+            .respond_approval(
+                &ApprovalRespondRequest {
+                    approval_id: "ap-1".into(),
+                    decision: "deny".into(),
+                    responder: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(replay.code, ErrorCode::InvalidRequest);
+        // An expired request is rejected and marked expired.
+        let expired = make("ap-old", "2000-01-01T00:00:00+00:00");
+        s.inner.store.save_approval(&expired).unwrap();
+        s.inner
+            .state
+            .lock()
+            .unwrap()
+            .approvals
+            .insert(expired.approval_id.clone(), expired);
+        let out = s
+            .respond_approval(
+                &ApprovalRespondRequest {
+                    approval_id: "ap-old".into(),
+                    decision: "allow_once".into(),
+                    responder: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(out.code, ErrorCode::ApprovalExpired);
+        assert_eq!(
+            s.approval("ap-old").unwrap().status,
+            ApprovalStatus::Expired
+        );
+        s.cancel(&submission.task_id).await.unwrap();
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn steer_falls_back_to_follow_up_queue_in_the_same_session() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let first = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "main task".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &first.task_id).await;
+        // Fake adapter reports no native steer capability -> auto steer queues a follow-up.
+        let response = s
+            .steer(
+                SteerRequest {
+                    task_id: first.task_id.clone(),
+                    prompt: "also handle windows".into(),
+                    mode: SteerMode::Auto,
+                    request_id: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status, SteerStatus::Queued);
+        assert!(!response.native_steer);
+        assert_eq!(response.queued_followups, 1);
+        // Explicit native steer is refused honestly when unsupported.
+        let refused = s
+            .steer(
+                SteerRequest {
+                    task_id: first.task_id.clone(),
+                    prompt: "native only".into(),
+                    mode: SteerMode::Steer,
+                    request_id: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::UnsupportedCapability);
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("first done"));
+        let _ = terminal(&s, &first.task_id).await;
+        // The queued follow-up becomes a new task on the same Gateway session.
+        let follow_id = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let tasks = s.tasks(&TaskQuery::default()).tasks;
+                if let Some(next) = tasks.iter().find(|t| t.task_id != first.task_id) {
+                    break next.task_id.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let follow = s.status(&follow_id).unwrap();
+        assert_eq!(follow.session_id, first.session_id);
+        assert_eq!(follow.prompt, "also handle windows");
+        running(&s, &follow.task_id).await;
+        f.adapters.lock().unwrap()[1].finish(TurnOutcome::Completed, Some("follow-up done"));
+        let done = terminal(&s, &follow.task_id).await;
+        assert_eq!(done.state, TaskState::Completed);
+        assert_eq!(done.session_id, first.session_id);
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn continue_cannot_change_permission_in_place() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let task = s.run(write_request(dir.path())).unwrap();
+        running(&s, &task.task_id).await;
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("done"));
+        let _ = terminal(&s, &task.task_id).await;
+        let down = s
+            .continue_session(ContinueRequest {
+                session_id: task.session_id.clone(),
+                prompt: "continue".into(),
+                permission: Some(PermissionMode::ReadOnly),
+                timeout_secs: None,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(down.code, ErrorCode::PermissionDenied);
+        let same = s
+            .continue_session(ContinueRequest {
+                session_id: task.session_id.clone(),
+                prompt: "continue".into(),
+                permission: Some(PermissionMode::WorkspaceWrite),
+                timeout_secs: None,
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &same.task_id).await;
+        assert_eq!(
+            s.status(&same.task_id).unwrap().permission,
+            PermissionMode::WorkspaceWrite
+        );
+        s.cancel(&same.task_id).await.unwrap();
+        s.shutdown().await.unwrap();
     }
 }

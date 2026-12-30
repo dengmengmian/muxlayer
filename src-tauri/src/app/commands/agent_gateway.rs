@@ -139,6 +139,94 @@ pub async fn cancel_agent_gateway_task(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn run_agent_gateway_task(
+    request: management::AgentGatewayRunRequest,
+    state: State<'_, AppState>,
+) -> Result<management::AgentGatewayTaskDetail, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::run_task(&dir, &cli, request).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn continue_agent_gateway_task(
+    session_id: String,
+    prompt: String,
+    permission: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<management::AgentGatewayTaskDetail, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::continue_task(&dir, &cli, session_id, prompt, permission).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn steer_agent_gateway_task(
+    task_id: String,
+    prompt: String,
+    mode: String,
+    state: State<'_, AppState>,
+) -> Result<management::AgentGatewaySteerResult, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::steer_task(&dir, &cli, task_id, prompt, mode).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_agent_gateway_approvals(
+    task_id: Option<String>,
+    status: Option<String>,
+) -> Result<Vec<crate::agent_gateway::ApprovalRequestRecord>, AppError> {
+    management::list_approvals(&data_dir()?, task_id, status).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn respond_agent_gateway_approval(
+    approval_id: String,
+    decision: String,
+    state: State<'_, AppState>,
+) -> Result<crate::agent_gateway::ApprovalRequestRecord, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::respond_approval(&dir, &cli, approval_id, decision).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_agent_gateway_task_tree(
+    root_task_id: String,
+    state: State<'_, AppState>,
+) -> Result<crate::agent_gateway::TaskTreeResponse, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::task_tree(&dir, &cli, root_task_id).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_agent_gateway_task_events(
+    task_id: String,
+    after_seq: u64,
+    limit: u32,
+    state: State<'_, AppState>,
+) -> Result<management::AgentGatewayEvents, AppError> {
+    let dir = data_dir()?;
+    let serve = management::load_serve_setting(&state.db)?;
+    let cli = management::probe_serve(serve.as_deref()).await;
+    management::task_events(&dir, &cli, task_id, after_seq, limit).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn configure_agent_gateway_mcp(
     client: String,
     confirmed: bool,

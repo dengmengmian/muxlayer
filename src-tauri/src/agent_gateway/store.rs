@@ -74,6 +74,28 @@ pub trait TaskStore: Send + Sync {
         let _ = records;
         Ok(())
     }
+    // ---- R1 追加能力：审批 / 控制输入 / Workspace Lease ----
+    fn save_approval(&self, approval: &ApprovalRequestRecord) -> Result<(), AgentError> {
+        let _ = approval;
+        Ok(())
+    }
+    fn approvals(&self) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn save_control(&self, control: &ControlRecord) -> Result<(), AgentError> {
+        let _ = control;
+        Ok(())
+    }
+    fn controls(&self) -> Result<Vec<ControlRecord>, AgentError> {
+        Ok(Vec::new())
+    }
+    fn save_lease(&self, lease: &WorkspaceLeaseRecord) -> Result<(), AgentError> {
+        let _ = lease;
+        Ok(())
+    }
+    fn leases(&self) -> Result<Vec<WorkspaceLeaseRecord>, AgentError> {
+        Ok(Vec::new())
+    }
 }
 
 fn now() -> String {
@@ -85,18 +107,11 @@ fn store_error(what: &str, e: impl std::fmt::Display) -> AgentError {
 }
 
 fn mode_str(mode: PermissionMode) -> &'static str {
-    match mode {
-        PermissionMode::ReadOnly => "read_only",
-        PermissionMode::Execute => "execute",
-    }
+    mode.as_str()
 }
 
 fn parse_mode(raw: &str) -> Result<PermissionMode, AgentError> {
-    Ok(match raw {
-        "read_only" => PermissionMode::ReadOnly,
-        "execute" => PermissionMode::Execute,
-        other => return Err(store_error("session mode", format!("unknown {other}"))),
-    })
+    PermissionMode::parse(raw).ok_or_else(|| store_error("session mode", format!("unknown {raw}")))
 }
 
 fn state_str(state: TaskState) -> &'static str {
@@ -107,6 +122,7 @@ fn state_str(state: TaskState) -> &'static str {
         TaskState::Failed => "failed",
         TaskState::Cancelled => "cancelled",
         TaskState::Interrupted => "interrupted",
+        TaskState::WaitingApproval => "waiting_approval",
     }
 }
 
@@ -118,6 +134,7 @@ fn parse_state(raw: &str) -> Result<TaskState, AgentError> {
         "failed" => TaskState::Failed,
         "cancelled" => TaskState::Cancelled,
         "interrupted" => TaskState::Interrupted,
+        "waiting_approval" => TaskState::WaitingApproval,
         other => return Err(store_error("task status", format!("unknown {other}"))),
     })
 }
@@ -153,6 +170,28 @@ fn decode_error(raw: Option<String>) -> Result<Option<AgentError>, AgentError> {
     }
 }
 
+fn encode_optional_json<T: serde::Serialize>(
+    value: &Option<T>,
+) -> Result<Option<String>, AgentError> {
+    match value {
+        Some(value) => serde_json::to_string(value)
+            .map(Some)
+            .map_err(|e| store_error("encode json", e)),
+        None => Ok(None),
+    }
+}
+
+fn decode_optional_json<T: serde::de::DeserializeOwned>(
+    raw: Option<String>,
+) -> Result<Option<T>, AgentError> {
+    match raw {
+        Some(raw) if !raw.is_empty() => {
+            serde_json::from_str(&raw).map_err(|e| store_error("decode json", e))
+        }
+        _ => Ok(None),
+    }
+}
+
 fn encode_identity(identity: &Option<IdentityRecord>) -> Result<Option<String>, AgentError> {
     match identity {
         Some(identity) => serde_json::to_string(identity)
@@ -176,14 +215,20 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
     let error_json = encode_error(&task.error)?;
     let events_json = encode_events(&task.events)?;
     let identity_json = encode_identity(&task.identity)?;
+    let budget_json = encode_optional_json(&task.budget)?;
+    let changes_json = encode_optional_json(&task.changes)?;
     let updated = now();
     if insert {
         conn.execute(
             "INSERT INTO agent_tasks (task_id, session_id, provider_turn_id, status, prompt,
                  final_answer, error_json, events_json, cancel_requested, created_at, updated_at,
                  completed_at, started_at, timeout_secs, run_id, request_id, profile_id, model,
-                 provider, reasoning_effort, caller, caller_depth, identity_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+                 provider, reasoning_effort, caller, caller_depth, identity_json,
+                 permission, root_task_id, parent_task_id, delegation_depth, workspace_id,
+                 workspace_mode, worktree_path, worktree_branch, base_commit, base_tree,
+                 budget_json, changes_json)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,
+                     ?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
             params![
                 task.task_id,
                 task.session_id,
@@ -208,6 +253,18 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 task.caller,
                 task.caller_depth.map(|d| d as i64),
                 identity_json,
+                task.permission.as_str(),
+                task.root_task_id,
+                task.parent_task_id,
+                task.delegation_depth as i64,
+                task.workspace_id,
+                task.workspace_mode.as_str(),
+                task.worktree_path,
+                task.worktree_branch,
+                task.base_commit,
+                task.base_tree,
+                budget_json,
+                changes_json,
             ],
         )
         .map_err(|e| store_error("insert task", e))?;
@@ -217,7 +274,10 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                  error_json=?6, events_json=?7, cancel_requested=?8, updated_at=?9, completed_at=?10,
                  started_at=?11, timeout_secs=?12, run_id=?13, request_id=?14, profile_id=?15,
                  model=?16, provider=?17, reasoning_effort=?18, caller=?19, caller_depth=?20,
-                 identity_json=?21
+                 identity_json=?21, permission=?22, root_task_id=?23, parent_task_id=?24,
+                 delegation_depth=?25, workspace_id=?26, workspace_mode=?27, worktree_path=?28,
+                 worktree_branch=?29, base_commit=?30, base_tree=?31, budget_json=?32,
+                 changes_json=?33
              WHERE task_id=?1",
             params![
                 task.task_id,
@@ -241,6 +301,18 @@ fn write_task(conn: &Connection, task: &TaskRecord, insert: bool) -> Result<(), 
                 task.caller,
                 task.caller_depth.map(|d| d as i64),
                 identity_json,
+                task.permission.as_str(),
+                task.root_task_id,
+                task.parent_task_id,
+                task.delegation_depth as i64,
+                task.workspace_id,
+                task.workspace_mode.as_str(),
+                task.worktree_path,
+                task.worktree_branch,
+                task.base_commit,
+                task.base_tree,
+                budget_json,
+                changes_json,
             ],
         )
         .map_err(|e| store_error("update task", e))?;
@@ -259,8 +331,8 @@ fn write_session(
         conn.execute(
             "INSERT INTO agent_sessions (session_id, agent, provider_session_id, cwd, mode,
                  active_task_id, created_at, updated_at, installation_id, adapter_id, profile_id,
-                 model, provider, reasoning_effort)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                 model, provider, reasoning_effort, workspace_id, workspace_mode)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",
             params![
                 session.session_id,
                 session.agent,
@@ -276,6 +348,8 @@ fn write_session(
                 session.model,
                 session.provider,
                 session.reasoning_effort,
+                session.workspace_id,
+                session.workspace_mode.as_str(),
             ],
         )
         .map_err(|e| store_error("insert session", e))?;
@@ -283,7 +357,7 @@ fn write_session(
         conn.execute(
             "UPDATE agent_sessions SET agent=?2, provider_session_id=?3, cwd=?4, mode=?5,
                  active_task_id=?6, updated_at=?7, installation_id=?8, adapter_id=?9, profile_id=?10,
-                 model=?11, provider=?12, reasoning_effort=?13
+                 model=?11, provider=?12, reasoning_effort=?13, workspace_id=?14, workspace_mode=?15
              WHERE session_id=?1",
             params![
                 session.session_id,
@@ -299,6 +373,8 @@ fn write_session(
                 session.model,
                 session.provider,
                 session.reasoning_effort,
+                session.workspace_id,
+                session.workspace_mode.as_str(),
             ],
         )
         .map_err(|e| store_error("update session", e))?;
@@ -309,6 +385,7 @@ fn write_session(
 fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     let cwd: String = row.get("cwd")?;
     let mode: String = row.get("mode")?;
+    let workspace_mode: Option<String> = added_column(row, "workspace_mode")?;
     Ok(SessionRecord {
         session_id: row.get("session_id")?,
         agent: row.get("agent")?,
@@ -321,8 +398,14 @@ fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         installation_id: added_column(row, "installation_id")?,
         adapter_id: added_column(row, "adapter_id")?,
         profile_id: added_column(row, "profile_id")?,
-
-        ..Default::default()
+        model: added_column(row, "model")?,
+        provider: added_column(row, "provider")?,
+        reasoning_effort: added_column(row, "reasoning_effort")?,
+        workspace_id: added_column(row, "workspace_id")?,
+        workspace_mode: workspace_mode
+            .as_deref()
+            .and_then(WorkspaceMode::parse)
+            .unwrap_or_default(),
     })
 }
 
@@ -456,6 +539,25 @@ fn read_task(row: &rusqlite::Row<'_>, thread_id: Option<String>) -> rusqlite::Re
         caller: added_column(row, "caller")?,
         caller_depth: added_column::<i64>(row, "caller_depth")?.map(|d| d.max(0) as u32),
         identity: decode_identity(added_column(row, "identity_json")?).map_err(to_sql_error)?,
+        permission: added_column::<String>(row, "permission")?
+            .and_then(|raw| PermissionMode::parse(&raw))
+            .unwrap_or_default(),
+        root_task_id: added_column(row, "root_task_id")?,
+        parent_task_id: added_column(row, "parent_task_id")?,
+        delegation_depth: added_column::<i64>(row, "delegation_depth")?
+            .map(|d| d.max(0) as u32)
+            .unwrap_or(0),
+        workspace_id: added_column(row, "workspace_id")?,
+        workspace_mode: added_column::<String>(row, "workspace_mode")?
+            .as_deref()
+            .and_then(WorkspaceMode::parse)
+            .unwrap_or_default(),
+        worktree_path: added_column(row, "worktree_path")?,
+        worktree_branch: added_column(row, "worktree_branch")?,
+        base_commit: added_column(row, "base_commit")?,
+        base_tree: added_column(row, "base_tree")?,
+        budget: decode_optional_json(added_column(row, "budget_json")?).map_err(to_sql_error)?,
+        changes: decode_optional_json(added_column(row, "changes_json")?).map_err(to_sql_error)?,
     })
 }
 
@@ -839,6 +941,246 @@ impl TaskStore for SqliteStore {
         tx.commit()
             .map_err(|e| store_error("commit discovery cache tx", e))
     }
+
+    fn save_approval(&self, approval: &ApprovalRequestRecord) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        let file_targets =
+            serde_json::to_string(&approval.file_targets).unwrap_or_else(|_| "[]".into());
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_approvals
+                (approval_id, root_task_id, parent_task_id, task_id, session_id, run_id,
+                 agent_id, caller_id, workspace_id, operation, requested_scope,
+                 file_targets_json, command_summary, description, risk_level, created_at,
+                 expires_at, status, decision, decided_by, decided_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22)",
+            params![
+                approval.approval_id,
+                approval.root_task_id,
+                approval.parent_task_id,
+                approval.task_id,
+                approval.session_id,
+                approval.run_id,
+                approval.agent_id,
+                approval.caller_id,
+                approval.workspace_id,
+                approval.operation,
+                approval.requested_scope,
+                file_targets,
+                approval.command_summary,
+                approval.description,
+                approval.risk_level,
+                approval.created_at,
+                approval.expires_at,
+                approval_status_str(approval.status),
+                approval.decision.map(GatewayApprovalDecision::as_str),
+                approval.decided_by,
+                approval.decided_at,
+                now(),
+            ],
+        )
+        .map_err(|e| store_error("save approval", e))?;
+        Ok(())
+    }
+
+    fn approvals(&self) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_approvals'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect approvals", e))?
+            .is_some();
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT * FROM agent_approvals ORDER BY created_at, rowid")
+            .map_err(|e| store_error("prepare approvals", e))?;
+        let rows = stmt
+            .query_map([], read_approval)
+            .map_err(|e| store_error("query approvals", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read approvals", e))
+    }
+
+    fn save_control(&self, control: &ControlRecord) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_controls
+                (control_id, task_id, session_id, mode, status, prompt, created_at, updated_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                control.control_id,
+                control.task_id,
+                control.session_id,
+                control.mode,
+                control.status,
+                control.prompt,
+                control.created_at,
+                control.updated_at,
+            ],
+        )
+        .map_err(|e| store_error("save control", e))?;
+        Ok(())
+    }
+
+    fn controls(&self) -> Result<Vec<ControlRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_controls'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect controls", e))?
+            .is_some();
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT * FROM agent_controls ORDER BY created_at, rowid")
+            .map_err(|e| store_error("prepare controls", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ControlRecord {
+                    control_id: row.get("control_id")?,
+                    task_id: row.get("task_id")?,
+                    session_id: row.get("session_id")?,
+                    mode: row.get("mode")?,
+                    status: row.get("status")?,
+                    prompt: row.get("prompt")?,
+                    created_at: row.get("created_at")?,
+                    updated_at: row.get("updated_at")?,
+                })
+            })
+            .map_err(|e| store_error("query controls", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read controls", e))
+    }
+
+    fn save_lease(&self, lease: &WorkspaceLeaseRecord) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT OR REPLACE INTO agent_workspace_leases
+                (lease_id, workspace_id, canonical_path, mode, owner_task_id, root_task_id,
+                 worktree_path, branch, created_at, renewed_at, expires_at, state)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            params![
+                lease.lease_id,
+                lease.workspace_id,
+                lease.canonical_path,
+                lease.mode,
+                lease.owner_task_id,
+                lease.root_task_id,
+                lease.worktree_path,
+                lease.branch,
+                lease.created_at,
+                lease.renewed_at,
+                lease.expires_at,
+                lease.state,
+            ],
+        )
+        .map_err(|e| store_error("save lease", e))?;
+        Ok(())
+    }
+
+    fn leases(&self) -> Result<Vec<WorkspaceLeaseRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_workspace_leases'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect leases", e))?
+            .is_some();
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare("SELECT * FROM agent_workspace_leases ORDER BY created_at, rowid")
+            .map_err(|e| store_error("prepare leases", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(WorkspaceLeaseRecord {
+                    lease_id: row.get("lease_id")?,
+                    workspace_id: row.get("workspace_id")?,
+                    canonical_path: row.get("canonical_path")?,
+                    mode: row.get("mode")?,
+                    owner_task_id: row.get("owner_task_id")?,
+                    root_task_id: row.get("root_task_id")?,
+                    worktree_path: row.get("worktree_path")?,
+                    branch: row.get("branch")?,
+                    created_at: row.get("created_at")?,
+                    renewed_at: row.get("renewed_at")?,
+                    expires_at: row.get("expires_at")?,
+                    state: row.get("state")?,
+                })
+            })
+            .map_err(|e| store_error("query leases", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read leases", e))
+    }
+}
+
+fn approval_status_str(status: ApprovalStatus) -> &'static str {
+    match status {
+        ApprovalStatus::Pending => "pending",
+        ApprovalStatus::AllowedOnce => "allowed_once",
+        ApprovalStatus::AllowedTask => "allowed_task",
+        ApprovalStatus::Denied => "denied",
+        ApprovalStatus::Cancelled => "cancelled",
+        ApprovalStatus::Expired => "expired",
+    }
+}
+
+fn parse_approval_status(raw: &str) -> Option<ApprovalStatus> {
+    Some(match raw {
+        "pending" => ApprovalStatus::Pending,
+        "allowed_once" => ApprovalStatus::AllowedOnce,
+        "allowed_task" => ApprovalStatus::AllowedTask,
+        "denied" => ApprovalStatus::Denied,
+        "cancelled" => ApprovalStatus::Cancelled,
+        "expired" => ApprovalStatus::Expired,
+        _ => return None,
+    })
+}
+
+fn read_approval(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalRequestRecord> {
+    let file_targets_json: String = row.get("file_targets_json")?;
+    let file_targets = serde_json::from_str(&file_targets_json).unwrap_or_default();
+    let status_raw: String = row.get("status")?;
+    let decision_raw: Option<String> = row.get("decision")?;
+    Ok(ApprovalRequestRecord {
+        approval_id: row.get("approval_id")?,
+        root_task_id: row.get("root_task_id")?,
+        parent_task_id: row.get("parent_task_id")?,
+        task_id: row.get("task_id")?,
+        session_id: row.get("session_id")?,
+        run_id: row.get("run_id")?,
+        agent_id: row.get("agent_id")?,
+        caller_id: row.get("caller_id")?,
+        workspace_id: row.get("workspace_id")?,
+        operation: row.get("operation")?,
+        requested_scope: row.get("requested_scope")?,
+        file_targets,
+        command_summary: row.get("command_summary")?,
+        description: row.get("description")?,
+        risk_level: row.get("risk_level")?,
+        created_at: row.get("created_at")?,
+        expires_at: row.get("expires_at")?,
+        status: parse_approval_status(&status_raw).unwrap_or_default(),
+        decision: decision_raw
+            .as_deref()
+            .and_then(GatewayApprovalDecision::parse),
+        decided_by: row.get("decided_by")?,
+        decided_at: row.get("decided_at")?,
+    })
 }
 
 fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentEventRecord> {
@@ -868,6 +1210,9 @@ pub struct MemoryStore {
     requests: Mutex<HashMap<String, RequestRecord>>,
     registry_states: Mutex<HashMap<String, RegistryAgentState>>,
     discovery_cache: Mutex<HashMap<String, DiscoveryCacheRecord>>,
+    approvals: Mutex<HashMap<String, ApprovalRequestRecord>>,
+    controls: Mutex<HashMap<String, ControlRecord>>,
+    leases: Mutex<HashMap<String, WorkspaceLeaseRecord>>,
 }
 
 impl MemoryStore {
@@ -1018,6 +1363,46 @@ impl TaskStore for MemoryStore {
             .unwrap()
             .insert(state.agent_id.clone(), state.clone());
         Ok(())
+    }
+
+    fn save_approval(&self, approval: &ApprovalRequestRecord) -> Result<(), AgentError> {
+        self.approvals
+            .lock()
+            .unwrap()
+            .insert(approval.approval_id.clone(), approval.clone());
+        Ok(())
+    }
+
+    fn approvals(&self) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        let mut values: Vec<_> = self.approvals.lock().unwrap().values().cloned().collect();
+        values.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(values)
+    }
+
+    fn save_control(&self, control: &ControlRecord) -> Result<(), AgentError> {
+        self.controls
+            .lock()
+            .unwrap()
+            .insert(control.control_id.clone(), control.clone());
+        Ok(())
+    }
+
+    fn controls(&self) -> Result<Vec<ControlRecord>, AgentError> {
+        let mut values: Vec<_> = self.controls.lock().unwrap().values().cloned().collect();
+        values.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(values)
+    }
+
+    fn save_lease(&self, lease: &WorkspaceLeaseRecord) -> Result<(), AgentError> {
+        self.leases
+            .lock()
+            .unwrap()
+            .insert(lease.lease_id.clone(), lease.clone());
+        Ok(())
+    }
+
+    fn leases(&self) -> Result<Vec<WorkspaceLeaseRecord>, AgentError> {
+        Ok(self.leases.lock().unwrap().values().cloned().collect())
     }
 
     fn discovery_cache(&self) -> Result<Vec<DiscoveryCacheRecord>, AgentError> {

@@ -15,8 +15,10 @@ import { useI18n } from "@/lib/i18n";
 import { usePolling } from "@/lib/usePolling";
 import { useAgentGateway } from "@/store/agentGateway";
 import type { AgentGatewayAgentStatus } from "@/lib/bindings";
+import { ApprovalsPanel } from "./agents/ApprovalsPanel";
 import { HostIntegrations } from "./agents/Hosts";
 import { ManifestDialog } from "./agents/ManifestDialog";
+import { NewTaskDialog } from "./agents/NewTaskDialog";
 import { agentErrorText, isReady } from "./agents/model";
 import { PathDialog, type PathTarget } from "./agents/PathDialog";
 import { AgentRow, openPage } from "./agents/Rows";
@@ -40,6 +42,7 @@ export function AgentGateway() {
   const [ask, confirmDialog] = useConfirm();
   const [path, setPath] = useState<PathTarget | null>(null);
   const [manifestOpen, setManifestOpen] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
 
   useEffect(() => {
     void detect();
@@ -52,6 +55,9 @@ export function AgentGateway() {
       <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
         {t("agents.external")}
       </h2>
+      <Button kind="primary" onClick={() => setNewTaskOpen(true)}>
+        {t("agents.new_task")}
+      </Button>
       <Button onClick={() => setManifestOpen(true)}>
         {t("agents.import_manifest")}
       </Button>
@@ -240,6 +246,8 @@ export function AgentGateway() {
             onChanged={() => void detect()}
           />
 
+          <ApprovalsPanel />
+
           <TryIt agents={ready.length > 0 ? ready : agents} />
           <TaskList
             agentName={agentName}
@@ -254,6 +262,12 @@ export function AgentGateway() {
           taskId={opened.task}
           agentName={
             params.has("by") ? agentName(params.get("by") ?? "") : null
+          }
+          onSelectTask={(nextTask) =>
+            open({
+              task: nextTask,
+              ...(params.has("by") ? { by: params.get("by") ?? "" } : {}),
+            })
           }
           onClose={close}
         />
@@ -278,6 +292,16 @@ export function AgentGateway() {
       {path && <PathDialog target={path} onClose={() => setPath(null)} />}
       {manifestOpen && (
         <ManifestDialog onClose={() => setManifestOpen(false)} />
+      )}
+      {newTaskOpen && (
+        <NewTaskDialog
+          agents={agents}
+          onCreated={(created) => {
+            void detect();
+            open({ task: created.task_id });
+          }}
+          onClose={() => setNewTaskOpen(false)}
+        />
       )}
       {confirmDialog}
     </div>

@@ -1,5 +1,6 @@
 //! Serializable records form the future storage boundary; this module performs no persistence.
 use serde::{Deserialize, Serialize};
+use serde_json::Map;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -54,6 +55,10 @@ pub enum ErrorCode {
     VersionMismatch,
     UnsupportedPlatform,
     BinaryMissing,
+    // ---- R1：workspace write / 审批 / 预算（只增不改）----
+    WorkspaceBusy,
+    ApprovalExpired,
+    BudgetExceeded,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
 pub struct AgentError {
@@ -105,6 +110,9 @@ impl ErrorCode {
             Self::VersionMismatch => "version_mismatch",
             Self::UnsupportedPlatform => "unsupported_platform",
             Self::BinaryMissing => "binary_missing",
+            Self::WorkspaceBusy => "workspace_busy",
+            Self::ApprovalExpired => "approval_expired",
+            Self::BudgetExceeded => "budget_exceeded",
         }
     }
 }
@@ -136,7 +144,30 @@ impl std::error::Error for AgentError {}
 pub enum PermissionMode {
     #[default]
     ReadOnly,
+    /// 授权工作区内的写操作（文件编辑 + 受控命令执行）。不等同 full access。
+    WorkspaceWrite,
+    /// 历史遗留值：R0 起即被拒绝，仅为旧数据可读保留。
     Execute,
+}
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::WorkspaceWrite => "workspace_write",
+            Self::Execute => "execute",
+        }
+    }
+    pub fn can_write(self) -> bool {
+        matches!(self, Self::WorkspaceWrite)
+    }
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "read_only" => Some(Self::ReadOnly),
+            "workspace_write" => Some(Self::WorkspaceWrite),
+            "execute" => Some(Self::Execute),
+            _ => None,
+        }
+    }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
 #[serde(rename_all = "snake_case")]
@@ -148,10 +179,12 @@ pub enum TaskState {
     Failed,
     Cancelled,
     Interrupted,
+    /// 任务在等待用户审批一项操作（非终态）。
+    WaitingApproval,
 }
 impl TaskState {
     pub fn is_terminal(self) -> bool {
-        !matches!(self, Self::Queued | Self::Running)
+        !matches!(self, Self::Queued | Self::Running | Self::WaitingApproval)
     }
 }
 /// 对外暴露的有效能力。只有 Adapter 协商/观测 + Gateway 策略交集后才置 true。
@@ -174,6 +207,8 @@ pub struct AgentCapabilities {
     pub background_execution: bool,
     pub permission_request: bool,
     pub workspace_write: bool,
+    /// Gateway 运行中追加的 follow-up 队列（当前 Turn 结束后在同一原生 Session 执行）。
+    pub follow_up: bool,
 }
 
 impl AgentCapabilities {
@@ -200,6 +235,7 @@ impl AgentCapabilities {
         add(self.background_execution, "background_execution");
         add(self.permission_request, "permission_request");
         add(self.workspace_write, "workspace_write");
+        add(self.follow_up, "follow_up");
         names
     }
 }
@@ -293,7 +329,7 @@ pub struct IdentityReport {
 }
 
 /// 每次任务提交时由 Gateway 计算并传给 Adapter 的非敏感运行参数。
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct RunOptions {
     pub agent_id: String,
     pub task_id: String,
@@ -306,6 +342,466 @@ pub struct RunOptions {
     pub session_dir: PathBuf,
     /// 本次任务由哪个 Agent 触发（仅作递归深度/观测，不作授权）。
     pub depth: u32,
+    /// 本次任务的有效权限。默认只读；workspace_write 需要 Adapter 真实实现。
+    pub permission: PermissionMode,
+    /// 审批回调：Adapter 遇到需要用户决定的操作时调用（非只读模式）。
+    pub approval_sink: Option<Arc<dyn ApprovalSink>>,
+    /// 本任务签发的 scoped caller token（注入给子 Agent 的 MCP/CLI，用于血缘与权限继承）。
+    pub caller_token: Option<String>,
+    /// 受控 Gateway MCP 桥：仅暴露 MuxLayer Gateway 自己的 mcp-agent 服务，
+    /// 凭据通过 env 注入，使被委派的 Agent 可以继续受控委派（任务树/预算/权限继承）。
+    pub gateway_mcp: Option<GatewayMcpBridge>,
+}
+
+/// 注入给子 Agent 的受控 Gateway MCP 启动配置（不含用户任意 MCP）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GatewayMcpBridge {
+    pub executable: PathBuf,
+    pub db_dir: PathBuf,
+    pub caller_task_id: String,
+    pub caller_token: String,
+}
+
+/// Gateway MCP 工具名（与 mcp.rs 的 tools() 保持一致）。
+pub const GATEWAY_MCP_TOOL_NAMES: [&str; 12] = [
+    "agent_list",
+    "agent_run",
+    "agent_continue",
+    "agent_wait",
+    "agent_status",
+    "agent_cancel",
+    "agent_steer",
+    "agent_events",
+    "agent_result",
+    "agent_changes",
+    "agent_sessions",
+    "agent_approval",
+];
+
+impl GatewayMcpBridge {
+    /// Claude / Pi 风格 inline JSON 配置。
+    pub fn claude_mcp_config_json(&self) -> String {
+        let mut mcp = Map::new();
+        mcp.insert(
+            "command".into(),
+            serde_json::json!(self.executable.to_string_lossy()),
+        );
+        mcp.insert(
+            "args".into(),
+            serde_json::json!(["--db-path", self.db_dir.to_string_lossy(), "mcp-agent"]),
+        );
+        mcp.insert(
+            "env".into(),
+            serde_json::json!({
+                "MUXLAYER_CALLER_TASK_ID": self.caller_task_id,
+                "MUXLAYER_CALLER_TOKEN": self.caller_token,
+                "MUXLAYER_AGENT_TASK_ID": self.caller_task_id,
+            }),
+        );
+        serde_json::json!({ "mcpServers": { "muxlayer": mcp } }).to_string()
+    }
+
+    pub fn allowed_mcp_tool_names(&self) -> Vec<String> {
+        GATEWAY_MCP_TOOL_NAMES
+            .iter()
+            .map(|name| format!("mcp__muxlayer__{name}"))
+            .collect()
+    }
+}
+impl std::fmt::Debug for RunOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunOptions")
+            .field("agent_id", &self.agent_id)
+            .field("task_id", &self.task_id)
+            .field("permission", &self.permission)
+            .field("cwd", &self.cwd)
+            .finish()
+    }
+}
+
+/// Adapter 上报的一项需要审批的操作（Adapter 无关的统一形态）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ApprovalPrompt {
+    /// command_execution | file_change | permissions | other
+    pub operation: String,
+    pub description: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub file_targets: Vec<String>,
+    #[serde(default)]
+    pub risk_level: String,
+    #[serde(default)]
+    pub requested_scope: String,
+    #[serde(default)]
+    pub raw: serde_json::Value,
+    #[serde(default)]
+    pub native_request_id: Option<String>,
+}
+
+/// 审批回调接口：由 Service 实现并传给 Adapter。
+pub trait ApprovalSink: Send + Sync {
+    fn request(
+        &self,
+        prompt: ApprovalPrompt,
+    ) -> BoxFuture<'_, Result<GatewayApprovalDecision, AgentError>>;
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GatewayApprovalDecision {
+    AllowOnce,
+    AllowWithinTask,
+    Deny,
+    CancelTask,
+}
+impl GatewayApprovalDecision {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "allow_once" => Some(Self::AllowOnce),
+            "allow_within_task" | "allow_task" => Some(Self::AllowWithinTask),
+            "deny" => Some(Self::Deny),
+            "cancel_task" => Some(Self::CancelTask),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AllowOnce => "allow_once",
+            Self::AllowWithinTask => "allow_within_task",
+            Self::Deny => "deny",
+            Self::CancelTask => "cancel_task",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    #[default]
+    Pending,
+    AllowedOnce,
+    AllowedTask,
+    Denied,
+    Cancelled,
+    Expired,
+}
+impl ApprovalStatus {
+    pub fn is_pending(self) -> bool {
+        matches!(self, Self::Pending)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct ApprovalRequestRecord {
+    pub approval_id: String,
+    pub root_task_id: String,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    pub task_id: String,
+    pub session_id: String,
+    pub run_id: String,
+    pub agent_id: String,
+    #[serde(default)]
+    pub caller_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub operation: String,
+    pub requested_scope: String,
+    #[serde(default)]
+    pub file_targets: Vec<String>,
+    #[serde(default)]
+    pub command_summary: Option<String>,
+    #[serde(default)]
+    pub description: String,
+    pub risk_level: String,
+    pub created_at: String,
+    pub expires_at: String,
+    #[serde(default)]
+    pub status: ApprovalStatus,
+    #[serde(default)]
+    pub decision: Option<GatewayApprovalDecision>,
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    #[serde(default)]
+    pub decided_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalRespondRequest {
+    pub approval_id: String,
+    pub decision: String,
+    #[serde(default)]
+    pub responder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalListQuery {
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub status: Option<ApprovalStatus>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
+    #[default]
+    Current,
+    IsolatedWorktree,
+}
+impl WorkspaceMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "current" | "current_directory" => Some(Self::Current),
+            "isolated_worktree" | "worktree" | "isolated-worktree" => Some(Self::IsolatedWorktree),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::IsolatedWorktree => "isolated_worktree",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerMode {
+    /// 优先原生 Steer，不支持时进入 follow-up 队列。
+    #[default]
+    Auto,
+    /// 只做原生运行中 Steer；不支持则明确报错，不排队。
+    Steer,
+    /// 不尝试原生 Steer，直接排入当前 Turn 结束后的下一轮。
+    FollowUp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+#[serde(rename_all = "snake_case")]
+pub enum SteerStatus {
+    Accepted,
+    Queued,
+    Delivered,
+    Applied,
+    Rejected,
+    Expired,
+    Cancelled,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerRequest {
+    pub task_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub mode: SteerMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SteerResponse {
+    pub control_id: String,
+    pub task_id: String,
+    pub status: SteerStatus,
+    /// true 仅表示原生 Steer 被 Adapter 接受（不代表已应用）。
+    pub native_steer: bool,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub queued_followups: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+pub struct WorkspaceIdentity {
+    pub workspace_id: String,
+    pub canonical_path: String,
+    pub is_git: bool,
+    #[serde(default)]
+    pub repository_id: Option<String>,
+    #[serde(default)]
+    pub git_common_dir: Option<String>,
+    #[serde(default)]
+    pub worktree_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub base_tree: Option<String>,
+    #[serde(default)]
+    pub dirty_state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct WorkspaceLeaseRecord {
+    pub lease_id: String,
+    pub workspace_id: String,
+    pub canonical_path: String,
+    /// shared_read | exclusive_write | isolated_worktree
+    pub mode: String,
+    pub owner_task_id: String,
+    #[serde(default)]
+    pub root_task_id: Option<String>,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub created_at: String,
+    pub renewed_at: String,
+    pub expires_at: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct WorktreeInfo {
+    pub path: String,
+    pub branch: String,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub dirty: Option<bool>,
+    #[serde(default)]
+    pub merged: Option<bool>,
+}
+
+/// 运行中控制输入（steer / follow-up）的持久化记录。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct ControlRecord {
+    pub control_id: String,
+    pub task_id: String,
+    pub session_id: String,
+    /// steer | follow_up
+    pub mode: String,
+    /// accepted | queued | delivered | applied | rejected | expired | cancelled | unsupported
+    pub status: String,
+    pub prompt: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, specta::Type)]
+pub struct ChangedFile {
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    /// added | modified | deleted | renamed | untracked
+    pub status: String,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct ChangesReport {
+    pub workspace: String,
+    #[serde(default)]
+    pub is_git: bool,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub base_tree: Option<String>,
+    #[serde(default)]
+    pub head_commit: Option<String>,
+    #[serde(default)]
+    pub base_dirty: bool,
+    #[serde(default)]
+    pub files: Vec<ChangedFile>,
+    #[serde(default)]
+    pub additions: u64,
+    #[serde(default)]
+    pub deletions: u64,
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    #[serde(default)]
+    pub diff: String,
+    #[serde(default)]
+    pub diff_truncated: bool,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub captured_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BudgetSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_depth: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_tasks: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_children: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct BudgetState {
+    pub max_depth: u32,
+    pub max_total_tasks: u32,
+    pub max_children: u32,
+    #[serde(default)]
+    pub root_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub deadline_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct BudgetUsage {
+    pub total_tasks: u32,
+    pub active_tasks: u32,
+    pub max_depth_used: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
+pub struct TaskTreeNode {
+    pub task_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    #[serde(default)]
+    pub root_task_id: Option<String>,
+    #[serde(default)]
+    pub delegation_depth: u32,
+    pub agent: String,
+    pub state: TaskState,
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    pub prompt_preview: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<AgentError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, specta::Type)]
+pub struct TaskTreeResponse {
+    pub root_task_id: String,
+    pub tasks: Vec<TaskTreeNode>,
+    #[serde(default)]
+    pub budget: Option<BudgetState>,
+    #[serde(default)]
+    pub usage: BudgetUsage,
 }
 
 /// ACP 客户端从 `initialize` 协商出的能力（供 Registry 计算 Effective 能力）。
@@ -368,6 +864,9 @@ pub struct AgentDescriptor {
     pub install_hint: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    /// 写权限的实际强制方式（os_sandbox / native_sandbox / agent_permission / ...）。
+    #[serde(default)]
+    pub write_enforcement: Option<String>,
 }
 
 impl Default for AgentDescriptor {
@@ -396,6 +895,7 @@ impl Default for AgentDescriptor {
             website: None,
             install_hint: None,
             error: None,
+            write_enforcement: None,
         }
     }
 }
@@ -426,6 +926,12 @@ pub struct RunRequest {
     /// 仅用于阻止无限递归；伪造它只能放宽自己的深度上限，不能提权。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_depth: Option<u32>,
+    /// R1：当前目录或隔离 Git Worktree。
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    /// R1：根任务预算上限（仅在没有调用方父任务时生效；子任务继承根预算）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<BudgetSpec>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContinueRequest {
@@ -439,6 +945,9 @@ pub struct ContinueRequest {
     pub caller: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_depth: Option<u32>,
+    /// 请求的权限上限（None = 沿用 Session 权限）。永远不能超过 Session 权限与调用方权限。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<PermissionMode>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Submission {
@@ -451,7 +960,7 @@ pub struct Submission {
     #[serde(default)]
     pub state: TaskState,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct TaskEvent {
     pub kind: String,
     pub message: String,
@@ -494,6 +1003,31 @@ pub struct TaskRecord {
     pub caller_depth: Option<u32>,
     #[serde(default)]
     pub identity: Option<IdentityRecord>,
+    // ---- R1 追加（全部有默认值，旧数据可读）----
+    #[serde(default)]
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub root_task_id: Option<String>,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    #[serde(default)]
+    pub delegation_depth: u32,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub base_commit: Option<String>,
+    #[serde(default)]
+    pub base_tree: Option<String>,
+    #[serde(default)]
+    pub budget: Option<BudgetState>,
+    #[serde(default)]
+    pub changes: Option<ChangesReport>,
 }
 
 /// 任务列表的查询条件。都不填就是全部，新的在前。
@@ -538,6 +1072,24 @@ pub struct TaskSummary {
     pub timeout_secs: Option<u32>,
     pub has_final_answer: bool,
     pub error: Option<AgentError>,
+    #[serde(default)]
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub root_task_id: Option<String>,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    #[serde(default)]
+    pub delegation_depth: u32,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub has_changes: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -572,6 +1124,18 @@ impl TaskSummary {
             timeout_secs: task.timeout_secs.map(|secs| secs as u32),
             has_final_answer: task.final_answer.is_some(),
             error: task.error.clone(),
+            permission: task.permission,
+            root_task_id: task.root_task_id.clone(),
+            parent_task_id: task.parent_task_id.clone(),
+            delegation_depth: task.delegation_depth,
+            workspace_id: task.workspace_id.clone(),
+            workspace_mode: task.workspace_mode,
+            worktree_path: task.worktree_path.clone(),
+            model: task.model.clone(),
+            has_changes: task
+                .changes
+                .as_ref()
+                .is_some_and(|changes| !changes.files.is_empty()),
         }
     }
 }
@@ -634,6 +1198,10 @@ pub struct SessionRecord {
     pub provider: Option<String>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnOutcome {
@@ -691,6 +1259,22 @@ pub trait AgentAdapter: Send + Sync {
     /// 服务据此更新持久化的原生 Session 映射；未实现/无变化返回 None。
     fn native_session_id(&self) -> BoxFuture<'_, Option<String>> {
         Box::pin(async { None })
+    }
+    /// 原生运行中 Steer。只有真实支持并且当前 Turn 仍可接收时返回 Ok；
+    /// 不支持/当前 Turn 已结束返回 UnsupportedCapability，不伪造成功。
+    fn steer<'a>(
+        &'a self,
+        thread_id: &'a str,
+        turn_id: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        let _ = (thread_id, turn_id, prompt);
+        Box::pin(async {
+            Err(AgentError::new(
+                ErrorCode::UnsupportedCapability,
+                "agent does not support native in-turn steer",
+            ))
+        })
     }
 }
 /// 服务重启后对账时，由 Adapter 通过官方协议查到的真实终局。

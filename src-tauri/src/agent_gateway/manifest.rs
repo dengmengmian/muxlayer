@@ -81,6 +81,9 @@ pub struct RunSection {
     /// variable (`model`, `provider`, `reasoning_effort`) is non-empty.
     #[serde(default)]
     pub args_when: BTreeMap<String, Vec<String>>,
+    /// 权限模式条件参数：`read_only` / `workspace_write` 各自追加的 argv。
+    #[serde(default)]
+    pub args_by_permission: BTreeMap<String, Vec<String>>,
     /// Graceful cancel signal for `interrupt`: only `sigint` is supported.
     #[serde(default)]
     pub cancel_signal: Option<String>,
@@ -117,6 +120,18 @@ pub struct OutputSection {
     /// events; other lines are still parsed for session/model/error fields.
     #[serde(default)]
     pub progress_events: Option<Vec<String>>,
+}
+
+/// 声明式 CLI 审批桥（R1 通用能力）：Agent 在 JSONL stdout 发出审批请求事件，
+/// Runner 通过 stdin 写回结构化决定。只支持 JSONL 输出 + 文件 Prompt 输入。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalsSection {
+    /// stdout 事件名（匹配 output.event 提取到的名称）。
+    pub request_event: String,
+    /// 写回 stdin 的 JSON 行 `type` 字段（默认 `approval_response`）。
+    #[serde(default)]
+    pub response_event: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -226,6 +241,8 @@ pub struct AgentManifest {
     pub limits: LimitsSection,
     #[serde(default)]
     pub capabilities: Option<HintCapabilities>,
+    #[serde(default)]
+    pub approvals: Option<ApprovalsSection>,
 }
 
 impl AgentManifest {
@@ -671,11 +688,11 @@ fn validate_discovery(
 }
 
 fn validate_hints(caps: &HintCapabilities) -> Result<(), ManifestError> {
-    // 仅提示性声明；不允许声明 workspace_write（R0 不支持写权限）。
-    if caps.workspace_write {
+    // R1：workspace_write 仅在 agent_native 执行边界下可用（写权限声明需真实强制手段）。
+    if caps.workspace_write && caps.permission_enforcement.as_deref() != Some("agent_native") {
         return Err(ManifestError::new(
             "capabilities.workspace_write",
-            "workspace_write is not supported in R0",
+            "workspace_write hint requires permission_enforcement = \"agent_native\"",
         ));
     }
     if let Some(enforcement) = &caps.permission_enforcement {
@@ -861,6 +878,49 @@ pub fn validate_manifest(m: &AgentManifest) -> Result<(), ManifestError> {
             ));
         }
     }
+    if let Some(approvals) = &m.approvals {
+        if m.protocol != "cli" {
+            return Err(ManifestError::new(
+                "approvals",
+                "[approvals] is only valid with protocol = \"cli\"",
+            ));
+        }
+        let bad_name = |value: &str| {
+            value.is_empty() || value.len() > 128 || value.contains('$') || value.contains('\n')
+        };
+        if bad_name(&approvals.request_event) {
+            return Err(ManifestError::new(
+                "approvals.request_event",
+                "request_event must be a plain event name",
+            ));
+        }
+        if approvals.response_event.as_deref().is_some_and(bad_name) {
+            return Err(ManifestError::new(
+                "approvals.response_event",
+                "response_event must be a plain event name",
+            ));
+        }
+        let output_jsonl = m
+            .output
+            .as_ref()
+            .is_some_and(|o| o.format == "jsonl" && o.event.is_some());
+        if !output_jsonl {
+            return Err(ManifestError::new(
+                "approvals",
+                "[approvals] requires output.format = \"jsonl\" with output.event",
+            ));
+        }
+        let run_uses_file = m
+            .run
+            .as_ref()
+            .is_some_and(|run| run.args.iter().any(|a| a.contains("{{prompt_file}}")));
+        if !run_uses_file {
+            return Err(ManifestError::new(
+                "approvals",
+                "[approvals] requires prompt input via {{prompt_file}} so stdin remains available for approval responses",
+            ));
+        }
+    }
     if let Some(discovery) = &m.discovery {
         validate_discovery(discovery, &m.command, true)?;
     }
@@ -906,10 +966,9 @@ fn validate_run_section(
             "input must be \"stdin\" or \"arg\"",
         ));
     }
+    allowed.push("prompt_file");
     if input == "arg" {
         allowed.push("prompt");
-    } else {
-        allowed.push("prompt_file");
     }
     if !is_run {
         allowed.push("session_id");
@@ -931,18 +990,33 @@ fn validate_run_section(
         }
     }
     if input == "arg" {
-        let prompt_positions: Vec<usize> = section
+        let uses_prompt = section.args.iter().any(|arg| arg.contains("{{prompt}}"));
+        let uses_prompt_file = section
             .args
             .iter()
-            .enumerate()
-            .filter(|(_, arg)| arg.contains("{{prompt}}"))
-            .map(|(i, _)| i)
-            .collect();
-        if prompt_positions.len() != 1 || prompt_positions[0] != section.args.len() - 1 {
+            .any(|arg| arg.contains("{{prompt_file}}"));
+        if uses_prompt && uses_prompt_file {
             return Err(ManifestError::new(
                 format!("{field}.args"),
-                "with input = \"arg\", {{prompt}} must appear exactly once as the last arg (the runner inserts `--` before it)",
+                "{{prompt}} and {{prompt_file}} cannot both be used in the same arg list",
             ));
+        }
+        if uses_prompt_file {
+            // 受保护的 Prompt 文件输入：内容不进入 argv。
+        } else {
+            let prompt_positions: Vec<usize> = section
+                .args
+                .iter()
+                .enumerate()
+                .filter(|(_, arg)| arg.contains("{{prompt}}"))
+                .map(|(i, _)| i)
+                .collect();
+            if prompt_positions.len() != 1 || prompt_positions[0] != section.args.len() - 1 {
+                return Err(ManifestError::new(
+                    format!("{field}.args"),
+                    "with input = \"arg\", {{prompt}} must appear exactly once as the last arg (the runner inserts `--` before it)",
+                ));
+            }
         }
         if !is_run && section.args.iter().any(|a| a.contains("{{session_id}}")) {
             // resume 需要 session_id，允许在 args 任意位置（包括 prompt 之前）
@@ -970,6 +1044,19 @@ fn validate_run_section(
             args,
             &conditional_allowed,
             &format!("{field}.args_when.{name}"),
+        )?;
+    }
+    for (permission, args) in &section.args_by_permission {
+        if !matches!(permission.as_str(), "read_only" | "workspace_write") {
+            return Err(ManifestError::new(
+                format!("{field}.args_by_permission"),
+                format!("permission key `{permission}` is not supported (allowed: read_only, workspace_write)"),
+            ));
+        }
+        validate_args(
+            args,
+            &allowed,
+            &format!("{field}.args_by_permission.{permission}"),
         )?;
     }
     if let Some(signal) = &section.cancel_signal {
@@ -1288,13 +1375,14 @@ pub fn version_satisfies(version: &str, required: &str) -> bool {
 pub fn parse_permission_names(names: &[String]) -> Vec<PermissionMode> {
     let mut modes = Vec::new();
     for name in names {
-        // R0 不对外提供写权限；未知值忽略（不授予权限）。
-        if name == "read_only" {
-            modes.push(PermissionMode::ReadOnly);
+        match name.as_str() {
+            "read_only" => modes.push(PermissionMode::ReadOnly),
+            "workspace_write" => modes.push(PermissionMode::WorkspaceWrite),
+            _ => {}
         }
     }
-    if modes.is_empty() {
-        modes.push(PermissionMode::ReadOnly);
+    if !modes.contains(&PermissionMode::ReadOnly) {
+        modes.insert(0, PermissionMode::ReadOnly);
     }
     modes
 }
@@ -1539,28 +1627,40 @@ permission_enforcement = "agent_native"
     }
 
     #[test]
-    fn bundled_codeleveler_manifest_uses_plan_argv_without_model_when_absent() {
+    fn bundled_codeleveler_manifest_uses_safe_argv_and_permission_modes() {
         let manifest = parse_manifest(include_str!("manifests/codeleveler.toml")).unwrap();
         assert_eq!(manifest.id, "codeleveler");
         assert_eq!(manifest.aliases, vec!["leveler"]);
         let run = manifest.run.as_ref().unwrap();
         assert_eq!(run.input.as_deref(), Some("arg"));
-        assert!(run.args.contains(&"--collaboration".to_string()));
-        assert!(run.args.contains(&"plan".to_string()));
+        // 提示词走 0600 prompt file，不进入 argv。
+        assert!(run.args.contains(&"{{prompt_file}}".to_string()));
+        assert!(!run.args.iter().any(|arg| arg.contains("{{prompt}}")));
         assert!(run.args.contains(&"--deny-network".to_string()));
         assert!(!run.args.iter().any(|arg| arg.contains("{{model}}")));
         assert!(run.args_when.contains_key("model"));
+        let read_only = run.args_by_permission.get("read_only").unwrap();
+        assert!(read_only.contains(&"--collaboration".to_string()));
+        assert!(read_only.contains(&"plan".to_string()));
+        let write = run.args_by_permission.get("workspace_write").unwrap();
+        assert!(write.contains(&"chat".to_string()));
+        assert!(write.contains(&"--approval-channel".to_string()));
         assert!(manifest.supports_resume());
+        assert!(manifest
+            .resume
+            .as_ref()
+            .unwrap()
+            .args
+            .contains(&"{{prompt_file}}".to_string()));
+        let approvals = manifest.approvals.as_ref().unwrap();
+        assert_eq!(approvals.request_event, "approval_request");
         let output = manifest.output.as_ref().unwrap();
         assert_eq!(output.message_event.as_deref(), Some("finished"));
         assert_eq!(output.error_event.as_deref(), Some("session_failed"));
         assert_eq!(output.provider.as_deref(), Some("$.provider"));
-        assert_eq!(
-            manifest
-                .capabilities
-                .as_ref()
-                .and_then(|caps| caps.permission_enforcement.as_deref()),
-            Some("agent_native")
-        );
+        let caps = manifest.capabilities.as_ref().unwrap();
+        assert_eq!(caps.permission_enforcement.as_deref(), Some("agent_native"));
+        assert!(caps.workspace_write);
+        assert!(caps.permission_request);
     }
 }

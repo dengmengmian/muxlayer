@@ -43,6 +43,7 @@ pub struct Gateway {
     client: Option<super::ipc::IpcClient>,
     caller_depth: u32,
     caller_task_id: Option<String>,
+    caller_token: Option<String>,
 }
 
 impl Gateway {
@@ -51,7 +52,15 @@ impl Gateway {
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(0);
-        let caller_task_id = std::env::var("MUXLAYER_AGENT_TASK_ID")
+        let caller_task_id = std::env::var(super::workspace::CALLER_TASK_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| {
+                std::env::var("MUXLAYER_AGENT_TASK_ID")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty())
+            });
+        let caller_token = std::env::var(super::workspace::CALLER_TOKEN_ENV)
             .ok()
             .filter(|v| !v.trim().is_empty());
         Self {
@@ -60,6 +69,7 @@ impl Gateway {
             client: None,
             caller_depth,
             caller_task_id,
+            caller_token,
         }
     }
 
@@ -139,30 +149,28 @@ fn tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "agent_list",
-            description: "List all coding agents registered in the MuxLayer Agent Gateway (dynamic registry: Claude Code, Codex, Pi, ACP agents, declarative CLI agents, external adapters). Returns each agent's id, name, protocol/adapter, install and trust state, effective capabilities, profiles, version and executable state.",
-            input_schema: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
+            description: "List registered coding agents (dynamic registry) with install/trust state, effective capabilities, profiles, version and adapter.",
+            input_schema: json!({"type":"object","properties":{},"additionalProperties":false}),
         },
         Tool {
             name: "agent_run",
-            description: "Submit a read-only task to any registered agent id (from agent_list). Returns task_id/session_id/run_id immediately; the task keeps running even if this MCP client exits. Use agent_wait or agent_status to read the result. Optional profile/model/provider/reasoning_effort select execution identity explicitly; request_id makes retries idempotent.",
+            description: "Submit a task to any registered agent id. Default permission is read_only (backward compatible); workspace_write requires the target's workspace_write capability and an authorized caller. workspace_mode=isolated_worktree creates an isolated git worktree. Returns task_id/session_id/run_id immediately; use agent_wait/agent_result. request_id makes retries idempotent.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "agent": {"type": "string", "description": "Canonical agent id (or alias) from agent_list, e.g. codex, claude-code, pi, or any manifest-defined agent"},
-                    "cwd": {"type": "string", "description": "Absolute path of the repository/directory to inspect"},
-                    "prompt": {"type": "string", "description": "Task prompt"},
-                    "permission": {"type": "string", "enum": ["read_only"], "default": "read_only"},
-                    "profile": {"type": "string", "description": "Optional profile id for this agent (see agent_list profiles)"},
-                    "model": {"type": "string", "description": "Optional explicit model (only if effective model_selection capability is true)"},
-                    "provider": {"type": "string", "description": "Optional explicit provider (only if effective provider_selection capability is true)"},
-                    "reasoning_effort": {"type": "string", "description": "Optional reasoning effort/thinking level"},
-                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "Stop the task after this many seconds. No limit when omitted."},
-                    "request_id": {"type": "string", "description": "Idempotency key (1..=128 chars). Repeats return the original submission."},
-                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45, "description": "Optional bounded wait after submit (default 0 = return immediately)."}
+                    "agent": {"type": "string"},
+                    "cwd": {"type": "string", "description": "Absolute workspace/repository path (for isolated_worktree, any path inside the repo)"},
+                    "prompt": {"type": "string"},
+                    "permission": {"type": "string", "enum": ["read_only", "workspace_write"], "default": "read_only"},
+                    "workspace_mode": {"type": "string", "enum": ["current", "isolated_worktree"], "default": "current"},
+                    "profile": {"type": "string"},
+                    "model": {"type": "string"},
+                    "provider": {"type": "string"},
+                    "reasoning_effort": {"type": "string"},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400},
+                    "budget": {"type": "object", "description": "Optional root-task budget: max_depth, max_total_tasks, max_children, root_timeout_secs", "properties": {"max_depth": {"type": "integer"}, "max_total_tasks": {"type": "integer"}, "max_children": {"type": "integer"}, "root_timeout_secs": {"type": "integer"}}},
+                    "request_id": {"type": "string"},
+                    "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45}
                 },
                 "required": ["agent", "cwd", "prompt"],
                 "additionalProperties": false
@@ -170,12 +178,13 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_continue",
-            description: "Continue an existing session (same provider/native thread) with a new prompt. Fails with unsupported_capability if the agent cannot resume, and session_not_found when the native session is missing; never silently creates a replacement session.",
+            description: "Continue an existing session on its native thread with a new prompt (rework / follow-up). Cannot raise the session permission. Fails session_not_found when the native session is gone; never silently creates a replacement.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string"},
                     "prompt": {"type": "string"},
+                    "permission": {"type": "string", "enum": ["read_only", "workspace_write"]},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 86400},
                     "request_id": {"type": "string"},
                     "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45}
@@ -186,13 +195,13 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_wait",
-            description: "Wait for a task to finish (bounded 0..=45s, default 30s). Event-driven, not polling. Returns current state and incremental event cursor; a wait timeout is NOT an error and does NOT cancel the task. Use agent_status to read the final answer (paginated for long answers).",
+            description: "Bounded event-driven wait (0..=45s, default 30s). A wait timeout is not an error and does not cancel the task.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "string"},
                     "wait_secs": {"type": "integer", "minimum": 0, "maximum": 45, "default": 30},
-                    "return_on_progress": {"type": "boolean", "default": false, "description": "Return early when the task changes state or emits events"}
+                    "return_on_progress": {"type": "boolean", "default": false}
                 },
                 "required": ["task_id"],
                 "additionalProperties": false
@@ -200,7 +209,7 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_status",
-            description: "Query a task. Returns the complete TaskRecord (including agent, run_id, identity evidence, events cursor) plus explicit pagination metadata. Long final answers are never truncated silently: pass final_answer_offset/final_answer_limit (in Unicode characters) and concatenate the slices. Events are omitted unless events_limit is given.",
+            description: "Query a task record with explicit pagination metadata for long final answers and events.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -216,11 +225,89 @@ fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "agent_cancel",
-            description: "Request cancellation of a running task (real provider interrupt/kill). The response is not the final state: call agent_wait or agent_status until it is terminal.",
+            description: "Cancel a task and its descendants (real interrupt/kill). Response is not the final state; wait for terminal.",
+            input_schema: json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"],"additionalProperties":false}),
+        },
+        Tool {
+            name: "agent_steer",
+            description: "Send an additional instruction to a running task. mode=auto tries native in-turn steer then queues a follow-up for the next turn in the same native session; mode=steer requires native steer; mode=follow_up queues directly. Never silently dropped: returns accepted/queued/unsupported.",
             input_schema: json!({
                 "type": "object",
-                "properties": {"task_id": {"type": "string"}},
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "prompt": {"type": "string"},
+                    "mode": {"type": "string", "enum": ["auto", "steer", "follow_up"], "default": "auto"},
+                    "request_id": {"type": "string"}
+                },
+                "required": ["task_id", "prompt"],
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "agent_events",
+            description: "Read persisted task events incrementally by cursor (seq). Optional bounded wait_ms.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "after_seq": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 30000},
+                    "types": {"type": "array", "items": {"type": "string"}}
+                },
                 "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "agent_result",
+            description: "Get a concise terminal-result view: state, error, final answer (bounded preview with total length), identity evidence, changed-files summary, workspace/worktree info. Not the full event log or diff.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "max_answer_chars": {"type": "integer", "minimum": 100, "maximum": 262144}
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "agent_changes",
+            description: "Get the Gateway-captured changes report (files with status/additions/deletions, untracked list, baseline metadata). Pass include_diff=true for the bounded unified diff.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string"},
+                    "include_diff": {"type": "boolean", "default": false}
+                },
+                "required": ["task_id"],
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "agent_sessions",
+            description: "List Gateway sessions (optionally filtered by agent) with native thread and workspace mapping.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {"agent": {"type": "string"}},
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "agent_approval",
+            description: "Inspect or answer permission approvals. action=list|get|respond. Respond requires a user/parent-level (non-subtree) caller; executing tasks cannot approve their own permission requests.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["list", "get", "respond"], "default": "list"},
+                    "task_id": {"type": "string"},
+                    "status": {"type": "string", "enum": ["pending", "allowed_once", "allowed_task", "denied", "cancelled", "expired"]},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+                    "approval_id": {"type": "string"},
+                    "decision": {"type": "string", "enum": ["allow_once", "allow_within_task", "deny", "cancel_task"]},
+                    "responder": {"type": "string"}
+                },
                 "additionalProperties": false
             }),
         },
@@ -247,6 +334,18 @@ fn require_usize(arguments: &Value, key: &str) -> Result<Option<usize>, String> 
 }
 
 /// MCP 工具名 → IPC 方法与参数。只做校验与搬运。
+fn optional_permission(arguments: &Value, required: bool) -> Result<Option<&str>, String> {
+    match arguments.get("permission").and_then(Value::as_str) {
+        None if !required => Ok(None),
+        None => Ok(Some("read_only")),
+        Some(value) if matches!(value, "read_only" | "workspace_write") => Ok(Some(value)),
+        Some(value) => Err(format!(
+            "unsupported permission `{value}` (expected read_only or workspace_write)"
+        )),
+    }
+}
+
+/// MCP 工具名 → IPC 方法与参数。只做校验与搬运。
 fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Value), String> {
     if !arguments.is_null() && !arguments.is_object() {
         return Err("arguments must be a JSON object".into());
@@ -254,18 +353,22 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
     match name {
         "agent_list" => Ok(("agent_list", json!({}))),
         "agent_run" => {
-            let permission = arguments
-                .get("permission")
+            let permission = optional_permission(arguments, true)?.unwrap_or("read_only");
+            let workspace_mode = arguments
+                .get("workspace_mode")
                 .and_then(Value::as_str)
-                .unwrap_or("read_only");
-            if permission != "read_only" {
-                return Err(format!("unsupported permission `{permission}`"));
+                .unwrap_or("current");
+            if !matches!(workspace_mode, "current" | "isolated_worktree") {
+                return Err(format!(
+                    "unsupported workspace_mode `{workspace_mode}` (expected current or isolated_worktree)"
+                ));
             }
             let mut params = json!({
                 "agent": require_string(arguments, "agent")?,
                 "cwd": require_string(arguments, "cwd")?,
                 "prompt": require_string(arguments, "prompt")?,
-                "permission": "read_only",
+                "permission": permission,
+                "workspace_mode": workspace_mode,
                 "timeout_secs": require_usize(arguments, "timeout_secs")?,
             });
             for key in [
@@ -281,6 +384,14 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
                     }
                 }
             }
+            if let Some(budget) = arguments.get("budget") {
+                if !budget.is_object() && !budget.is_null() {
+                    return Err("budget must be an object".into());
+                }
+                if budget.is_object() {
+                    params["budget"] = budget.clone();
+                }
+            }
             Ok(("agent_run", params))
         }
         "agent_continue" => {
@@ -289,9 +400,14 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
                 "prompt": require_string(arguments, "prompt")?,
                 "timeout_secs": require_usize(arguments, "timeout_secs")?,
             });
-            if let Some(request_id) = arguments.get("request_id").and_then(Value::as_str) {
-                if !request_id.trim().is_empty() {
-                    params["request_id"] = json!(request_id);
+            if let Some(permission) = optional_permission(arguments, false)? {
+                params["permission"] = json!(permission);
+            }
+            for key in ["request_id"] {
+                if let Some(value) = arguments.get(key).and_then(Value::as_str) {
+                    if !value.trim().is_empty() {
+                        params[key] = json!(value);
+                    }
                 }
             }
             Ok(("agent_continue", params))
@@ -333,6 +449,113 @@ fn tool_call_params(name: &str, arguments: &Value) -> Result<(&'static str, Valu
             "agent_cancel",
             json!({ "task_id": require_string(arguments, "task_id")? }),
         )),
+        "agent_steer" => {
+            let mode = arguments
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("auto");
+            if !matches!(mode, "auto" | "steer" | "follow_up") {
+                return Err(format!(
+                    "unsupported mode `{mode}` (expected auto, steer or follow_up)"
+                ));
+            }
+            let mut params = json!({
+                "task_id": require_string(arguments, "task_id")?,
+                "prompt": require_string(arguments, "prompt")?,
+                "mode": mode,
+            });
+            if let Some(request_id) = arguments.get("request_id").and_then(Value::as_str) {
+                if !request_id.trim().is_empty() {
+                    params["request_id"] = json!(request_id);
+                }
+            }
+            Ok(("agent_steer", params))
+        }
+        "agent_events" => {
+            let mut params = json!({ "task_id": require_string(arguments, "task_id")? });
+            for (argument, field) in [
+                ("after_seq", "after_seq"),
+                ("limit", "limit"),
+                ("wait_ms", "wait_ms"),
+            ] {
+                if let Some(value) = require_usize(arguments, argument)? {
+                    params[field] = value.into();
+                }
+            }
+            if let Some(types) = arguments.get("types") {
+                let types = types
+                    .as_array()
+                    .ok_or_else(|| "types must be an array of strings".to_string())?;
+                if types.iter().any(|t| !t.is_string()) {
+                    return Err("types must be an array of strings".into());
+                }
+                params["types"] = Value::Array(types.clone());
+            }
+            Ok(("agent_events", params))
+        }
+        "agent_result" => {
+            let mut params = json!({ "task_id": require_string(arguments, "task_id")? });
+            if let Some(value) = require_usize(arguments, "max_answer_chars")? {
+                params["max_answer_chars"] = value.into();
+            }
+            Ok(("agent_result", params))
+        }
+        "agent_changes" => Ok((
+            "agent_changes",
+            json!({
+                "task_id": require_string(arguments, "task_id")?,
+                "include_diff": arguments.get("include_diff").and_then(Value::as_bool).unwrap_or(false),
+            }),
+        )),
+        "agent_sessions" => {
+            let mut params = json!({});
+            if let Some(agent) = arguments.get("agent").and_then(Value::as_str) {
+                if !agent.trim().is_empty() {
+                    params["agent"] = json!(agent);
+                }
+            }
+            Ok(("agent_sessions_list", params))
+        }
+        "agent_approval" => {
+            let action = arguments
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            match action {
+                "list" => {
+                    let mut params = json!({});
+                    for key in ["task_id", "status"] {
+                        if let Some(value) = arguments.get(key).and_then(Value::as_str) {
+                            if !value.trim().is_empty() {
+                                params[key] = json!(value);
+                            }
+                        }
+                    }
+                    if let Some(limit) = require_usize(arguments, "limit")? {
+                        params["limit"] = limit.into();
+                    }
+                    Ok(("agent_approvals", params))
+                }
+                "get" => Ok((
+                    "agent_approval",
+                    json!({"approval_id": require_string(arguments, "approval_id")?}),
+                )),
+                "respond" => {
+                    let decision = require_string(arguments, "decision")?;
+                    let mut params = json!({
+                        "approval_id": require_string(arguments, "approval_id")?,
+                        "decision": decision,
+                    });
+                    if let Some(responder) = arguments.get("responder").and_then(Value::as_str) {
+                        if !responder.trim().is_empty() {
+                            params["responder"] = json!(responder);
+                        }
+                    }
+                    Ok(("agent_approval_respond", params))
+                }
+                other => Err(format!("unsupported approval action `{other}`")),
+            }
+        }
         other => Err(format!("unknown tool `{other}`")),
     }
 }
@@ -357,9 +580,12 @@ async fn handle_call(gateway: &mut Gateway, id: Option<Value>, params: &Value) -
     if method == "agent_run" || method == "agent_continue" {
         forwarded["caller"] = json!("mcp");
         forwarded["caller_depth"] = json!(gateway.caller_depth);
-        if let Some(task_id) = gateway.caller_task_id.clone() {
-            forwarded["caller_task_id"] = json!(task_id);
-        }
+    }
+    if let Some(task_id) = gateway.caller_task_id.clone() {
+        forwarded["caller_task_id"] = json!(task_id);
+    }
+    if let Some(token) = gateway.caller_token.clone() {
+        forwarded["caller_token"] = json!(token);
     }
     let wait_secs = if method == "agent_run" || method == "agent_continue" {
         arguments
@@ -527,6 +753,7 @@ pub async fn serve_stdio(gateway: Gateway) -> Result<(), super::protocol::AgentE
     let executable = gateway.executable.clone();
     let caller_depth = gateway.caller_depth;
     let caller_task_id = gateway.caller_task_id.clone();
+    let caller_token = gateway.caller_token.clone();
     let mut reader = tokio::io::BufReader::new(tokio::io::stdin());
     let stdout = std::sync::Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
     let mut inflight: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
@@ -567,6 +794,7 @@ pub async fn serve_stdio(gateway: Gateway) -> Result<(), super::protocol::AgentE
         let db_dir = db_dir.clone();
         let executable = executable.clone();
         let caller_task_id = caller_task_id.clone();
+        let caller_token = caller_token.clone();
         let handle = tokio::spawn(async move {
             let mut task_gateway = Gateway {
                 db_dir,
@@ -574,6 +802,7 @@ pub async fn serve_stdio(gateway: Gateway) -> Result<(), super::protocol::AgentE
                 client: None,
                 caller_depth,
                 caller_task_id,
+                caller_token,
             };
             if let Some(response) = handle_request(&mut task_gateway, request).await {
                 if let Err(error) = write_stdout_line(&stdout, &response).await {
@@ -695,6 +924,7 @@ mod phase_three_tests {
             client: Some(client),
             caller_depth: 0,
             caller_task_id: None,
+            caller_token: None,
         };
         for (sequence, tool) in [(1, "agent_status"), (2, "agent_cancel")] {
             let response = handle_call(
@@ -763,6 +993,7 @@ mod phase_three_tests {
                 client: Some(client),
                 caller_depth: 0,
                 caller_task_id: None,
+                caller_token: None,
             };
             let error = gateway.call(method, json!({})).await.unwrap_err();
             assert_eq!(worker.await.unwrap(), method);

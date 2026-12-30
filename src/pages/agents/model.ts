@@ -138,12 +138,13 @@ const TASK_TONE: Record<TaskState, Tone> = {
   failed: "bad",
   cancelled: "neutral",
   interrupted: "warn",
+  waiting_approval: "warn",
 };
 
 type TaskLike = Pick<TaskSummary, "state" | "cancel_requested" | "error">;
 
 export const isActive = (state: TaskState) =>
-  state === "queued" || state === "running";
+  state === "queued" || state === "running" || state === "waiting_approval";
 
 export function taskStatus(task: TaskLike): Status {
   if (isActive(task.state) && task.cancel_requested) {
@@ -161,6 +162,11 @@ const TASK_ERRORS = new Set([
   "process_exited",
   "storage",
   "unsupported_permission",
+  "permission_denied",
+  "workspace_busy",
+  "budget_exceeded",
+  "recursion_detected",
+  "approval_expired",
 ]);
 
 export function taskErrorKey(error: NonNullable<TaskSummary["error"]>): string {
@@ -180,7 +186,7 @@ export function taskDuration(
 
 export const TASK_FILTERS = {
   all: [],
-  active: ["queued", "running"],
+  active: ["queued", "running", "waiting_approval"],
   done: ["completed"],
   unfinished: ["failed", "cancelled", "interrupted"],
 } as const satisfies Record<string, readonly TaskState[]>;

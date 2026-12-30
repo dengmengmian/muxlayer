@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 use crate::agent_gateway::{
     discovery, ipc, settings,
     settings::{CLAUDE_BIN_KEY, CODEX_BIN_KEY},
-    store, AgentError, StatusQuery, TaskPage, TaskQuery, TaskRecord, TaskState,
+    store, AgentError, AgentEventRecord, ApprovalRequestRecord, ChangesReport, PermissionMode,
+    StatusQuery, TaskEvent, TaskPage, TaskQuery, TaskRecord, TaskState, TaskTreeResponse,
+    WorkspaceMode,
 };
 use crate::errors::{codes, AppError};
 use crate::security::redaction::redact_text;
@@ -131,6 +133,30 @@ pub struct AgentGatewayTaskDetail {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub timeout_secs: Option<u32>,
+    #[serde(default)]
+    pub permission: PermissionMode,
+    #[serde(default)]
+    pub root_task_id: Option<String>,
+    #[serde(default)]
+    pub parent_task_id: Option<String>,
+    #[serde(default)]
+    pub delegation_depth: u32,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub workspace_mode: WorkspaceMode,
+    #[serde(default)]
+    pub worktree_path: Option<String>,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub changes: Option<ChangesReport>,
+    #[serde(default)]
+    pub events: Vec<TaskEvent>,
 }
 
 impl From<TaskRecord> for AgentGatewayTaskDetail {
@@ -147,8 +173,58 @@ impl From<TaskRecord> for AgentGatewayTaskDetail {
             started_at: task.started_at,
             finished_at: task.finished_at,
             timeout_secs: task.timeout_secs.map(|secs| secs as u32),
+            permission: task.permission,
+            root_task_id: task.root_task_id,
+            parent_task_id: task.parent_task_id,
+            delegation_depth: task.delegation_depth,
+            workspace_id: task.workspace_id,
+            workspace_mode: task.workspace_mode,
+            worktree_path: task.worktree_path,
+            worktree_branch: task.worktree_branch,
+            model: task.model,
+            provider: task.provider,
+            changes: task.changes,
+            events: task.events,
         }
     }
+}
+
+/// Desktop 新建任务表单。
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct AgentGatewayRunRequest {
+    pub agent: String,
+    pub cwd: String,
+    pub prompt: String,
+    pub permission: String,
+    #[serde(default)]
+    pub workspace_mode: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AgentGatewaySteerResult {
+    pub control_id: String,
+    pub task_id: String,
+    pub status: String,
+    pub native_steer: bool,
+    pub message: String,
+    pub queued_followups: u32,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct AgentGatewayEvents {
+    pub events: Vec<AgentEventRecord>,
+    pub next_seq: u64,
+    pub terminal: bool,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -1345,6 +1421,265 @@ pub(crate) async fn cancel_task(
     serde_json::from_value::<TaskRecord>(answer)
         .map(Into::into)
         .map_err(|error| internal(format!("Cannot read the task: {error}")))
+}
+
+async fn ensure_client(db_dir: &Path, cli: &CliProbe) -> Result<ipc::IpcClient, AppError> {
+    if let Some(client) = running_client(db_dir).await? {
+        return Ok(client);
+    }
+    let status = start_service(db_dir, cli).await?;
+    if !status.running {
+        return Err(AppError::new(
+            codes::AGENT_GATEWAY_SERVICE_NOT_RUNNING,
+            "Agent Service did not start",
+        ));
+    }
+    connect_service(db_dir).await.map_err(agent_error)
+}
+
+/// Desktop 新建任务（只读或 workspace_write；可选隔离 Worktree）。
+pub(crate) async fn run_task(
+    db_dir: &Path,
+    cli: &CliProbe,
+    request: AgentGatewayRunRequest,
+) -> Result<AgentGatewayTaskDetail, AppError> {
+    if request.agent.trim().is_empty() {
+        return Err(AppError::validation("agent is required"));
+    }
+    if request.prompt.trim().is_empty() {
+        return Err(AppError::validation("prompt is required"));
+    }
+    let permission = request.permission.replace('-', "_");
+    if !matches!(permission.as_str(), "read_only" | "workspace_write") {
+        return Err(AppError::validation(
+            "permission must be read_only or workspace_write",
+        ));
+    }
+    let workspace_mode = request
+        .workspace_mode
+        .unwrap_or_else(|| "current".into())
+        .replace('-', "_");
+    if !matches!(workspace_mode.as_str(), "current" | "isolated_worktree") {
+        return Err(AppError::validation(
+            "workspace_mode must be current or isolated_worktree",
+        ));
+    }
+    let cwd = std::fs::canonicalize(&request.cwd)
+        .map_err(|e| AppError::validation(format!("invalid workspace path: {e}")))?;
+    let mut client = ensure_client(db_dir, cli).await?;
+    let mut params = json!({
+        "agent": request.agent,
+        "cwd": cwd.to_string_lossy(),
+        "prompt": request.prompt,
+        "permission": permission,
+        "workspace_mode": workspace_mode,
+        "caller": "desktop",
+    });
+    for (key, value) in [
+        ("profile", request.profile),
+        ("model", request.model),
+        ("provider", request.provider),
+        ("reasoning_effort", request.reasoning_effort),
+    ] {
+        if let Some(value) = value.filter(|v| !v.trim().is_empty()) {
+            params[key] = json!(value);
+        }
+    }
+    if let Some(secs) = request.timeout_secs {
+        params["timeout_secs"] = json!(secs);
+    }
+    let answer = call(&mut client, "agent_run", params).await?;
+    let task_id = answer["task_id"]
+        .as_str()
+        .ok_or_else(|| internal("agent_run did not return a task id"))?
+        .to_string();
+    drop(client);
+    task_detail(db_dir, task_id).await
+}
+
+pub(crate) async fn continue_task(
+    db_dir: &Path,
+    cli: &CliProbe,
+    session_id: String,
+    prompt: String,
+    permission: Option<String>,
+) -> Result<AgentGatewayTaskDetail, AppError> {
+    if prompt.trim().is_empty() {
+        return Err(AppError::validation("prompt is required"));
+    }
+    let mut client = ensure_client(db_dir, cli).await?;
+    let mut params = json!({
+        "session_id": session_id,
+        "prompt": prompt,
+        "caller": "desktop",
+    });
+    if let Some(permission) = permission {
+        let normalized = permission.replace('-', "_");
+        if !matches!(normalized.as_str(), "read_only" | "workspace_write") {
+            return Err(AppError::validation("invalid permission"));
+        }
+        params["permission"] = json!(normalized);
+    }
+    let answer = call(&mut client, "agent_continue", params).await?;
+    let task_id = answer["task_id"]
+        .as_str()
+        .ok_or_else(|| internal("agent_continue did not return a task id"))?
+        .to_string();
+    drop(client);
+    task_detail(db_dir, task_id).await
+}
+
+pub(crate) async fn steer_task(
+    db_dir: &Path,
+    cli: &CliProbe,
+    task_id: String,
+    prompt: String,
+    mode: String,
+) -> Result<AgentGatewaySteerResult, AppError> {
+    if prompt.trim().is_empty() {
+        return Err(AppError::validation("prompt is required"));
+    }
+    let mode = mode.replace('-', "_");
+    if !matches!(mode.as_str(), "auto" | "steer" | "follow_up") {
+        return Err(AppError::validation(
+            "mode must be auto, steer or follow_up",
+        ));
+    }
+    let mut client = ensure_client(db_dir, cli).await?;
+    let answer = call(
+        &mut client,
+        "agent_steer",
+        json!({"task_id": task_id, "prompt": prompt, "mode": mode}),
+    )
+    .await?;
+    Ok(AgentGatewaySteerResult {
+        control_id: answer["control_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        task_id: answer["task_id"].as_str().unwrap_or_default().to_string(),
+        status: answer["status"].as_str().unwrap_or_default().to_string(),
+        native_steer: answer["native_steer"].as_bool().unwrap_or(false),
+        message: answer["message"].as_str().unwrap_or_default().to_string(),
+        queued_followups: answer["queued_followups"].as_u64().unwrap_or(0) as u32,
+    })
+}
+
+pub(crate) async fn list_approvals(
+    db_dir: &Path,
+    task_id: Option<String>,
+    status: Option<String>,
+) -> Result<Vec<ApprovalRequestRecord>, AppError> {
+    if let Some(mut client) = running_client(db_dir).await? {
+        let mut params = json!({});
+        if let Some(task_id) = task_id.filter(|value| !value.trim().is_empty()) {
+            params["task_id"] = json!(task_id);
+        }
+        if let Some(status) = status.filter(|value| !value.trim().is_empty()) {
+            params["status"] = json!(status.replace('-', "_"));
+        }
+        let answer = call(&mut client, "agent_approvals", params).await?;
+        return serde_json::from_value(answer["approvals"].clone())
+            .map_err(|error| internal(format!("Cannot read approvals: {error}")));
+    }
+    // 服务未运行时读持久化历史（未决审批在服务重启时已过期）。
+    let normalized_status = status.map(|value| value.replace('-', "_"));
+    let store = ipc::open_store(db_dir).map_err(agent_error)?;
+    let mut records = store.approvals().map_err(agent_error)?;
+    records.retain(|record| {
+        task_id
+            .as_ref()
+            .is_none_or(|task_id| task_id == &record.task_id)
+            && normalized_status
+                .as_ref()
+                .is_none_or(|status| status_matches(&record.status, status))
+    });
+    records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(records)
+}
+
+fn status_matches(status: &crate::agent_gateway::ApprovalStatus, raw: &str) -> bool {
+    let value = match status {
+        crate::agent_gateway::ApprovalStatus::Pending => "pending",
+        crate::agent_gateway::ApprovalStatus::AllowedOnce => "allowed_once",
+        crate::agent_gateway::ApprovalStatus::AllowedTask => "allowed_task",
+        crate::agent_gateway::ApprovalStatus::Denied => "denied",
+        crate::agent_gateway::ApprovalStatus::Cancelled => "cancelled",
+        crate::agent_gateway::ApprovalStatus::Expired => "expired",
+    };
+    value == raw
+}
+
+pub(crate) async fn respond_approval(
+    db_dir: &Path,
+    cli: &CliProbe,
+    approval_id: String,
+    decision: String,
+) -> Result<ApprovalRequestRecord, AppError> {
+    let decision = decision.replace('-', "_");
+    if !matches!(
+        decision.as_str(),
+        "allow_once" | "allow_within_task" | "allow_task" | "deny" | "cancel_task"
+    ) {
+        return Err(AppError::validation("invalid approval decision"));
+    }
+    let mut client = ensure_client(db_dir, cli).await?;
+    let answer = call(
+        &mut client,
+        "agent_approval_respond",
+        json!({
+            "approval_id": approval_id,
+            "decision": decision,
+            "responder": "desktop",
+        }),
+    )
+    .await?;
+    serde_json::from_value(answer)
+        .map_err(|error| internal(format!("Cannot read approval: {error}")))
+}
+
+pub(crate) async fn task_tree(
+    db_dir: &Path,
+    cli: &CliProbe,
+    root_task_id: String,
+) -> Result<TaskTreeResponse, AppError> {
+    let mut client = ensure_client(db_dir, cli).await?;
+    let answer = call(
+        &mut client,
+        "agent_task_tree",
+        json!({"root_task_id": root_task_id}),
+    )
+    .await?;
+    serde_json::from_value(answer)
+        .map_err(|error| internal(format!("Cannot read task tree: {error}")))
+}
+
+pub(crate) async fn task_events(
+    db_dir: &Path,
+    cli: &CliProbe,
+    task_id: String,
+    after_seq: u64,
+    limit: u32,
+) -> Result<AgentGatewayEvents, AppError> {
+    let mut client = ensure_client(db_dir, cli).await?;
+    let answer = call(
+        &mut client,
+        "agent_events",
+        json!({
+            "task_id": task_id,
+            "after_seq": after_seq,
+            "limit": limit.clamp(1, 500),
+            "wait_ms": 0,
+        }),
+    )
+    .await?;
+    let events: Vec<AgentEventRecord> = serde_json::from_value(answer["events"].clone())
+        .map_err(|error| internal(format!("Cannot read events: {error}")))?;
+    Ok(AgentGatewayEvents {
+        events,
+        next_seq: answer["next_seq"].as_u64().unwrap_or(after_seq),
+        terminal: answer["terminal"].as_bool().unwrap_or(false),
+    })
 }
 
 fn normalize_path(path: &Path) -> String {
