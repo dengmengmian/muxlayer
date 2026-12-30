@@ -28,79 +28,21 @@ export const agents = {
   "agents.open_failed": ["打不开：{error}", "Could not open: {error}"],
   "agents.technical": ["技术详情", "Technical details"],
 
-  "agents.callers": ["调用端", "Callers"],
   "agents.service": ["Agent 服务", "Agent service"],
   "agents.details": ["看详情", "Details"],
 
-  "agents.client.configured": [
-    "已写入 · 运行状态未知",
-    "Written · runtime unknown",
+  "agents.err.AGENT_GATEWAY_MANIFEST_INVALID": [
+    "Manifest 没通过校验：请检查字段名、类型、路径和参数。",
+    "The manifest did not validate: check field names, types, paths and args.",
   ],
-  "agents.client.not_configured": ["未配置", "Not configured"],
-  "agents.client.stale": ["指向旧的程序", "Points to an old program"],
-  "agents.client.conflict": ["有同名的其他配置", "Name already in use"],
-  "agents.client.not_installed": ["未安装", "Not installed"],
-  "agents.client.unavailable": ["装了但运行不起来", "Installed but cannot run"],
-  "agents.client.error": ["配置读不了", "Config unreadable"],
-  "agents.client_hint.stale": [
-    "配置还在，但指向的程序不是现在这一个，更新一下就好。",
-    "The config points to a different program. Update it to fix this.",
+  "agents.err.AGENT_GATEWAY_REGISTRY_ERROR": [
+    "Registry 拒绝了这个操作：可能是 Agent ID 或别名冲突。",
+    "The registry rejected this operation (for example an agent id or alias conflict).",
   ],
-  "agents.client_hint.conflict": [
-    "{name} 里已经有一个叫 muxlayer 的 MCP 服务，不是这里写的，所以没有动它。请先在配置文件里改名或删掉。",
-    "{name} already has an MCP server called muxlayer that was not added here, so it was left alone. Rename or remove it in the config file first.",
+  "agents.err.AGENT_GATEWAY_CONFIG_UNREADABLE": [
+    "配置文件读不出来或内容损坏，没有做任何修改。请先修复配置文件。",
+    "The config file could not be parsed or read; nothing was changed. Fix the file first.",
   ],
-  "agents.client_hint.unavailable": [
-    "找到了 {name}，但运行不起来。先在终端里运行它，看看报什么错。",
-    "{name} was found but could not run. Try it in a terminal to see the error.",
-  ],
-  "agents.client_hint.unavailable_pi": [
-    "找到了 Pi，但运行不起来。Pi 需要 Node.js，先确认终端里能运行 node。",
-    "Pi was found but could not run. Pi needs Node.js, so check that node works in a terminal.",
-  ],
-  "agents.client_hint.error": [
-    "{name} 的配置文件读不出来，没有做任何改动。",
-    "The config file of {name} could not be read. Nothing was changed.",
-  ],
-  "agents.client_upgrade": [
-    "{name} 版本偏旧，任务出错时它可能显示不出来。建议升级。",
-    "This {name} version is old and may not show task errors. Consider upgrading.",
-  ],
-  "agents.mcp.configure": ["配置 MCP", "Configure MCP"],
-  "agents.mcp.update_config": ["更新配置", "Update config"],
-  "agents.mcp.remove": ["移除配置", "Remove config"],
-  "agents.mcp.connect_title": ["接入 {name}？", "Connect {name}?"],
-  "agents.mcp.update_title": [
-    "更新 {name} 的配置？",
-    "Update {name}'s config?",
-  ],
-  "agents.mcp.disconnect_title": ["断开 {name}？", "Disconnect {name}?"],
-  "agents.mcp.will_add": [
-    "会在这个文件里加上下面这一段，其他内容不变：",
-    "This entry will be added to the file below. Everything else stays as is:",
-  ],
-  "agents.mcp.will_update": [
-    "会把这个文件里 muxlayer 这一段换成下面的内容，其他不变：",
-    "The muxlayer entry in the file below will be replaced with this. Everything else stays as is:",
-  ],
-  "agents.mcp.will_remove": [
-    "会从这个文件里删掉 muxlayer 这一段，其他内容不变：",
-    "The muxlayer entry will be removed from the file below. Everything else stays as is:",
-  ],
-  "agents.mcp.current": ["现在", "Now"],
-  "agents.mcp.after": ["改成", "Changes to"],
-  "agents.mcp.after_note": [
-    "改完后重新打开 {name} 才会生效。",
-    "Restart {name} for this to take effect.",
-  ],
-  "agents.mcp.connect": ["写入配置", "Write config"],
-  "agents.mcp.update": ["更新配置", "Update config"],
-  "agents.mcp.disconnect": ["断开", "Disconnect"],
-  "agents.mcp.connected": [
-    "已写入配置，重新打开 {name} 后生效",
-    "Config written. Restart {name} to use it",
-  ],
-  "agents.mcp.disconnected": ["已断开 {name}", "{name} disconnected"],
   "agents.err.AGENT_GATEWAY_MCP_CONFLICT": [
     "配置文件刚刚被改过，或者已有同名配置，没有写入。重新检测后再试。",
     "The config file just changed or the name is taken. Nothing was written. Detect again and retry.",
@@ -184,8 +126,8 @@ export const agents = {
   "agents.test": ["测试调用…", "Test call…"],
   "agents.test.title": ["用 {name} 真跑一次？", "Run a real task with {name}?"],
   "agents.test.body": [
-    "会在一个临时目录里让 {name} 回答一句话，用的是它自己的账号，会花一点额度。服务没开的话会先启动。最多等两分钟。",
-    "{name} will answer one short question in a temporary folder, using its own account and a little of your quota. The service starts first if needed. This takes up to two minutes.",
+    "会在一个临时目录里让 {name} 回答一句话，用的是它自己的账号，会花一点额度。服务没开的话会先启动。最多等三分钟。",
+    "{name} will answer one short question in a temporary folder, using its own account and a little of your quota. The service starts first if needed. This takes up to three minutes.",
   ],
   "agents.test.confirm": ["开始测试", "Start test"],
   "agents.test.passed": [
@@ -193,8 +135,8 @@ export const agents = {
     "Took {seconds} seconds. You can hand it tasks now.",
   ],
   "agents.test.timed_out": [
-    "等了两分钟还没答完，已经取消。",
-    "No answer after two minutes, so it was cancelled.",
+    "等了三分钟还没答完，已经取消。",
+    "No answer after three minutes, so it was cancelled.",
   ],
   "agents.test.unexpected_answer": [
     "它跑完了，但没有按要求回答。",
@@ -284,8 +226,6 @@ export const agents = {
     "没登记，重启服务后再看",
     "No. Restart the service and check again",
   ],
-  "agents.info.mcp_name": ["MCP 名称", "MCP name"],
-  "agents.info.command": ["配置里的命令", "Configured command"],
   "agents.info.service_version": ["服务版本", "Service version"],
   "agents.info.cli_version": ["程序版本", "Program version"],
   "agents.info.data_dir": ["数据目录", "Data folder"],
@@ -403,8 +343,170 @@ export const agents = {
     "没有检测到可用的 Agent。",
     "No usable agents detected.",
   ],
-  "agents.clients.none": [
-    "还没有配置任何调用端。",
-    "No callers configured yet.",
+  // ---- R0：动态 Registry / Manifest / 宿主一键接入 ----
+  "agents.import_manifest": ["导入 Agent Manifest…", "Import agent manifest…"],
+  "agents.enable": ["启用", "Enable"],
+  "agents.disable": ["禁用", "Disable"],
+  "agents.remove_manifest": ["删除配置", "Remove manifest"],
+  "agents.remove_manifest_title": [
+    "删除 {name} 的清单？",
+    "Remove {name}'s manifest?",
+  ],
+  "agents.remove_manifest_body": [
+    "只会删除你在 MuxLayer 里导入的清单文件，不会卸载软件，也不会动它自己的配置。",
+    "Only the manifest you imported into MuxLayer is deleted. The program and its own configuration are untouched.",
+  ],
+  "agents.manifest_removed": ["已删除 {name} 的清单", "Removed {name}'s manifest"],
+  "agents.registry_errors": [
+    "Registry 有 {count} 条配置错误（其余 Agent 不受影响）：",
+    "{count} registry entries have errors (other agents are unaffected):",
+  ],
+  "agents.source.bundled": ["随包 Catalog", "Bundled catalog"],
+  "agents.source.user": ["用户 Manifest", "User manifest"],
+  "agents.source.project": ["项目 Manifest", "Project manifest"],
+  "agents.source.acp-registry": ["ACP Registry", "ACP registry"],
+
+  "agents.agent.disabled": ["已禁用", "Disabled"],
+  "agents.agent.untrusted": ["等待信任", "Needs trust"],
+  "agents.agent.degraded": ["部分可用", "Degraded"],
+  "agents.agent.auth_required": ["需要登录", "Needs sign-in"],
+  "agents.agent.unsupported_version": ["版本不支持", "Unsupported version"],
+  "agents.agent.unsupported_platform": ["平台不支持", "Unsupported platform"],
+  "agents.agent.missing_dependency": ["缺少依赖", "Missing dependency"],
+  "agents.agent.unknown": ["还没探测", "Not probed yet"],
+  "agents.agent_hint.disabled": [
+    "{name} 已被禁用，启用后才能派任务。",
+    "{name} is disabled. Enable it before delegating tasks.",
+  ],
+  "agents.agent_hint.untrusted": [
+    "{name} 的配置来自未信任来源。检查程序路径与参数后点「启用」确认信任。",
+    "{name} comes from an untrusted source. Review its executable/args, then click Enable to trust it.",
+  ],
+  "agents.agent_hint.degraded": [
+    "{name} 已发现，但当前构建没有可用的 Adapter，暂时不能执行任务。",
+    "{name} was found but this build has no adapter for it yet.",
+  ],
+  "agents.agent_hint.auth_required": [
+    "先在本机登录 {name}，再重新检测。",
+    "Sign in to {name} on this machine, then detect again.",
+  ],
+  "agents.agent_hint.unsupported_version": [
+    "{name} 的版本不满足要求，请升级后重新检测。",
+    "{name}'s version is not supported. Upgrade it and detect again.",
+  ],
+  "agents.agent_hint.unsupported_platform": [
+    "{name} 不支持当前平台。",
+    "{name} does not support this platform.",
+  ],
+  "agents.agent_hint.missing_dependency": [
+    "{name} 缺少运行时依赖。",
+    "{name} is missing a runtime dependency.",
+  ],
+
+  "agents.manifest.title": ["导入 Agent Manifest", "Import agent manifest"],
+  "agents.manifest.help": [
+    "粘贴 TOML 清单（schema = 1，protocol 为 acp 或 cli）。导入后需要再确认信任并启用，Gateway 才会执行它。",
+    "Paste a TOML manifest (schema = 1, protocol acp or cli). Importing does not execute it: review and enable/trust it afterwards.",
+  ],
+  "agents.manifest.editor": ["Manifest 内容", "Manifest content"],
+  "agents.manifest.validate": ["校验", "Validate"],
+  "agents.manifest.import": ["导入", "Import"],
+  "agents.manifest.enable_now": ["导入并启用", "Import & enable"],
+  "agents.manifest.valid": [
+    "清单有效：{id}（{protocol} / {adapter}）",
+    "Manifest is valid: {id} ({protocol} / {adapter})",
+  ],
+  "agents.manifest.imported": ["已导入 {id}", "Imported {id}"],
+  "agents.manifest.imported_trust": [
+    "已导入 {id}，但它还没有被信任。确认程序路径与固定参数无误后再启用：启用即记录当前内容哈希；清单内容变化后需要重新确认。",
+    "Imported {id}, but it is not trusted yet. Confirm the executable path and fixed args, then enable it: enabling records the current content hash; later edits require re-confirmation.",
+  ],
+  "agents.manifest.enabled": ["已信任并启用 {id}", "Trusted and enabled {id}"],
+
+  "agents.host.title": ["接入管理（让别的 Agent 调用 MuxLayer）", "Host integrations (let other agents call MuxLayer)"],
+  "agents.host.subtitle": [
+    "为宿主写入 MCP 入口并安装通用 agent-delegate Skill；安装宿主不等于接入",
+    "Writes the MCP entry and installs the universal agent-delegate skill; installed ≠ connected",
+  ],
+  "agents.host.none": ["没有可用的宿主信息", "No host information available"],
+  "agents.host.not_installed": ["未安装", "Not installed"],
+  "agents.host.mcp_label": ["MCP", "MCP"],
+  "agents.host.skill_label": ["Skill", "Skill"],
+  "agents.host.mode.mcp+skill": ["MCP + Skill", "MCP + Skill"],
+  "agents.host.mode.mcp_only": ["仅 MCP", "MCP only"],
+  "agents.host.mode.cli_only": ["仅 CLI", "CLI only"],
+  "agents.host.mode.unsupported": ["暂不支持", "Unsupported"],
+  "agents.host.mcp.configured": ["已配置", "Configured"],
+  "agents.host.mcp.not_configured": ["未配置", "Not configured"],
+  "agents.host.mcp.stale": ["指向旧路径", "Stale path"],
+  "agents.host.mcp.conflict": ["有同名冲突", "Conflict"],
+  "agents.host.mcp.error": ["配置读不出来", "Unreadable"],
+  "agents.host.mcp.unsupported": ["不支持", "Unsupported"],
+  "agents.host.skill.installed": ["已安装", "Installed"],
+  "agents.host.skill.update_available": ["可更新", "Update available"],
+  "agents.host.skill.not_installed": ["未安装", "Not installed"],
+  "agents.host.skill.modified": ["被用户修改", "Modified by user"],
+  "agents.host.skill.unsupported": ["不支持", "Unsupported"],
+  "agents.host.state.ready": ["已就绪", "Ready"],
+  "agents.host.state.partial": ["部分接入", "Partial"],
+  "agents.host.state.attention": ["需要修复", "Needs repair"],
+  "agents.host.state.not_connected": ["未接入", "Not connected"],
+  "agents.host.state.not_installed": ["未安装", "Not installed"],
+  "agents.host.state.cli_only": ["仅 CLI 契约", "CLI contract only"],
+  "agents.host.state.unsupported": ["暂不支持", "Unsupported"],
+  "agents.host.setup": ["一键接入", "Connect"],
+  "agents.host.repair": ["修复接入", "Repair"],
+  "agents.host.update": ["更新接入", "Update"],
+  "agents.host.verify": ["检查", "Check"],
+  "agents.host.remove": ["取消接入", "Disconnect"],
+  "agents.host.setup_title": ["接入 {name}？", "Connect {name}?"],
+  "agents.host.repair_title": ["修复 {name} 的接入？", "Repair {name}'s integration?"],
+  "agents.host.setup_body": [
+    "会在 {name} 的配置里写入 muxlayer MCP 入口并安装 agent-delegate Skill。会先备份原配置，只改 MuxLayer 自己管理的条目，其它 MCP、Skill 与设置保持不变。重新打开 {name} 后生效。",
+    "This adds the muxlayer MCP entry and installs the agent-delegate skill for {name}. The original config is backed up first, and only MuxLayer-managed entries change; other MCP servers, skills and settings stay intact. Reopen {name} to load it.",
+  ],
+  "agents.host.remove_title": ["取消 {name} 的接入？", "Disconnect {name}?"],
+  "agents.host.remove_body": [
+    "只移除 MuxLayer 管理的 muxlayer MCP 条目和未被修改的 agent-delegate Skill，保留其它配置、Skill、模型与登录。",
+    "Only the MuxLayer-managed muxlayer MCP entry and the unmodified agent-delegate skill are removed. Other config, skills, models and sign-in stay.",
+  ],
+  "agents.host.already": ["{name} 已经接入，无需重复写入", "{name} is already configured; nothing changed"],
+  "agents.host.already_removed": ["{name} 没有 MuxLayer 管理的接入配置", "{name} has no managed MuxLayer integration"],
+  "agents.host.kept_user": [
+    "{name} 的配置或 Skill 被用户修改过，已保留；如需强制移除请再次确认。",
+    "{name}'s config or skill was modified by the user and was kept; confirm again to force removal.",
+  ],
+  "agents.host.verify_ok": ["{name} 配置与当前候选 CLI 一致", "{name}'s config matches the current CLI"],
+  "agents.host.verify_failed": ["{name} 接入检查未通过：", "{name} integration check failed:"],
+  "agents.host.outcome.configured": [
+    "{name} 接入已完成（MCP：{mcp}，Skill：{skill}）。重新打开 {name} 后生效。",
+    "{name} integration saved (MCP: {mcp}; Skill: {skill}). Reopen {name} to load it.",
+  ],
+  "agents.host.outcome.updated": [
+    "{name} 接入已更新（MCP：{mcp}，Skill：{skill}）。重新打开 {name} 后生效。",
+    "{name} integration updated (MCP: {mcp}; Skill: {skill}). Reopen {name} to load it.",
+  ],
+  "agents.host.outcome.repaired": [
+    "{name} 接入已修复（MCP：{mcp}，Skill：{skill}）。重新打开 {name} 后生效。",
+    "{name} integration repaired (MCP: {mcp}; Skill: {skill}). Reopen {name} to load it.",
+  ],
+  "agents.host.warn.conflict": [
+    "已存在一个不是 MuxLayer 管理的 muxlayer MCP 条目；没有改动它，如需替换请用“修复接入”。",
+    "An existing muxlayer MCP entry is not managed by MuxLayer and was left untouched; use Repair to replace it.",
+  ],
+  "agents.host.warn.modified": [
+    "已安装的 agent-delegate Skill 被修改过；没有覆盖，如需覆盖请用“修复接入”。",
+    "The installed agent-delegate skill was modified; it was not overwritten. Use Repair to replace it.",
+  ],
+  "agents.host.warn.stale": [
+    "muxlayer 入口指向旧路径；下次接入会更新它。",
+    "The MuxLayer MCP entry points to an old executable path; setup will update it.",
+  ],
+  "agents.host.removed": ["已取消 {name} 的接入。", "{name} integration removed."],
+  "agents.host.force_remove": ["强制移除", "Force remove"],
+  "agents.host.force_remove_title": ["强制移除 {name} 的接入？", "Force remove {name}'s integration?"],
+  "agents.host.force_remove_body": [
+    "你修改过 MuxLayer 管理的配置或 Skill。强制移除只删除 MuxLayer 自己的条目和 agent-delegate Skill，其它配置保持不变。",
+    "You modified MuxLayer-managed config or the skill. Force removal only deletes MuxLayer's own entry and the agent-delegate skill; other settings stay.",
   ],
 } satisfies MessageTable;

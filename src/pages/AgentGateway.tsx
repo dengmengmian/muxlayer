@@ -9,25 +9,28 @@ import {
   Notice,
   useConfirm,
 } from "@/components/ui";
+import * as api from "@/lib/api";
+import { toast } from "@/components/common/Toast";
 import { useI18n } from "@/lib/i18n";
 import { usePolling } from "@/lib/usePolling";
 import { useAgentGateway } from "@/store/agentGateway";
 import type { AgentGatewayAgentStatus } from "@/lib/bindings";
-import { McpDialog, type McpAction } from "./agents/McpDialog";
-import { isReady } from "./agents/model";
+import { HostIntegrations } from "./agents/Hosts";
+import { ManifestDialog } from "./agents/ManifestDialog";
+import { agentErrorText, isReady } from "./agents/model";
 import { PathDialog, type PathTarget } from "./agents/PathDialog";
-import { AgentRow, ClientRow, openPage } from "./agents/Rows";
+import { AgentRow, openPage } from "./agents/Rows";
 import { ServiceInspector } from "./agents/ServiceInspector";
 import { TaskInspector } from "./agents/TaskInspector";
 import { TaskList } from "./agents/TaskList";
-import { AgentInspector, ClientInspector } from "./agents/ToolInspectors";
+import { AgentInspector } from "./agents/ToolInspectors";
 import { TryIt } from "./agents/TryIt";
 
 const MANAGER_MS = 5000;
 const SERVE = "agentgate-serve";
 
 /// Agent 互调：外部 Agent、调用端和派过的任务都在这一页。
-/// 右侧详情写在网址里（?task= / ?agent= / ?client= / ?service=1）。
+/// 右侧详情写在网址里（?task= / ?agent= / ?service=1）。
 export function AgentGateway() {
   const { t } = useI18n();
   const [params, setParams] = useSearchParams();
@@ -35,10 +38,8 @@ export function AgentGateway() {
   const { overview, overviewError, isDetecting, manager, managerError } = store;
   const { detect, refreshManager } = store;
   const [ask, confirmDialog] = useConfirm();
-  const [mcp, setMcp] = useState<{ id: string; action: McpAction } | null>(
-    null
-  );
   const [path, setPath] = useState<PathTarget | null>(null);
+  const [manifestOpen, setManifestOpen] = useState(false);
 
   useEffect(() => {
     void detect();
@@ -51,6 +52,9 @@ export function AgentGateway() {
       <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
         {t("agents.external")}
       </h2>
+      <Button onClick={() => setManifestOpen(true)}>
+        {t("agents.import_manifest")}
+      </Button>
       <Button busy={isDetecting} onClick={() => void detect()}>
         {!isDetecting && (
           <RefreshCcw aria-hidden="true" className="h-3.5 w-3.5" />
@@ -78,18 +82,16 @@ export function AgentGateway() {
     );
   }
 
-  const { agents, clients, cli } = overview;
+  const { agents, cli } = overview;
   const agentName = (id: string) =>
     agents.find((agent) => agent.id === id)?.name ?? id;
   const opened = {
     task: params.get("task"),
     agent: agents.find((agent) => agent.id === params.get("agent")),
-    client: clients.find((client) => client.id === params.get("client")),
     isService: params.has("service"),
   };
   const open = (next: Record<string, string>) => setParams(next);
   const close = () => setParams({});
-  const mcpClient = clients.find((client) => client.id === mcp?.id);
   const ready = agents.filter((agent) => isReady(agent, store.tests[agent.id]));
   const isRunning = manager?.agent.running ?? overview.service.running;
   const isStarting = manager?.agent_starting ?? false;
@@ -124,6 +126,33 @@ export function AgentGateway() {
       path: agent.configured_path ?? agent.executable ?? "",
       isCustom: agent.configured_path !== null,
     });
+  const toggleAgent = (agent: AgentGatewayAgentStatus) => {
+    void (async () => {
+      try {
+        await api.setAgentGatewayAgentEnabled(agent.id, !agent.enabled);
+        await detect();
+      } catch (reason) {
+        toast("error", agentErrorText(reason as api.AppError, t));
+      }
+    })();
+  };
+  const removeManifest = (agent: AgentGatewayAgentStatus) =>
+    ask({
+      title: t("agents.remove_manifest_title", { name: agent.name }),
+      body: t("agents.remove_manifest_body", { name: agent.name }),
+      confirmLabel: t("agents.remove_manifest"),
+      run: () => {
+        void (async () => {
+          try {
+            await api.removeAgentGatewayManifest(agent.id);
+            toast("success", t("agents.manifest_removed", { name: agent.name }));
+            await detect();
+          } catch (reason) {
+            toast("error", agentErrorText(reason as api.AppError, t));
+          }
+        })();
+      },
+    });
 
   return (
     <div className="flex h-full min-w-0">
@@ -150,6 +179,17 @@ export function AgentGateway() {
             {overviewError && (
               <Notice tone="warn">
                 {t("agents.detect_failed", { error: overviewError })}
+              </Notice>
+            )}
+            {overview.registry_errors.length > 0 && (
+              <Notice tone="warn">
+                {t("agents.registry_errors", {
+                  count: overview.registry_errors.length,
+                })}{" "}
+                {overview.registry_errors
+                  .slice(0, 3)
+                  .map((error) => error.message)
+                  .join(" · ")}
               </Notice>
             )}
             {!cli.installed && (
@@ -184,31 +224,21 @@ export function AgentGateway() {
                 canTest={cli.installed}
                 onTest={() => askTest(agent)}
                 onEditPath={() => editAgentPath(agent)}
+                onToggleEnabled={() => toggleAgent(agent)}
+                onRemoveManifest={
+                  agent.registry_source === "user"
+                    ? () => removeManifest(agent)
+                    : undefined
+                }
                 onOpen={() => open({ agent: agent.id })}
               />
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pb-2 pt-6">
-            <h2 className="min-w-0 flex-1 text-base font-semibold tracking-[-0.02em]">
-              {t("agents.callers")}
-            </h2>
-          </div>
-          <div className="rounded-lg shadow-hairline">
-            {clients.length === 0 && (
-              <p className="py-2 text-text-secondary">
-                {t("agents.clients.none")}
-              </p>
-            )}
-            {clients.map((client) => (
-              <ClientRow
-                key={client.id}
-                client={client}
-                onChange={(action) => setMcp({ id: client.id, action })}
-                onOpen={() => open({ client: client.id })}
-              />
-            ))}
-          </div>
+          <HostIntegrations
+            hosts={overview.hosts}
+            onChanged={() => void detect()}
+          />
 
           <TryIt agents={ready.length > 0 ? ready : agents} />
           <TaskList
@@ -228,9 +258,6 @@ export function AgentGateway() {
           onClose={close}
         />
       )}
-      {opened.client && (
-        <ClientInspector client={opened.client} onClose={close} />
-      )}
       {opened.agent && (
         <AgentInspector
           agent={opened.agent}
@@ -248,14 +275,10 @@ export function AgentGateway() {
           onClose={close}
         />
       )}
-      {mcp && mcpClient && (
-        <McpDialog
-          client={mcpClient}
-          action={mcp.action}
-          onClose={() => setMcp(null)}
-        />
-      )}
       {path && <PathDialog target={path} onClose={() => setPath(null)} />}
+      {manifestOpen && (
+        <ManifestDialog onClose={() => setManifestOpen(false)} />
+      )}
       {confirmDialog}
     </div>
   );

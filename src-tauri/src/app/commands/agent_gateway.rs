@@ -191,3 +191,74 @@ pub fn open_agent_gateway_data_dir() -> Result<bool, AppError> {
     open::that(&dir).map_err(|error| AppError::internal(format!("Cannot open folder: {error}")))?;
     Ok(true)
 }
+
+#[tauri::command]
+#[specta::specta]
+pub async fn refresh_agent_gateway_registry() -> Result<management::RegistryRefreshReport, AppError>
+{
+    management::registry_refresh(&data_dir()?).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn validate_agent_gateway_manifest(
+    raw: String,
+) -> Result<management::ManifestValidation, AppError> {
+    management::validate_manifest(&data_dir()?, &raw)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn import_agent_gateway_manifest(
+    raw: String,
+) -> Result<management::ManifestImportResult, AppError> {
+    management::import_manifest(&data_dir()?, &raw).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_agent_gateway_manifest(agent_id: String) -> Result<bool, AppError> {
+    management::remove_manifest(&data_dir()?, &agent_id).await?;
+    Ok(true)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_agent_gateway_agent_enabled(
+    agent_id: String,
+    enabled: bool,
+) -> Result<management::AgentDescriptor, AppError> {
+    management::set_agent_enabled(&data_dir()?, &agent_id, enabled).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn setup_agent_gateway_host(
+    host_id: String,
+    repair: bool,
+    state: State<'_, AppState>,
+) -> Result<management::HostSetupOutcome, AppError> {
+    let serve = management::load_serve_setting(&state.db)?;
+    management::setup_host_integration(&data_dir()?, serve.as_deref(), &host_id, repair).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_agent_gateway_host(
+    host_id: String,
+    force: bool,
+    state: State<'_, AppState>,
+) -> Result<management::HostSetupOutcome, AppError> {
+    let serve = management::load_serve_setting(&state.db)?;
+    management::remove_host_integration(&data_dir()?, serve.as_deref(), &host_id, force).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn verify_agent_gateway_host(
+    host_id: String,
+    state: State<'_, AppState>,
+) -> Result<management::HostVerification, AppError> {
+    let serve = management::load_serve_setting(&state.db)?;
+    management::verify_host_integration(&data_dir()?, serve.as_deref(), &host_id).await
+}

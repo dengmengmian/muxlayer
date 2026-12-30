@@ -1,7 +1,6 @@
 import type { AppError } from "@/lib/api";
 import type {
   AgentGatewayAgentStatus,
-  AgentGatewayClientStatus,
   GatewayManagerStatus,
   TaskState,
   TaskSummary,
@@ -32,6 +31,9 @@ const KNOWN_ERRORS = new Set([
   "AGENT_GATEWAY_SERVICE_STOP_FAILED",
   "AGENT_GATEWAY_SERVICE_NOT_RUNNING",
   "AGENT_GATEWAY_TEST_FAILED",
+  "AGENT_GATEWAY_MANIFEST_INVALID",
+  "AGENT_GATEWAY_REGISTRY_ERROR",
+  "AGENT_GATEWAY_CONFIG_UNREADABLE",
 ]);
 
 /// 只认错误码；认不出的直接给后端原文，不去猜里面的文字。
@@ -62,22 +64,6 @@ export interface Status {
   key: string;
 }
 
-/// 绿色只表示配置写入成功；运行状态在文案里单独说明。
-const CLIENT_TONE: Record<string, Tone> = {
-  configured: "live",
-  stale: "warn",
-  conflict: "warn",
-  unavailable: "bad",
-  error: "bad",
-};
-
-export function clientStatus(client: AgentGatewayClientStatus): Status {
-  return {
-    tone: CLIENT_TONE[client.config_status] ?? "neutral",
-    key: `agents.client.${client.config_status}`,
-  };
-}
-
 /// 检测到只能说明可以试；真跑通过一次才给绿色「已验证」。
 const AGENT_TONE: Record<string, Tone> = {
   available: "warn",
@@ -85,6 +71,14 @@ const AGENT_TONE: Record<string, Tone> = {
   not_configured: "warn",
   not_executable: "bad",
   error: "bad",
+  disabled: "neutral",
+  untrusted: "warn",
+  degraded: "warn",
+  auth_required: "warn",
+  unsupported_version: "bad",
+  unsupported_platform: "bad",
+  missing_dependency: "bad",
+  unknown: "neutral",
 };
 
 export const hasPassed = (test: AgentTest | undefined) =>
@@ -95,6 +89,8 @@ export function agentStatus(
   agent: AgentGatewayAgentStatus,
   test: AgentTest | undefined
 ): Status {
+  // 已禁用的 Agent 即使上次测试通过也不能显示成“已验证可用”。
+  if (!agent.enabled) return { tone: "neutral", key: "agents.agent.disabled" };
   if (test?.status === "running") {
     return { tone: "neutral", key: "agents.agent.testing" };
   }
@@ -111,7 +107,7 @@ export function isReady(
   test: AgentTest | undefined
 ): boolean {
   if (test && test.status !== "running") return hasPassed(test);
-  return agent.state === "available";
+  return agent.state === "available" && agent.available !== false;
 }
 
 export function serviceStatus(

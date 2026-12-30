@@ -9,6 +9,7 @@ export function TryIt({ agents }: { agents: AgentGatewayAgentStatus[] }) {
     ? JSON.stringify(
         {
           agent: agent.id,
+          cwd: "/abs/path/to/workspace",
           prompt: t("agents.try.prompt", { agent: agent.id }),
           permission: "read_only",
         },

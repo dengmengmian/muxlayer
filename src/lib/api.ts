@@ -952,6 +952,24 @@ export const removeAgentGatewayMcp = (client: string, confirmed: boolean) =>
   unwrap(bindings.removeAgentGatewayMcp(client, confirmed));
 export const getAgentGatewayMcpCopy = (client: string) =>
   unwrap(bindings.getAgentGatewayMcpCopy(client));
+export const refreshAgentGatewayRegistry = () =>
+  unwrap(bindings.refreshAgentGatewayRegistry());
+export const validateAgentGatewayManifest = (raw: string) =>
+  unwrap(bindings.validateAgentGatewayManifest(raw));
+export const importAgentGatewayManifest = (raw: string) =>
+  unwrap(bindings.importAgentGatewayManifest(raw));
+export const removeAgentGatewayManifest = (agentId: string) =>
+  unwrap(bindings.removeAgentGatewayManifest(agentId));
+export const setAgentGatewayAgentEnabled = (
+  agentId: string,
+  enabled: boolean
+) => unwrap(bindings.setAgentGatewayAgentEnabled(agentId, enabled));
+export const setupAgentGatewayHost = (hostId: string, repair: boolean) =>
+  unwrap(bindings.setupAgentGatewayHost(hostId, repair));
+export const removeAgentGatewayHost = (hostId: string, force: boolean) =>
+  unwrap(bindings.removeAgentGatewayHost(hostId, force));
+export const verifyAgentGatewayHost = (hostId: string) =>
+  unwrap(bindings.verifyAgentGatewayHost(hostId));
 export const getAgentGatewayDiagnostics = () =>
   unwrap(bindings.getAgentGatewayDiagnostics());
 export const openAgentGatewayDataDir = () =>

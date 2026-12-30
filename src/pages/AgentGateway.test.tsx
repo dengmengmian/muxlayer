@@ -39,6 +39,19 @@ function agent(
     detection: "common",
     warnings: [],
     error: null,
+    aliases: id === "codex-native" ? ["codex"] : ["claude"],
+    description: "",
+    protocol: "native",
+    adapter: id === "codex-native" ? "native-codex" : "native-claude",
+    discovery_status: "available",
+    enabled: true,
+    trusted: true,
+    capabilities: ["run", "read_only"],
+    registry_source: "bundled",
+    profiles: [],
+    website: null,
+    install_hint: null,
+    icon: null,
     ...overrides,
   };
 }
@@ -112,6 +125,9 @@ function overview(
       install_hint: "install",
       download_url: "https://example.test",
     },
+    hosts: [],
+    registry_errors: [],
+    registry_revision: 1,
     clients: [
       client("codeleveler", {
         config_status: "configured",
@@ -295,7 +311,7 @@ describe("AgentGateway", () => {
     });
   });
 
-  it("uses the approved structure: title, runtime strip, agents, callers and example", async () => {
+  it("uses the approved structure: title, runtime strip, agents, hosts and example", async () => {
     renderPage();
     expect(await screen.findByText("Agent service running")).toBeVisible();
     expect(
@@ -317,23 +333,6 @@ describe("AgentGateway", () => {
     ).toBeEnabled();
 
     expect(
-      screen.getByRole("heading", { name: "Callers" })
-    ).toBeInTheDocument();
-    const leveler = await tool("CodeLeveler");
-    expect(
-      within(leveler).getByText("/Users/me/.leveler/config.toml")
-    ).toBeVisible();
-    expect(leveler).toHaveTextContent("Written · runtime unknown");
-    expect(
-      within(leveler).getByRole("button", { name: "Remove config" })
-    ).toBeInTheDocument();
-    const pi = await tool("Pi Agent");
-    expect(pi).toHaveTextContent("Not configured");
-    expect(
-      within(pi).getByRole("button", { name: "Configure MCP" })
-    ).toBeInTheDocument();
-
-    expect(
       screen.getByRole("heading", { name: "Read-only call example" })
     ).toBeInTheDocument();
     const sample = screen.getByText(/agent_list/);
@@ -343,6 +342,83 @@ describe("AgentGateway", () => {
     expect(sample).toHaveTextContent(/"agent": "codex-native"/);
     expect(sample).toHaveTextContent(/"permission": "read_only"/);
     expect(screen.getByRole("region", { name: "Tasks" })).toBeInTheDocument();
+  });
+
+  it("shows host integrations and runs one-click setup, verify and disconnect", async () => {
+    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
+      overview({
+        hosts: [
+          {
+            host_id: "claude-code",
+            name: "Claude Code",
+            installed: true,
+            version: "2.1.358",
+            executable: "/opt/homebrew/bin/claude",
+            integration_mode: "mcp+skill",
+            mcp_state: "not_configured",
+            skill_state: "not_installed",
+            skill_version: null,
+            ready: false,
+            config_path: "/Users/me/.claude.json",
+            skill_path: "/Users/me/.claude/skills/agent-delegate",
+            requires_reload: true,
+            can_setup: true,
+            can_remove: false,
+            warnings: [],
+            error: null,
+          },
+        ],
+      })
+    );
+    vi.mocked(api.setupAgentGatewayHost).mockResolvedValue({
+      host_id: "claude-code",
+      action: "configured",
+      mcp_state: "configured",
+      skill_state: "installed",
+      mcp_changed: true,
+      skill_changed: true,
+      skill_version: "1.0.0",
+      backup_paths: [],
+      warnings: [],
+      message: "saved",
+    });
+    vi.mocked(api.verifyAgentGatewayHost).mockResolvedValue({
+      host_id: "claude-code",
+      config_valid: true,
+      mcp_configured: true,
+      gateway_entry_matches: true,
+      skill_installed: true,
+      skill_matches_release: true,
+      ok: true,
+      details: [],
+    });
+    renderPage();
+    expect(
+      await screen.findByRole("heading", { name: /Host integrations/ })
+    ).toBeInTheDocument();
+    const region = await screen.findByRole("region", {
+      name: /Host integrations/,
+    });
+    const host = within(region).getByRole("group", { name: "Claude Code" });
+    await click(host, "Connect");
+    await click(await dialog(), "Connect");
+    await waitFor(() =>
+      expect(api.setupAgentGatewayHost).toHaveBeenCalledWith(
+        "claude-code",
+        false
+      )
+    );
+    await waitFor(() => expect(api.getAgentGatewayOverview).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(within(region).getByRole("group", { name: "Claude Code" })).toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(api.verifyAgentGatewayHost).toHaveBeenCalledTimes(0)
+    );
+    await click(within(region).getByRole("group", { name: "Claude Code" }), "Check");
+    await waitFor(() =>
+      expect(api.verifyAgentGatewayHost).toHaveBeenCalledWith("claude-code")
+    );
   });
 
   it("says the service is stopped when the manager says so", async () => {
@@ -441,43 +517,6 @@ describe("AgentGateway", () => {
     );
   });
 
-  it("shows the file and the exact entry before configuring CodeLeveler", async () => {
-    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
-      overview({ clients: [client("codeleveler")] })
-    );
-    renderPage();
-    await click(await tool("CodeLeveler"), "Configure MCP");
-    const preview = await dialog();
-    expect(preview).toHaveTextContent("/Users/me/.leveler/config.toml");
-    expect(preview).toHaveTextContent('[[mcp_servers]] name = "muxlayer"');
-    expect(api.configureAgentGatewayMcp).not.toHaveBeenCalled();
-    await click(preview, "Write config");
-    await waitFor(() =>
-      expect(api.configureAgentGatewayMcp).toHaveBeenCalledWith(
-        "codeleveler",
-        true
-      )
-    );
-  });
-
-  it("never overwrites an entry with the same name that was not added here", async () => {
-    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
-      overview({
-        clients: [
-          client("pi", { config_status: "conflict", command: "/other/tool" }),
-        ],
-      })
-    );
-    renderPage();
-    const pi = await tool("Pi Agent");
-    expect(pi).toHaveTextContent(/left alone/);
-    expect(
-      within(pi).queryByRole("button", {
-        name: /Configure MCP|Update config|Remove config/,
-      })
-    ).toBeNull();
-  });
-
   it("shows unverified Codex auth without claiming it is available", async () => {
     vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
       overview({
@@ -567,60 +606,8 @@ describe("AgentGateway", () => {
     renderPage();
     await testCodex();
     expect(
-      await screen.findByText(/No answer after two minutes/)
+      await screen.findByText(/No answer after three minutes/)
     ).toBeInTheDocument();
-  });
-
-  it("distinguishes a configured client from a client that cannot run", async () => {
-    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
-      overview({
-        clients: [
-          client("codeleveler"),
-          client("pi", {
-            config_status: "unavailable",
-            error: "env: node: No such file or directory",
-          }),
-        ],
-      })
-    );
-    renderPage();
-    const pi = await tool("Pi Agent");
-    expect(pi).toHaveTextContent("Installed but cannot run");
-    expect(pi).toHaveTextContent(/Pi needs Node.js/);
-    fireEvent.click(await details("Pi Agent"));
-    expect(
-      await screen.findByText(/env: node: No such file or directory/)
-    ).toBeInTheDocument();
-  });
-
-  it("allows updating and removing a stale managed MCP entry", async () => {
-    vi.mocked(api.getAgentGatewayOverview).mockResolvedValue(
-      overview({
-        clients: [
-          client("codeleveler"),
-          client("pi", {
-            config_status: "stale",
-            configured: true,
-            managed: true,
-            matching: false,
-            command: "/old/agentgate-serve",
-          }),
-        ],
-      })
-    );
-    renderPage();
-    const pi = await tool("Pi Agent");
-    expect(pi).toHaveTextContent("Points to an old program");
-    await click(pi, "Update config");
-    const preview = await dialog();
-    expect(preview).toHaveTextContent("/old/agentgate-serve");
-    expect(preview).toHaveTextContent("/opt/homebrew/bin/agentgate-serve");
-    await click(preview, "Cancel");
-    await click(pi, "Remove config");
-    await click(await dialog(), "Disconnect");
-    await waitFor(() =>
-      expect(api.removeAgentGatewayMcp).toHaveBeenCalledWith("pi", true)
-    );
   });
 
   it("keeps historical service errors out of the healthy runtime summary", async () => {

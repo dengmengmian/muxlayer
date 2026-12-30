@@ -43,7 +43,30 @@ export const useAgentGateway = create<AgentGatewayStore>()((set, get) => {
       set({ isDetecting: true });
       try {
         const overview = await api.getAgentGatewayOverview();
-        if (mine === latestDetect) set({ overview, overviewError: null });
+        if (mine === latestDetect) {
+          // 测试结果绑定到 executable/version/enabled/discovery_status；
+          // 路径、版本或状态变化后清掉旧结果，避免“改路径后仍显示已验证”。
+          const previous = get().overview;
+          const tests = { ...get().tests };
+          if (previous) {
+            for (const [id, test] of Object.entries(tests)) {
+              if (test.status === "running") continue;
+              const before = previous.agents.find((a) => a.id === id);
+              const after = overview.agents.find((a) => a.id === id);
+              if (
+                !after ||
+                !before ||
+                before.executable !== after.executable ||
+                before.version !== after.version ||
+                before.enabled !== after.enabled ||
+                before.discovery_status !== after.discovery_status
+              ) {
+                delete tests[id];
+              }
+            }
+          }
+          set({ overview, overviewError: null, tests });
+        }
       } catch (reason) {
         if (mine === latestDetect) {
           set({ overviewError: (reason as api.AppError).message });
