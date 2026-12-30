@@ -148,6 +148,7 @@ impl agentgate_lib::agent_gateway::AdapterFactory for FakeFactory {
             permissions: vec![agentgate_lib::agent_gateway::PermissionMode::ReadOnly],
             supports_continuation: true,
             supports_cancel: true,
+            ..Default::default()
         }
     }
     fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
@@ -317,6 +318,7 @@ async fn mcp_initialize_list_and_run_status_round_trip() {
             "agent_list",
             "agent_run",
             "agent_continue",
+            "agent_wait",
             "agent_status",
             "agent_cancel"
         ]
@@ -536,7 +538,7 @@ async fn cancel_is_a_real_provider_interrupt_and_business_failures_are_reported(
     // 未知任务：业务错误以 isError 结果返回，保留原 code。
     let unknown = Harness::tool(&mut gateway, "agent_status", json!({"task_id":"nope"})).await;
     assert_eq!(unknown["result"]["isError"], true);
-    assert_eq!(tool_payload(&unknown)["error"]["code"], "not_found");
+    assert_eq!(tool_payload(&unknown)["error"]["code"], "task_not_found");
 
     // 参数校验失败是 -32602。
     let invalid = Harness::tool(&mut gateway, "agent_run", json!({"agent":"fake-native"})).await;
@@ -627,7 +629,7 @@ async fn service_status_and_agent_session_are_available_over_ipc() {
         .await
         .unwrap()
         .unwrap_err();
-    assert_eq!(missing.code, ErrorCode::NotFound);
+    assert_eq!(missing.code, ErrorCode::TaskNotFound);
     harness.stop().await;
 }
 

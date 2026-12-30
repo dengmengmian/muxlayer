@@ -56,6 +56,8 @@ async fn rejected_second_service_does_not_recover_the_owners_running_tasks() {
             active_task_id: Some("owner-task".into()),
             task_ids: vec!["owner-task".into()],
             created_at: now.clone(),
+
+            ..Default::default()
         })
         .unwrap();
     store
@@ -74,6 +76,8 @@ async fn rejected_second_service_does_not_recover_the_owners_running_tasks() {
             started_at: None,
             timeout_secs: None,
             finished_at: None,
+
+            ..Default::default()
         })
         .unwrap();
     let second = tokio::time::timeout(
