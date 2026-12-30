@@ -201,8 +201,11 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<OwnedChild> {
 exit_file="${MUXLAYER_EXIT_STATUS_FILE-}"
 unset MUXLAYER_EXIT_STATUS_FILE
 exec 4<&0
+interrupted=0
+trap 'interrupted=1; if [ -n "${agent-}" ]; then kill -INT "$agent" 2>/dev/null; fi' USR1
 "$@" <&4 4<&- 3<&- &
 agent=$!
+if [ "$interrupted" = 1 ]; then kill -INT "$agent" 2>/dev/null; fi
 exec 4<&-
 (
     trap '' TERM
@@ -212,7 +215,6 @@ exec 4<&-
     kill -KILL 0
 ) </dev/null >/dev/null 2>&1 &
 exec 0<&- 3<&- 1>&- 2>&-
-trap 'kill -INT "$agent" 2>/dev/null' USR1
 wait "$agent"
 rc=$?
 while kill -0 "$agent" 2>/dev/null; do

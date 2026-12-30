@@ -8,7 +8,7 @@ description = "CodeLeveler coding agent CLI (declarative JSONL adapter; read-onl
 protocol = "cli"
 command = "leveler"
 aliases = ["leveler"]
-required_version = ">=1.0.30"
+required_version = ">=1.0.31"
 vendor = "CodeLeveler"
 icon = "leveler"
 
@@ -44,6 +44,8 @@ args = [
   "--resume", "{{session_id}}",
   "--output", "jsonl",
   "--permission", "request-approval",
+  "--deny-network",
+  "--confirm-recovery",
   "--max-model-steps", "60",
   "{{prompt}}",
 ]

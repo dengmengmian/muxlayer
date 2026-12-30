@@ -14,11 +14,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    sync::{mpsc, Mutex as AsyncMutex},
+    sync::{mpsc, Mutex as AsyncMutex, Notify},
 };
 
 const STDERR_TAIL_BYTES: usize = 4096;
-const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
+// The process owner allows itself 8s to clean up the tree; wait with margin
+// so a clean cleanup is not reported as a failed one.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
 fn protocol_error(message: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Protocol, message)
@@ -50,7 +52,11 @@ fn map_exit_code_name(name: &str) -> (Option<ErrorCode>, Option<TurnOutcome>, bo
 }
 
 fn map_error_code_text(text: &str) -> ErrorCode {
-    let (code, _, _) = map_exit_code_name(text.trim());
+    let trimmed = text.trim();
+    if trimmed == "cancelled" {
+        return ErrorCode::TaskCancelled;
+    }
+    let (code, _, _) = map_exit_code_name(trimmed);
     code.unwrap_or(ErrorCode::Adapter)
 }
 
@@ -164,6 +170,7 @@ struct CliAdapter {
     interrupt_requested: Mutex<Option<String>>,
     interrupt_graceful: Mutex<bool>,
     interrupt_deadline: Mutex<Option<Instant>>,
+    cancel_notify: std::sync::Arc<Notify>,
     active_cancel_signal: Mutex<Option<String>>,
     state: Mutex<CliTurnState>,
     prompt_file: Mutex<Option<PathBuf>>,
@@ -238,6 +245,7 @@ impl CliRunnerFactory {
             interrupt_requested: Mutex::new(None),
             interrupt_graceful: Mutex::new(false),
             interrupt_deadline: Mutex::new(None),
+            cancel_notify: std::sync::Arc::new(Notify::new()),
             active_cancel_signal: Mutex::new(None),
             state: Mutex::new(CliTurnState::default()),
             prompt_file: Mutex::new(None),
@@ -327,11 +335,7 @@ impl CliAdapter {
             .clone()
             .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "cwd is not set"))?;
         let input = Self::input_mode(section);
-        let prompt_limit = if input == "arg" {
-            self.manifest.limits.prompt_bytes().min(32 * 1024)
-        } else {
-            self.manifest.limits.prompt_bytes()
-        };
+        let prompt_limit = self.manifest.limits.prompt_bytes();
         if prompt.len() > prompt_limit {
             return Err(AgentError::new(
                 ErrorCode::InvalidRequest,
@@ -693,10 +697,17 @@ impl CliAdapter {
                 });
             }
         }
-        let message_matches = output
-            .message_event
-            .as_deref()
-            .is_none_or(|want| want == event_name);
+        let in_progress_list = output
+            .progress_events
+            .as_ref()
+            .map(|events| events.iter().any(|name| name == &event_name));
+        let message_matches = match output.message_event.as_deref() {
+            Some(want) => want == event_name,
+            // With no explicit message_event, old manifests accept any line
+            // that carries the message pointer; a manifest that narrows
+            // progress_events must not leak unlisted events into the answer.
+            None => in_progress_list.unwrap_or(true),
+        };
         let mut extracted = None;
         if message_matches {
             if let Some(message) = output
@@ -751,7 +762,13 @@ impl CliAdapter {
         if interrupted {
             let graceful = std::mem::take(&mut *self.interrupt_graceful.lock().unwrap());
             self.cleanup_prompt_file();
-            let error = if graceful && exit_code == 130 {
+            let cancel_exit = exit_code == 130
+                || self
+                    .manifest
+                    .exit_codes
+                    .get(&exit_code.to_string())
+                    .is_some_and(|kind| kind == "cancelled");
+            let error = if graceful && cancel_exit {
                 None
             } else {
                 Some(adapter_error(
@@ -772,6 +789,15 @@ impl CliAdapter {
                 .error
                 .clone()
                 .unwrap_or_else(|| adapter_error("CLI agent failed"));
+            if error.code == ErrorCode::TaskCancelled {
+                return AdapterEvent::TurnFinished {
+                    thread_id,
+                    turn_id,
+                    outcome: TurnOutcome::Interrupted,
+                    final_answer: None,
+                    error: None,
+                };
+            }
             return AdapterEvent::TurnFinished {
                 thread_id,
                 turn_id,
@@ -1005,9 +1031,18 @@ impl AgentAdapter for CliAdapter {
                 let message = loop {
                     let deadline = *self.interrupt_deadline.lock().unwrap();
                     let Some(deadline) = deadline else {
-                        break self.events.lock().await.recv().await.ok_or_else(|| {
-                            AgentError::new(ErrorCode::ProcessExited, "CLI event stream closed")
-                        })?;
+                        // interrupt() may arm the graceful-cancel deadline while
+                        // this recv is pending; wake it so the 12s kill watch
+                        // actually runs even when the child is silent.
+                        let notified = self.cancel_notify.notified();
+                        tokio::select! {
+                            received = async { self.events.lock().await.recv().await } => {
+                                break received.ok_or_else(|| {
+                                    AgentError::new(ErrorCode::ProcessExited, "CLI event stream closed")
+                                })?;
+                            }
+                            _ = notified => continue,
+                        }
                     };
                     let now = Instant::now();
                     if now >= deadline {
@@ -1141,6 +1176,7 @@ impl AgentAdapter for CliAdapter {
                 *self.interrupt_graceful.lock().unwrap() = true;
                 *self.interrupt_deadline.lock().unwrap() =
                     Some(Instant::now() + Duration::from_secs(12));
+                self.cancel_notify.notify_one();
                 let sent = match self.child.lock().await.as_mut() {
                     Some(child) => child.request_graceful_cancel().is_ok(),
                     None => false,
@@ -1293,6 +1329,7 @@ authentication = "auth_required"
             interrupt_requested: Mutex::new(None),
             interrupt_graceful: Mutex::new(false),
             interrupt_deadline: Mutex::new(None),
+            cancel_notify: std::sync::Arc::new(Notify::new()),
             active_cancel_signal: Mutex::new(None),
             state: Mutex::new(CliTurnState::default()),
             prompt_file: Mutex::new(None),

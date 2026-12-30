@@ -274,13 +274,27 @@ pub(crate) async fn probe_output(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    // 探测不继承可能影响输出的 Agent 环境变量；只保留 PATH/HOME。
+    // 探测只需要执行版本命令所需的最小环境；不继承 MuxLayer 进程中的
+    // 任何业务凭据或其他 Agent 配置（PATH/HOME/TMPDIR/语言等）。
+    command.env_clear();
     for key in [
-        "AGENTGATE_STUB_LOG",
-        "MUXLAYER_AGENT_DEPTH",
-        "MUXLAYER_AGENT_TASK_ID",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "SHELL",
+        "USER",
+        "LOGNAME",
+        "SystemRoot",
+        "WINDIR",
     ] {
-        command.env_remove(key);
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
     }
     let mut child = command
         .spawn()

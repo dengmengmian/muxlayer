@@ -1359,7 +1359,7 @@ impl AgentService {
         }
         let mut first_error: Option<AgentError> = storage_errors.into_iter().next();
         for adapter in adapters {
-            let result = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+            let result = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                 .await
                 .unwrap_or_else(|_| Err(AgentError::timeout("adapter shutdown timed out")));
             if let Err(e) = result {
@@ -1530,7 +1530,6 @@ fn append_event_locked(
             if state.events_truncated.contains(&task.task_id) {
                 return Ok(());
             }
-            state.events_truncated.insert(task.task_id.clone());
             if count >= MAX_PERSISTED_EVENTS_PER_TASK {
                 return Ok(());
             }
@@ -1549,6 +1548,10 @@ fn append_event_locked(
             };
             match inner.store.append_event(&marker) {
                 Ok(stored) => {
+                    // Mark truncated only after the marker is durable so a
+                    // transient append failure retries instead of silently
+                    // dropping the flag for the rest of the task.
+                    state.events_truncated.insert(task.task_id.clone());
                     state.event_seq.insert(task.task_id.clone(), stored.seq);
                     state
                         .event_count
@@ -1772,7 +1775,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
         })
         .flatten();
         if let Some(adapter) = adapter {
-            let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+            let cleanup = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                 .await
                 .unwrap_or_else(|_| Err(AgentError::timeout("adapter cleanup timed out")));
             if let Err(cleanup_error) = cleanup {
@@ -2050,7 +2053,7 @@ async fn execute(
                 // native thread mapping survives and continuation reconnects in a
                 // fresh adapter. This avoids idle provider processes leaking until
                 // the service restarts.
-                let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+                let cleanup = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                     .await
                     .unwrap_or_else(|_| {
                         Err(AgentError::timeout("adapter scope cleanup timed out"))
