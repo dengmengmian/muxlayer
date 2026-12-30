@@ -101,7 +101,10 @@ export function AgentRow({
             {" · "}
             {agent.protocol || "—"} / {agent.adapter || "—"}
             {agent.capabilities.length > 0 && (
-              <>{" · "}{agent.capabilities.join(", ")}</>
+              <>
+                {" · "}
+                {agent.capabilities.join(", ")}
+              </>
             )}
           </span>
         </button>
