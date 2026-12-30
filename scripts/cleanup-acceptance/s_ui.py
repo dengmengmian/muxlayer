@@ -96,10 +96,26 @@ def set_theme_lang(lang, theme):
 
 
 def goto_page(page, lang):
+    import r7lib as _r
+
     g = NAV[lang]["page_group"][page]
-    e.press_nav(NAV[lang]["groups"][g])
-    e.press_nav(NAV[lang]["tabs"][page])
-    time.sleep(0.9)
+    last = None
+    for _attempt in range(3):
+        try:
+            e.press_nav(NAV[lang]["groups"][g])
+            e.press_nav(NAV[lang]["tabs"][page])
+            time.sleep(0.9)
+            if e.texts_main():
+                return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+        try:
+            _r.ensure_focus()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    if last is not None:
+        raise last
 
 
 def main_overflow(win_rect):

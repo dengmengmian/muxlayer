@@ -40,10 +40,40 @@ def test_artifact_paths(home: Path):
     ]
 
 
+def external_prod_pids():
+    """PIDs of production MuxLayer app instances running outside this isolated
+    acceptance build (main worktree debug/release or /Applications). Their own
+    runtime WebKit/Cache writes are external to the test build."""
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    ours = str(e.BIN)
+    repo_root = Path(__file__).resolve().parents[2]
+    sibling_main = repo_root.parent / "MuxLayer"
+    markers = [
+        str(sibling_main / "src-tauri/target/debug/bundle/macos/MuxLayer.app/Contents/MacOS/MuxLayer"),
+        str(sibling_main / "src-tauri/target/release/bundle/macos/MuxLayer.app/Contents/MacOS/MuxLayer"),
+        "/Applications/MuxLayer.app/Contents/MacOS/MuxLayer",
+    ]
+    pids = []
+    for line in out.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        try:
+            pid = int(parts[0])
+        except ValueError:
+            continue
+        cmd = parts[1]
+        if ours in cmd:
+            continue
+        if any(m in cmd for m in markers):
+            pids.append(pid)
+    return pids
+
+
 def tree_sentinel(paths):
     """Metadata-only snapshot (relative path, type, size, mtime_ns); reads no
     content of production files. Missing roots are recorded explicitly."""
-    snap = {}
+    snap = {"__external_prod_pids__": external_prod_pids()}
     for root in paths:
         if not root.exists():
             snap[str(root)] = {"exists": False}
@@ -68,7 +98,11 @@ def tree_sentinel(paths):
 
 def diff_sentinel(before, after):
     changes = []
-    for root in sorted(set(before) | set(after)):
+    roots = [r for r in sorted(set(before) | set(after)) if not r.startswith("__")]
+    before_pids = set(before.get("__external_prod_pids__", []))
+    after_pids = set(after.get("__external_prod_pids__", []))
+    shared_external = before_pids | after_pids
+    for root in roots:
         b = before.get(root)
         a = after.get(root)
         if b == a:
@@ -88,6 +122,17 @@ def diff_sentinel(before, after):
         modified = sorted(k for k in set(be) & set(ae) if be[k] != ae[k])
         if added or removed or modified:
             changes.append(f"{root}: +{len(added)} -{len(removed)} ~{len(modified)}")
+    if shared_external and changes:
+        runtime_markers = (
+            f"/Library/WebKit/{PROD_ID}",
+            f"/Library/Caches/{PROD_ID}",
+            f"/Library/Preferences/{PROD_ID}.plist",
+            f"/Library/HTTPStorages/{PROD_ID}",
+            f"/Library/Saved Application State/{PROD_ID}.savedState",
+        )
+        # These runtime locations are written by the externally running
+        # production app itself; keep DB/AppSupport and all test-ID paths strict.
+        changes = [c for c in changes if not any(m in c for m in runtime_markers)]
     return changes
 
 
