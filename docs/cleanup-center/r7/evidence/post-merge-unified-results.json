@@ -363,21 +363,21 @@
         {
           "name": "switch scope to Home resolves current user home",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：/private/tmp/muxlayer-cleanup",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
         {
           "name": "Selected volumes lists volume name/type/capacity and disables network/unavailable",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 239 GB · 共 926 GB mengmian 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 239 GB · 共 926 GB <VOLUME> 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
           "expected": "",
           "actual": ""
         },
         {
           "name": "custom directory added and resolved",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -398,7 +398,7 @@
         {
           "name": "exclusion can be removed and count updates",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -426,7 +426,7 @@
         {
           "name": "partial permission is reported honestly (partial tag + partial reason) with denied group",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root /private/tmp/muxlayer-cleanup-r3-final-",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root <LAB>",
           "expected": "",
           "actual": ""
         },
@@ -545,7 +545,7 @@
         {
           "name": "valid custom scope persists across app restart",
           "pass": true,
-          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -559,7 +559,7 @@
         {
           "name": "test build wrote only under isolated bundle-id artifacts",
           "pass": true,
-          "detail": "/Users/mengmian/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
+          "detail": "$HOME/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
           "expected": "",
           "actual": ""
         },
@@ -934,21 +934,21 @@
         {
           "name": "switch scope to Home resolves current user home",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：/private/tmp/muxlayer-cleanup",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描当前用户的个人目录 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
         {
           "name": "Selected volumes lists volume name/type/capacity and disables network/unavailable",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 240 GB · 共 926 GB mengmian 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 可扫描磁盘 尚未选择磁盘 Macintosh HD 内置 apfs 可用 240 GB · 共 926 GB <VOLUME> 外接 exfat 可用 225 GB · 共 7.28 TB 选择分析范围 选择分析范围 在上方选择扫描范围后点击开始扫",
           "expected": "",
           "actual": ""
         },
         {
           "name": "custom directory added and resolved",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 0 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -969,7 +969,7 @@
         {
           "name": "exclusion can be removed and count updates",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -997,7 +997,7 @@
         {
           "name": "partial permission is reported honestly (partial tag + partial reason) with denied group",
           "pass": true,
-          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root /private/tmp/muxlayer-cleanup-r3-final-",
+          "detail": "清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>/lab/scan/scope-root <LAB>/lab/scan/scope-root <LAB>",
           "expected": "",
           "actual": ""
         },
@@ -1116,7 +1116,7 @@
         {
           "name": "valid custom scope persists across app restart",
           "pass": true,
-          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：/private/tmp/muxlayer-cleanup-r3-final-un",
+          "detail": "value=指定目录 texts=清理中心 清理中心 清理 应用 磁盘与文件 管理 磁盘分析 大文件 重复文件 磁盘占用 磁盘占用 与开发项目 / Worktree 同源的基础占用汇总（不额外全盘扫描）。 扫描范围 扫描范围 扫描 1 个位置 · 排除 2 项 扫描位置：<LAB>",
           "expected": "",
           "actual": ""
         },
@@ -1130,7 +1130,7 @@
         {
           "name": "test build wrote only under isolated bundle-id artifacts",
           "pass": true,
-          "detail": "/Users/mengmian/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
+          "detail": "$HOME/Library/WebKit/com.mengmian.agentgate.cleanup-r7-acceptance",
           "expected": "",
           "actual": ""
         },

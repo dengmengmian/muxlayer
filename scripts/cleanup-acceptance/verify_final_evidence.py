@@ -441,6 +441,16 @@ def main():
         for k, v in PENDING_MACHINE.items():
             if mc.get(k) != v:
                 bad(f"premerge machine_conclusions.{k}={mc.get(k)} != {v}")
+        ir = mc.get("INDEPENDENT_REVIEW")
+        ir_gate = by_gate.get("FINAL_INDEPENDENT_REVIEW_PASS", {}).get("Status")
+        if ir == "PASS":
+            if ir_gate != "PASS":
+                bad("INDEPENDENT_REVIEW=PASS but FINAL_INDEPENDENT_REVIEW_PASS gate not PASS")
+        elif ir == "PASS_AUDITS_AF_FINAL_PENDING":
+            if ir_gate != "PARTIAL":
+                bad("INDEPENDENT_REVIEW pending but FINAL_INDEPENDENT_REVIEW_PASS gate not PARTIAL")
+        else:
+            bad(f"premerge unexpected INDEPENDENT_REVIEW={ir}")
     else:
         for k, v in FINAL_MACHINE.items():
             if mc.get(k) != v:
@@ -513,6 +523,8 @@ def main():
             bad(f"personal home path in tracked {rel}")
         if re.search(r"(?<!lab)/home/", txt):
             bad(f"personal home path in tracked {rel}")
+        if re.search(r"(?<!com\.)(?<![A-Za-z0-9_-])mengmian(?![A-Za-z0-9_-])", txt):
+            bad(f"standalone personal username in tracked {rel}")
         if re.search(r"file:///[A-Za-z0-9_]+/", txt):
             bad(f"file URL with personal path in tracked {rel}")
 

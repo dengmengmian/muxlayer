@@ -1179,7 +1179,7 @@
         "gui_evidence": "REAL-01 21/21 + R7-REAL 22/22 both builds; production sentinel changes 0 (external prod app runtime writes attributed by active PID only); test-ID artifacts cleaned; no user files deleted/moved"
       },
       "Verification Method": "final candidate real Debug+Release GUI acceptance + automated tests + static audit",
-      "Evidence": "REAL-01 21/21 + R7-REAL 22/22 both builds; production sentinel changes 0 (external prod app runtime writes attributed by active PID only); test-ID artifacts cleaned; no user files deleted/moved",
+      "Evidence": "REAL-01 21/21 + R7-REAL 22/22 both builds; production sentinel changes 0 (external prod app runtime writes aggregate path-category attribution while an external prod process is active; AppSupport/DB/test-ID remain strict (L11)); test-ID artifacts cleaned; no user files deleted/moved",
       "Failure History": "Pre-final evidence was superseded by final candidate Debug+Release rerun (84 scenarios, 1546 checks; evidence/final-evidence-manifest.json)",
       "Limitations": ""
     },
@@ -2920,7 +2920,7 @@
     "OPEN_CRITICAL": 0,
     "OPEN_HIGH": 0,
     "OPEN_MEDIUM": 0,
-    "OPEN_LOW": "6 (documented non-blocking limitations in 25-known-limitations.md)",
+    "OPEN_LOW": "6 previous + 7 additional non-blocking limitations disclosed (L7-L13) in 25-known-limitations.md",
     "FINAL_CANDIDATE_IDENTITY": "PASS",
     "LOCAL_MAIN_INTEGRATION": "NOT_MERGED_PENDING",
     "POST_INTEGRATION_VERIFICATION": "NOT_RUN_PENDING",

@@ -21,7 +21,7 @@
 
 `ScanCoverage` 字段：scope kind/label/fingerprint、rootsScanned/rootsDisplay、volumeIds、volumesDiscovered/volumesScanned、skippedVolumes、exclusions、directoriesChecked、filesChecked、totalAllocatedBytes、totalLogicalBytes、skippedItems、permissionDeniedDirs、systemProtectedSkips、userExcludedItems、cloudPlaceholders、specialPathSkips、unknownUnattributedBytes、complete、partialReason、permissionGroups、snapshotId、snapshotMinRecordedBytes、counters。
 
-部分原因优先级：`scan_cancelled` > `node_limit_truncated` > `permission_partial` > `io_errors_partial` > `special_path_skipped`。只有 `state=="completed" && partial_reason.is_none()` 才是 `complete=true`。取消/节点上限/特殊路径/失败快照不可被复用；权限受限/IO 部分快照在相同范围与权限条件未变化时可复用，并保留原 partial 状态。
+部分原因优先级（最终实现）：`scan_cancelled` > `permission_partial` > `io_errors_partial` > `special_path_skipped`（`scan_failed` 由错误状态体现）。只有 `state=="completed" && partial_reason.is_none()` 才是 `complete=true`。导航树 `tree_node_limit` 截断只省略导航节点并披露 `tree_truncated/tree_nodes_omitted`，不产生 `partial_reason=node_limit_truncated`，不使扫描统计/快照文件记录不完整或阻止复用；快照记录上限 `snapshot_record_limit_truncated` 单独使快照 `complete=false` 且不可复用。取消/记录上限/特殊路径/失败快照不可被复用；权限受限/IO 部分快照在相同范围与权限条件未变化时可复用，并保留原 partial 状态。注意：当权限/IO partial 与 special_path_skipped 同时存在时，优先级使 `partial_reason` 仅显示权限/IO（仍为 partial、不假报完整）；若此时快照被复用，special-path 跳过信息仍在 coverage/totals 中保留，该掩蔽细节见 `25-known-limitations.md` L13。
 
 ## 4. 权限分类与 FDA
 
@@ -34,7 +34,7 @@
 
 ## 6. 真实 Mac 全盘实测（R7.8）
 
-- 见 `15-real-mac-full-disk.md`。旧 250k 节点上限在真实 `/` 触发 `node_limit_truncated`；已提高到 1,000,000 并分离文件计数，仍需以最终构建实测确认。普通权限下存在真实不可访问目录（归类展示）、云占位文件被跳过、卷列表 1 个启动卷可扫描 / 14 个挂载项发现。
+- 见 `15-real-mac-full-disk.md`。旧 250k 节点上限在真实 `/` 的历史行为已不再适用：最终实现导航树上限提高到 1,000,000，且遍历统计/快照文件记录与导航节点上限解耦；最终候选 Debug+Release 真实全盘 22/22 实测未触发导航截断，普通权限下存在真实不可访问目录（937，归类展示）、云占位文件 73,051 被跳过、卷列表 1 个启动卷可扫描 / 14 个挂载项发现。
 
 
 ## Final 补记

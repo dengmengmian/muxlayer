@@ -26,5 +26,5 @@
 
 ## 3. 数据保护
 - 真实环境仅只读；未删除/移动/重命名真实文件、未卸载真实应用、未改系统设置、未改生产 DB/WebKit、未改真实工具链、未下载云端占位文件、未调用 sfltool。
-- sentinel 核对包含真实 HOME/关键目录/LaunchAgents/LaunchDaemons 与生产 DB/AppSupport（0 变化）；外部并行生产进程的运行时缓存写入按 active PID 归属，不作为测试写入。
+- sentinel 核对包含真实 HOME/关键目录/LaunchAgents/LaunchDaemons 与生产 DB/AppSupport（0 变化）；外部并行生产进程的运行时缓存写入在存在外部进程时按路径类别聚合排除（非按 PID 逐写入追踪），不作为测试写入；生产 AppSupport/DB 与 test-ID 路径始终严格（见 25 L11）。
 - 已知限制：未请求 Full Disk Access 等额外权限；外接卷未在真实硬件上扫描验收；Windows/Linux OUT_OF_SCOPE。

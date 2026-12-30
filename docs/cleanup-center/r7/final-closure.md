@@ -128,7 +128,7 @@
 - 默认扫描整个 Mac：R7-SCOPE 默认 Entire Mac；真实全盘只读扫描 Debug/Release 22/22，完成 coverage 诚实显示 `partial_reason=permission_partial`、permission_denied 937、cloud_placeholders 73,051、skipped 938–940、卷 1/14、未归属 61.7–62.8GB。
 - 大文件/重复文件共享快照复用 true；重复阶段词（指纹/SHA-256/逐字节一致性确认）可见；selected 0、history 0、sentinel 0。
 - 硬约束：`REAL_USER_FILES_DELETED=NO`、`REAL_USER_FILES_MOVED=NO`、`REAL_USER_APPLICATIONS_UNINSTALLED=NO`、`REAL_SYSTEM_SETTINGS_MODIFIED=NO`、`PRODUCTION_DATABASE_MODIFIED=NO`、`PRODUCTION_WEBKIT_STORAGE_MODIFIED=NO`、`REAL_TOOLCHAIN_MODIFIED=NO`、`UNAUTHORIZED_CLOUD_FILES_DOWNLOADED=NO`、`SFLTOOL_INVOKED=NO`。
-- 隔离：所有验收 app 使用 `com.mengmian.agentgate.cleanup-r7-acceptance`；真实 HOME 只读扫描；破坏性操作仅在 `/private/tmp` 隔离 Lab；测试产物按测试 ID 精确清理；未替换 `/Applications/MuxLayer.app`。验收期间外部并行任务运行的生产 / 其他 MuxLayer 进程对生产 WebKit/Caches 的运行期写入在 sentinel 中仅按 active PID 归属排除，生产 DB/AppSupport 与全部 test-ID 路径保持严格；结果与进程证据见 manifest/metrics。
+- 隔离：所有验收 app 使用 `com.mengmian.agentgate.cleanup-r7-acceptance`；真实 HOME 只读扫描；破坏性操作仅在 `/private/tmp` 隔离 Lab；测试产物按测试 ID 精确清理；未替换 `/Applications/MuxLayer.app`。验收期间外部并行任务运行的生产 / 其他 MuxLayer 进程对生产 WebKit/Caches 的运行期写入在 sentinel 中按路径类别聚合排除（存在任意外部 MuxLayer 进程时，见 25 L11），生产 DB/AppSupport 与全部 test-ID 路径保持严格；结果与进程证据见 manifest/metrics。
 
 ## 8. Git 与集成记录
 - 开始时 main `ffe70993f081923cd1ad34f96ee2c57a42a58c75`；集成前 main `458e5353a5aa2086336ce61bb8487875dfffdd50`（R0.1/R1 Agent Gateway 6 commits）。
