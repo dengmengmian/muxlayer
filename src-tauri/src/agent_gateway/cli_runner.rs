@@ -11,7 +11,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::{mpsc, Mutex as AsyncMutex},
@@ -42,6 +42,9 @@ fn map_exit_code_name(name: &str) -> (Option<ErrorCode>, Option<TurnOutcome>, bo
         "output_invalid" => (Some(ErrorCode::OutputInvalid), None, false),
         "protocol_error" => (Some(ErrorCode::Protocol), None, false),
         "process_exited" => (Some(ErrorCode::ProcessExited), None, false),
+        "invalid_request" => (Some(ErrorCode::InvalidRequest), None, false),
+        "permission_denied" => (Some(ErrorCode::PermissionDenied), None, false),
+        "not_completed" => (Some(ErrorCode::Adapter), None, false),
         _ => (Some(ErrorCode::Adapter), None, false),
     }
 }
@@ -124,6 +127,11 @@ impl ByteLines {
     }
 }
 
+struct CliProgress {
+    kind: String,
+    message: String,
+}
+
 #[derive(Default)]
 struct CliTurnState {
     text: String,
@@ -154,6 +162,9 @@ struct CliAdapter {
     turn: Mutex<Option<String>>,
     resume_next: Mutex<bool>,
     interrupt_requested: Mutex<Option<String>>,
+    interrupt_graceful: Mutex<bool>,
+    interrupt_deadline: Mutex<Option<Instant>>,
+    active_cancel_signal: Mutex<Option<String>>,
     state: Mutex<CliTurnState>,
     prompt_file: Mutex<Option<PathBuf>>,
     exit_status_file: Mutex<Option<PathBuf>>,
@@ -225,6 +236,9 @@ impl CliRunnerFactory {
             turn: Mutex::new(None),
             resume_next: Mutex::new(false),
             interrupt_requested: Mutex::new(None),
+            interrupt_graceful: Mutex::new(false),
+            interrupt_deadline: Mutex::new(None),
+            active_cancel_signal: Mutex::new(None),
             state: Mutex::new(CliTurnState::default()),
             prompt_file: Mutex::new(None),
             exit_status_file: Mutex::new(None),
@@ -312,7 +326,12 @@ impl CliAdapter {
             .unwrap()
             .clone()
             .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "cwd is not set"))?;
-        let prompt_limit = self.manifest.limits.prompt_bytes();
+        let input = Self::input_mode(section);
+        let prompt_limit = if input == "arg" {
+            self.manifest.limits.prompt_bytes().min(32 * 1024)
+        } else {
+            self.manifest.limits.prompt_bytes()
+        };
         if prompt.len() > prompt_limit {
             return Err(AgentError::new(
                 ErrorCode::InvalidRequest,
@@ -325,7 +344,6 @@ impl CliAdapter {
                 "prompt must not contain NUL",
             ));
         }
-        let input = Self::input_mode(section);
         let uses_prompt_file = section.args.iter().any(|a| a.contains("{{prompt_file}}"));
         let prompt_file_path = if uses_prompt_file {
             std::fs::create_dir_all(&self.session_dir)
@@ -383,6 +401,25 @@ impl CliAdapter {
         }
         let mut args = manifest::render_args(&self.manifest.args, &allowed, &values)
             .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
+        let mut conditional = Vec::new();
+        for (name, conditional_args) in &section.args_when {
+            let present = match name.as_str() {
+                "model" => !values.model.is_empty(),
+                "provider" => !values.provider.is_empty(),
+                "reasoning_effort" => !values.reasoning_effort.is_empty(),
+                _ => false,
+            };
+            if present {
+                conditional.extend(
+                    manifest::render_args(
+                        conditional_args,
+                        &["model", "provider", "reasoning_effort"],
+                        &values,
+                    )
+                    .map_err(|e| protocol_error(format!("invalid manifest args_when: {e}")))?,
+                );
+            }
+        }
         if input == "arg" {
             if prompt.starts_with('-') {
                 return Err(AgentError::new(
@@ -401,12 +438,14 @@ impl CliAdapter {
                 manifest::render_args(&section.args[..section.args.len() - 1], &allowed, &values)
                     .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
             args.extend(prefix);
+            args.extend(conditional);
             args.push("--".into());
             args.push(prompt.to_string());
         } else {
             let rendered = manifest::render_args(&section.args, &allowed, &values)
                 .map_err(|e| protocol_error(format!("invalid manifest args: {e}")))?;
             args.extend(rendered);
+            args.extend(conditional);
         }
         std::fs::create_dir_all(&self.session_dir)
             .map_err(|e| adapter_error(format!("cannot create session dir: {e}")))?;
@@ -432,6 +471,9 @@ impl CliAdapter {
         };
         let turn_id = uuid::Uuid::new_v4().to_string();
         *self.turn.lock().unwrap() = Some(turn_id.clone());
+        *self.active_cancel_signal.lock().unwrap() = section.cancel_signal.clone();
+        *self.interrupt_graceful.lock().unwrap() = false;
+        *self.interrupt_deadline.lock().unwrap() = None;
 
         let mut cmd = tokio::process::Command::new(&self.executable);
         cmd.args(&args)
@@ -537,7 +579,7 @@ impl CliAdapter {
         Ok(turn_id)
     }
 
-    fn handle_line(&self, line: &[u8], state: &mut CliTurnState) -> Option<String> {
+    fn handle_line(&self, line: &[u8], state: &mut CliTurnState) -> Option<CliProgress> {
         let output = self.manifest.output.as_ref()?;
         let raw = String::from_utf8_lossy(line).trim().to_string();
         if raw.is_empty() {
@@ -548,14 +590,20 @@ impl CliAdapter {
                 state.text.push('\n');
             }
             state.text.push_str(&raw);
-            return Some(raw);
+            return Some(CliProgress {
+                kind: "message.delta".into(),
+                message: raw,
+            });
         }
         let Ok(value) = serde_json::from_str::<Value>(&raw) else {
             state.parse_errors = state.parse_errors.saturating_add(1);
-            return Some(format!(
-                "[parse_error] {}",
-                raw.chars().take(200).collect::<String>()
-            ));
+            return Some(CliProgress {
+                kind: "parse_error".into(),
+                message: format!(
+                    "[parse_error] {}",
+                    raw.chars().take(200).collect::<String>()
+                ),
+            });
         };
         if let Some(session_id) = output
             .session_id
@@ -607,6 +655,7 @@ impl CliAdapter {
             .as_deref()
             .and_then(|p| manifest::pointer_string(&value, p))
             .unwrap_or_default();
+        let structured_events = output.message_event.is_some() || output.progress_events.is_some();
         if let Some(error_event) = output.error_event.as_deref() {
             if event_name == error_event {
                 let text = output
@@ -618,28 +667,80 @@ impl CliAdapter {
                     .error_code
                     .as_deref()
                     .and_then(|p| manifest::pointer_string(&value, p))
+                    .map(|c| {
+                        let trimmed = c.trim();
+                        self.manifest
+                            .error_codes
+                            .get(trimmed)
+                            .map(String::as_str)
+                            .unwrap_or(trimmed)
+                            .to_string()
+                    })
                     .map(|c| map_error_code_text(&c))
                     .unwrap_or(ErrorCode::Adapter);
                 if !state.error_seen {
                     state.error_seen = true;
                     state.error = Some(AgentError::new(code, text.clone()));
                 }
-                return Some(text);
+                let kind = if structured_events && !event_name.is_empty() {
+                    format!("cli.{event_name}")
+                } else {
+                    "message.delta".into()
+                };
+                return Some(CliProgress {
+                    kind,
+                    message: text,
+                });
             }
         }
-        let mut progress = None;
-        if let Some(message) = output
-            .message
+        let message_matches = output
+            .message_event
             .as_deref()
-            .and_then(|p| manifest::pointer_string(&value, p))
-        {
-            state.text.push_str(&message);
-            progress = Some(message);
+            .is_none_or(|want| want == event_name);
+        let mut extracted = None;
+        if message_matches {
+            if let Some(message) = output
+                .message
+                .as_deref()
+                .and_then(|p| manifest::pointer_string(&value, p))
+            {
+                state.text.push_str(&message);
+                extracted = Some(message);
+            }
         }
-        if progress.is_none() && !event_name.is_empty() {
-            progress = Some(format!("[{event_name}]"));
+        if let Some(events) = &output.progress_events {
+            if !events.iter().any(|name| name == &event_name) && extracted.is_none() {
+                return None;
+            }
         }
-        progress
+        if let Some(message) = extracted {
+            let kind = if structured_events && !event_name.is_empty() {
+                if output
+                    .message_event
+                    .as_deref()
+                    .is_some_and(|want| want == event_name)
+                {
+                    "message.delta".into()
+                } else {
+                    format!("cli.{event_name}")
+                }
+            } else {
+                "message.delta".into()
+            };
+            return Some(CliProgress { kind, message });
+        }
+        if !event_name.is_empty() {
+            let kind = if structured_events {
+                format!("cli.{event_name}")
+            } else {
+                "message.delta".into()
+            };
+            return Some(CliProgress {
+                kind,
+                message: format!("[{event_name}]"),
+            });
+        }
+        None
     }
 
     fn finish(&self, exit_code: i32, state: &mut CliTurnState) -> AdapterEvent {
@@ -648,15 +749,21 @@ impl CliAdapter {
         let interrupted = self.interrupt_requested.lock().unwrap().take().is_some();
         *self.turn.lock().unwrap() = None;
         if interrupted {
+            let graceful = std::mem::take(&mut *self.interrupt_graceful.lock().unwrap());
             self.cleanup_prompt_file();
+            let error = if graceful && exit_code == 130 {
+                None
+            } else {
+                Some(adapter_error(
+                    "CLI process was terminated by the cancel request",
+                ))
+            };
             return AdapterEvent::TurnFinished {
                 thread_id,
                 turn_id,
                 outcome: TurnOutcome::Interrupted,
                 final_answer: None,
-                error: Some(adapter_error(
-                    "CLI process was terminated by the cancel request",
-                )),
+                error,
             };
         }
         if state.error_seen {
@@ -895,9 +1002,41 @@ impl AgentAdapter for CliAdapter {
     fn next_event(&self) -> BoxFuture<'_, Result<AdapterEvent, AgentError>> {
         Box::pin(async move {
             loop {
-                let message = self.events.lock().await.recv().await.ok_or_else(|| {
-                    AgentError::new(ErrorCode::ProcessExited, "CLI event stream closed")
-                })?;
+                let message = loop {
+                    let deadline = *self.interrupt_deadline.lock().unwrap();
+                    let Some(deadline) = deadline else {
+                        break self.events.lock().await.recv().await.ok_or_else(|| {
+                            AgentError::new(ErrorCode::ProcessExited, "CLI event stream closed")
+                        })?;
+                    };
+                    let now = Instant::now();
+                    if now >= deadline {
+                        *self.interrupt_deadline.lock().unwrap() = None;
+                        if let Some(child) = self.child.lock().await.as_mut() {
+                            let _ = child.start_kill();
+                        }
+                        continue;
+                    }
+                    let wait = deadline.saturating_duration_since(now);
+                    let received =
+                        tokio::time::timeout(wait, async { self.events.lock().await.recv().await })
+                            .await;
+                    match received {
+                        Ok(Some(message)) => break message,
+                        Ok(None) => {
+                            return Err(AgentError::new(
+                                ErrorCode::ProcessExited,
+                                "CLI event stream closed",
+                            ))
+                        }
+                        Err(_) => {
+                            *self.interrupt_deadline.lock().unwrap() = None;
+                            if let Some(child) = self.child.lock().await.as_mut() {
+                                let _ = child.start_kill();
+                            }
+                        }
+                    }
+                };
                 let kind = message["kind"].as_str().unwrap_or("");
                 match kind {
                     "_truncated" => {
@@ -931,25 +1070,11 @@ impl AgentAdapter for CliAdapter {
                             }
                         };
                         if let Some(progress) = progress {
-                            let kind = if self
-                                .manifest
-                                .output
-                                .as_ref()
-                                .is_some_and(|o| o.format == "jsonl")
-                            {
-                                if progress.starts_with("[parse_error]") {
-                                    "parse_error"
-                                } else {
-                                    "message.delta"
-                                }
-                            } else {
-                                "message.delta"
-                            };
                             return Ok(AdapterEvent::Progress {
                                 thread_id,
                                 turn_id,
-                                kind: kind.into(),
-                                message: progress,
+                                kind: progress.kind,
+                                message: progress.message,
                             });
                         }
                     }
@@ -984,6 +1109,7 @@ impl AgentAdapter for CliAdapter {
                         let Some(exit_code) = exit_code else {
                             return Err(protocol_error("CLI agent did not report its exit status"));
                         };
+                        *self.interrupt_deadline.lock().unwrap() = None;
                         let mut state = self.state.lock().unwrap();
                         let event = self.finish(exit_code, &mut state);
                         return Ok(event);
@@ -1010,6 +1136,21 @@ impl AgentAdapter for CliAdapter {
                 return Ok(());
             }
             *self.interrupt_requested.lock().unwrap() = Some(turn_id.to_string());
+            let graceful = self.active_cancel_signal.lock().unwrap().as_deref() == Some("sigint");
+            if graceful {
+                *self.interrupt_graceful.lock().unwrap() = true;
+                *self.interrupt_deadline.lock().unwrap() =
+                    Some(Instant::now() + Duration::from_secs(12));
+                let sent = match self.child.lock().await.as_mut() {
+                    Some(child) => child.request_graceful_cancel().is_ok(),
+                    None => false,
+                };
+                if sent {
+                    return Ok(());
+                }
+                *self.interrupt_deadline.lock().unwrap() = None;
+                *self.interrupt_graceful.lock().unwrap() = false;
+            }
             if let Some(child) = self.child.lock().await.as_mut() {
                 let _ = child.start_kill();
             }
@@ -1019,6 +1160,7 @@ impl AgentAdapter for CliAdapter {
 
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
+            *self.interrupt_deadline.lock().unwrap() = None;
             if let Some(turn) = self.turn.lock().unwrap().clone() {
                 *self.interrupt_requested.lock().unwrap() = Some(turn);
             }
@@ -1103,5 +1245,110 @@ mod tests {
         let (code, outcome, _) = map_exit_code_name("cancelled");
         assert!(code.is_none());
         assert_eq!(outcome, Some(TurnOutcome::Interrupted));
+    }
+    fn filtered_adapter() -> CliAdapter {
+        let raw = r#"
+schema = 1
+id = "filtered"
+name = "Filtered CLI"
+protocol = "cli"
+command = "filtered"
+[run]
+args = ["run", "{{prompt}}"]
+input = "arg"
+[run.args_when]
+model = ["--model", "{{model}}"]
+[output]
+format = "jsonl"
+event = "$.type"
+session_id = "$.session_id"
+message = "$.text"
+message_event = "finished"
+error_event = "session_failed"
+error_message = "$.error.message"
+error_code = "$.error.code"
+model = "$.model"
+provider = "$.provider"
+progress_events = ["session_started", "tool_call", "finished", "session_failed"]
+[error_codes]
+rate_limit = "rate_limited"
+authentication = "auth_required"
+"#;
+        let manifest = manifest::parse_manifest(raw).unwrap();
+        let (sender, events) = mpsc::unbounded_channel();
+        CliAdapter {
+            manifest,
+            executable: PathBuf::from("/bin/true"),
+            options: RunOptions::default(),
+            child: AsyncMutex::new(None),
+            events: AsyncMutex::new(events),
+            sender,
+            reader: Mutex::new(None),
+            stderr_task: Mutex::new(None),
+            stderr_tail: std::sync::Arc::new(Mutex::new(StderrTail { bytes: Vec::new() })),
+            thread: Mutex::new(None),
+            cwd: Mutex::new(None),
+            turn: Mutex::new(None),
+            resume_next: Mutex::new(false),
+            interrupt_requested: Mutex::new(None),
+            interrupt_graceful: Mutex::new(false),
+            interrupt_deadline: Mutex::new(None),
+            active_cancel_signal: Mutex::new(None),
+            state: Mutex::new(CliTurnState::default()),
+            prompt_file: Mutex::new(None),
+            exit_status_file: Mutex::new(None),
+            session_dir: PathBuf::from("/tmp"),
+        }
+    }
+
+    #[test]
+    fn filtered_jsonl_emits_selected_progress_and_final_message() {
+        let adapter = filtered_adapter();
+        let mut state = CliTurnState::default();
+        let started = adapter
+            .handle_line(
+                br#"{"type":"session_started","session_id":"native-1","model":"bigmodel/glm-5.3","provider":"bigmodel"}"#,
+                &mut state,
+            )
+            .unwrap();
+        assert_eq!(started.kind, "cli.session_started");
+        assert_eq!(started.message, "[session_started]");
+        assert_eq!(state.native_session_id.as_deref(), Some("native-1"));
+        assert_eq!(state.model.as_deref(), Some("bigmodel/glm-5.3"));
+        assert_eq!(state.provider.as_deref(), Some("bigmodel"));
+
+        let tool = adapter
+            .handle_line(br#"{"type":"tool_call","tool":"read"}"#, &mut state)
+            .unwrap();
+        assert_eq!(tool.kind, "cli.tool_call");
+        assert_eq!(tool.message, "[tool_call]");
+
+        // Reasoning deltas are parsed but produce no Gateway progress event.
+        assert!(adapter
+            .handle_line(
+                br#"{"type":"reasoning_delta","delta":"thinking"}"#,
+                &mut state
+            )
+            .is_none());
+        assert!(state.text.is_empty());
+
+        let finished = adapter
+            .handle_line(br#"{"type":"finished","text":"FINAL ANSWER"}"#, &mut state)
+            .unwrap();
+        assert_eq!(finished.kind, "message.delta");
+        assert_eq!(finished.message, "FINAL ANSWER");
+        assert_eq!(state.text, "FINAL ANSWER");
+
+        let failed = adapter
+            .handle_line(
+                br#"{"type":"session_failed","error":{"code":"rate_limit","message":"busy"}}"#,
+                &mut state,
+            )
+            .unwrap();
+        assert_eq!(failed.kind, "cli.session_failed");
+        assert!(state.error_seen);
+        let error = state.error.as_ref().unwrap();
+        assert_eq!(error.code, ErrorCode::RateLimited);
+        assert_eq!(error.message, "busy");
     }
 }

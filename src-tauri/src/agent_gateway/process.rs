@@ -40,6 +40,29 @@ impl OwnedChild {
         }
         Ok(status)
     }
+    /// Ask the owner/supervisor to forward SIGINT to the provider so it can
+    /// run its own graceful cancellation path. Falls back to nothing on
+    /// platforms without the owner signal; callers keep a bounded kill timer.
+    pub(crate) fn request_graceful_cancel(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.child.id() else {
+                return Err(std::io::Error::other("process has already exited"));
+            };
+            let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Err(std::io::Error::other(
+                "graceful cancel signal is unavailable on this platform",
+            ))
+        }
+    }
     pub(crate) async fn kill(&mut self) -> std::io::Result<()> {
         self.start_kill()?;
         self.wait().await.map(|_| ())
@@ -189,8 +212,13 @@ exec 4<&-
     kill -KILL 0
 ) </dev/null >/dev/null 2>&1 &
 exec 0<&- 3<&- 1>&- 2>&-
+trap 'kill -INT "$agent" 2>/dev/null' USR1
 wait "$agent"
 rc=$?
+while kill -0 "$agent" 2>/dev/null; do
+    wait "$agent"
+    rc=$?
+done
 if [ -n "$exit_file" ]; then echo "$rc" > "$exit_file"; fi
 kill -KILL 0
 "#,

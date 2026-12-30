@@ -4280,13 +4280,18 @@ mcp_state: string;
 /**
  * installed | update_available | not_installed | modified | unsupported
  */
-skill_state: string; skill_version: string | null; ready: boolean; config_path: string | null; skill_path: string | null; requires_reload: boolean; can_setup: boolean; can_remove: boolean; warnings: string[]; error: string | null }
+skill_state: string; skill_version: string | null; ready: boolean; 
+/**
+ * not_configured | partially_configured | configured | reload_required |
+ * verified | broken
+ */
+verification_state?: string; verification_detail?: string | null; mcp_tools_verified?: boolean; skill_loadable?: boolean | null; config_path: string | null; skill_path: string | null; requires_reload: boolean; can_setup: boolean; can_remove: boolean; warnings: string[]; error: string | null }
 export type HostSetupOutcome = { host_id: string; 
 /**
  * configured | already_configured | updated | repaired | removed | already_removed | partial
  */
-action: string; mcp_state: string; skill_state: string; mcp_changed: boolean; skill_changed: boolean; skill_version: string | null; backup_paths: string[]; warnings: string[]; message: string }
-export type HostVerification = { host_id: string; config_valid: boolean; mcp_configured: boolean; gateway_entry_matches: boolean; skill_installed: boolean; skill_matches_release: boolean; ok: boolean; details: string[] }
+action: string; mcp_state: string; skill_state: string; mcp_changed: boolean; skill_changed: boolean; skill_version: string | null; skill_trusted?: boolean; verification_state?: string; verification_detail?: string | null; mcp_tools_verified?: boolean; skill_loadable?: boolean | null; backup_paths: string[]; warnings: string[]; message: string }
+export type HostVerification = { host_id: string; config_valid: boolean; mcp_configured: boolean; gateway_entry_matches: boolean; skill_installed: boolean; skill_matches_release: boolean; mcp_tools_verified: boolean; skill_loadable: boolean | null; verification_state: string; ok: boolean; details: string[] }
 export type ImportSummary = { providers_imported: number; route_profiles_imported: number; members_imported: number; 
 /**
  * API keys 是否随导入回填了：true = 导入文件携带了密钥并写入；

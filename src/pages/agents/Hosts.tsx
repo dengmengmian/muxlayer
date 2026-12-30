@@ -11,9 +11,19 @@ type NoticeState = { tone: "ok" | "warn" | "bad"; text: string; force?: boolean 
 function hostStateKey(host: HostIntegrationStatus): string {
   if (host.integration_mode === "unsupported") return "unsupported";
   if (!host.installed) return "not_installed";
-  if (host.mcp_state === "conflict" || host.skill_state === "modified") return "attention";
+  if (
+    host.verification_state === "broken" ||
+    host.mcp_state === "conflict" ||
+    host.skill_state === "modified"
+  )
+    return "attention";
   if (host.integration_mode === "cli_only") return "cli_only";
-  if (host.ready) return "ready";
+  if (host.verification_state === "verified") return "verified";
+  if (host.verification_state === "configured") return "configured";
+  if (host.verification_state === "reload_required") return "reload";
+  if (host.verification_state === "partially_configured") return "partial";
+  if (host.verification_state === "not_configured") return "not_connected";
+  if (host.ready) return "configured";
   if (
     host.mcp_state === "configured" ||
     host.mcp_state === "stale" ||
@@ -24,10 +34,20 @@ function hostStateKey(host: HostIntegrationStatus): string {
   return "not_connected";
 }
 
+function verificationLabel(
+  state: string,
+  t: ReturnType<typeof useI18n>["t"]
+): string {
+  if (!state) return "";
+  return t(`agents.host.verify_state.${state}`);
+}
+
 function hostTone(host: HostIntegrationStatus): "live" | "warn" | "bad" | "neutral" {
   switch (hostStateKey(host)) {
-    case "ready":
+    case "verified":
       return "live";
+    case "configured":
+    case "reload":
     case "attention":
     case "partial":
       return "warn";
@@ -112,14 +132,23 @@ export function HostIntegrations({
                     mcp: t(`agents.host.mcp.${outcome.mcp_state}`),
                     skill: t(`agents.host.skill.${outcome.skill_state}`),
                   });
+            const verification = verificationLabel(outcome.verification_state, t);
+            const verified = outcome.verification_state === "verified";
+            const parts = [base];
+            if (verification) parts.push(`${t("agents.host.verify_label")} ${verification}`);
+            if (!verified && outcome.verification_detail) {
+              parts.push(outcome.verification_detail);
+            }
+            if (outcome.warnings.length > 0) {
+              parts.push(
+                outcome.warnings
+                  .map((warning) => localizeWarning(warning, t))
+                  .join(" ")
+              );
+            }
             setNotice(host.host_id, {
-              tone: outcome.warnings.length > 0 ? "warn" : "ok",
-              text:
-                outcome.warnings.length > 0
-                  ? `${base} ${outcome.warnings
-                      .map((warning) => localizeWarning(warning, t))
-                      .join(" ")}`
-                  : base,
+              tone: outcome.warnings.length > 0 || !verified ? "warn" : "ok",
+              text: parts.join(" "),
             });
           } catch (reason) {
             setNotice(host.host_id, {
@@ -265,6 +294,13 @@ export function HostIntegrations({
                     {" · "}
                     {t("agents.host.skill_label")}{" "}
                     {t(`agents.host.skill.${host.skill_state}`)}
+                    {host.verification_state && (
+                      <>
+                        {" · "}
+                        {t("agents.host.verify_label")}{" "}
+                        {verificationLabel(host.verification_state, t)}
+                      </>
+                    )}
                   </span>
                 </div>
                 <span className="flex flex-none items-center gap-1.5 text-xs font-medium">
@@ -272,15 +308,18 @@ export function HostIntegrations({
                   {t(`agents.host.state.${stateKey}`)}
                 </span>
                 <div className="flex flex-none flex-wrap items-center justify-end gap-2">
-                  {host.can_setup && !host.ready && (
-                    <Button
-                      kind={needsRepair ? "primary" : undefined}
-                      busy={isBusy}
-                      onClick={() => setup(host, needsRepair)}
-                    >
-                      {t(labelKey)}
-                    </Button>
-                  )}
+                  {host.can_setup &&
+                    (!host.ready ||
+                      (host.verification_state !== "verified" &&
+                        host.verification_state !== "")) && (
+                      <Button
+                        kind={needsRepair ? "primary" : undefined}
+                        busy={isBusy}
+                        onClick={() => setup(host, needsRepair)}
+                      >
+                        {t(labelKey)}
+                      </Button>
+                    )}
                   {(host.can_setup || hasManaged) && (
                     <Button busy={isBusy} onClick={() => verify(host)}>
                       <RefreshCcw aria-hidden className="h-3.5 w-3.5" />
@@ -333,6 +372,15 @@ export function HostIntegrations({
                       {host.error}
                     </p>
                   )}
+                  {!notice &&
+                    !host.error &&
+                    host.verification_state &&
+                    host.verification_state !== "verified" &&
+                    host.verification_detail && (
+                      <p className="text-xs text-text-secondary [overflow-wrap:anywhere]">
+                        {host.verification_detail}
+                      </p>
+                    )}
                 </div>
               )}
             </div>

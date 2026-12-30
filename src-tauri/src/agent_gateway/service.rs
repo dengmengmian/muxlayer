@@ -54,6 +54,8 @@ struct State {
     /// 每个 task 的事件序号高水位与计数（持久化失败不阻断任务）。
     event_seq: HashMap<String, u64>,
     event_count: HashMap<String, u32>,
+    /// Tasks whose event stream already received the truncation marker.
+    events_truncated: HashSet<String>,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -1504,6 +1506,13 @@ fn redact_agent_error(mut error: AgentError) -> AgentError {
     error
 }
 
+fn is_terminal_task_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "task.completed" | "task.failed" | "task.cancelled" | "task.interrupted"
+    )
+}
+
 fn append_event_locked(
     inner: &Inner,
     state: &mut State,
@@ -1512,8 +1521,46 @@ fn append_event_locked(
     payload: Value,
 ) -> Result<(), AgentError> {
     let count = state.event_count.get(&task.task_id).copied().unwrap_or(0);
-    if count >= MAX_PERSISTED_EVENTS_PER_TASK {
-        return Ok(());
+    let terminal = is_terminal_task_event(kind);
+    if !terminal {
+        // Reserve two slots: one truncation marker and one terminal event, so
+        // a progress flood can never silently drop the task's final outcome.
+        let progress_cap = MAX_PERSISTED_EVENTS_PER_TASK.saturating_sub(2);
+        if count >= progress_cap {
+            if state.events_truncated.contains(&task.task_id) {
+                return Ok(());
+            }
+            state.events_truncated.insert(task.task_id.clone());
+            if count >= MAX_PERSISTED_EVENTS_PER_TASK {
+                return Ok(());
+            }
+            let seq = state.event_seq.get(&task.task_id).copied().unwrap_or(0);
+            let marker = AgentEventRecord {
+                event_id: String::new(),
+                task_id: task.task_id.clone(),
+                session_id: task.session_id.clone(),
+                run_id: task.run_id.clone(),
+                seq: seq + 1,
+                ts: now(),
+                kind: "task.events_truncated".into(),
+                payload: json!({"limit": MAX_PERSISTED_EVENTS_PER_TASK}),
+                source: "normalized".into(),
+                truncated: true,
+            };
+            match inner.store.append_event(&marker) {
+                Ok(stored) => {
+                    state.event_seq.insert(task.task_id.clone(), stored.seq);
+                    state
+                        .event_count
+                        .insert(task.task_id.clone(), count.saturating_add(1));
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(task = %task.task_id, error = %error.message, "truncation marker could not be persisted");
+                    return Err(error);
+                }
+            }
+        }
     }
     let seq = state.event_seq.get(&task.task_id).copied().unwrap_or(0);
     let event = AgentEventRecord {

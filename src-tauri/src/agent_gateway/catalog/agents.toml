@@ -143,22 +143,3 @@ env_override = "AGENTGATE_GEMINI_BIN"
 version_args = ["--version"]
 version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
 probe_timeout_secs = 5
-
-[[agent]]
-id = "codeleveler"
-name = "CodeLeveler"
-description = "CodeLeveler (catalog & discovery only in R0; its native adapter is not implemented yet)."
-protocol = "native"
-adapter = "unsupported"
-command = "leveler"
-vendor = "CodeLeveler"
-icon = "leveler"
-install_hint = "Install CodeLeveler separately. R0 discovers it but reports adapter unavailable."
-note = "The native CodeLeveler socket adapter is outside R0 delivery; the independent product is not modified."
-
-[agent.discovery]
-bin_names = ["leveler"]
-env_override = "AGENTGATE_LEVELER_BIN"
-version_args = ["--version"]
-version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
-probe_timeout_secs = 5

@@ -77,6 +77,13 @@ pub struct RunSection {
     pub input: Option<String>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// Selection-variable conditional args: appended only when the named
+    /// variable (`model`, `provider`, `reasoning_effort`) is non-empty.
+    #[serde(default)]
+    pub args_when: BTreeMap<String, Vec<String>>,
+    /// Graceful cancel signal for `interrupt`: only `sigint` is supported.
+    #[serde(default)]
+    pub cancel_signal: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -103,6 +110,13 @@ pub struct OutputSection {
     pub model: Option<String>,
     #[serde(default)]
     pub provider: Option<String>,
+    /// Extract `message` only from lines whose event name matches this value.
+    #[serde(default)]
+    pub message_event: Option<String>,
+    /// When set, only lines whose event name is in this list emit progress
+    /// events; other lines are still parsed for session/model/error fields.
+    #[serde(default)]
+    pub progress_events: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -202,6 +216,10 @@ pub struct AgentManifest {
     pub output: Option<OutputSection>,
     #[serde(default)]
     pub exit_codes: BTreeMap<String, String>,
+    /// Map a native structured error-event code to the same vocabulary as
+    /// `exit_codes` (e.g. `rate_limit = "rate_limited"`).
+    #[serde(default)]
+    pub error_codes: BTreeMap<String, String>,
     #[serde(default)]
     pub env: Option<EnvSection>,
     #[serde(default)]
@@ -728,7 +746,11 @@ pub fn validate_manifest(m: &AgentManifest) -> Result<(), ManifestError> {
                     "protocol = \"acp\" must not declare [run], [resume] or [output]",
                 ));
             }
-            if !m.exit_codes.is_empty() || m.env.is_some() || m.limits.max_prompt_bytes.is_some() {
+            if !m.exit_codes.is_empty()
+                || !m.error_codes.is_empty()
+                || m.env.is_some()
+                || m.limits.max_prompt_bytes.is_some()
+            {
                 return Err(ManifestError::new(
                     "protocol",
                     "protocol = \"acp\" must not declare CLI-only sections",
@@ -779,6 +801,20 @@ pub fn validate_manifest(m: &AgentManifest) -> Result<(), ManifestError> {
                     return Err(ManifestError::new(
                         "exit_codes",
                         format!("exit code mapping for `{key}` is invalid"),
+                    ));
+                }
+            }
+            for (key, value) in &m.error_codes {
+                if key.trim().is_empty() || key.len() > 128 || key.contains('$') {
+                    return Err(ManifestError::new(
+                        "error_codes",
+                        format!("native error code `{key}` is invalid"),
+                    ));
+                }
+                if value.trim().is_empty() || value.len() > 64 || value.contains('$') {
+                    return Err(ManifestError::new(
+                        "error_codes",
+                        format!("error code mapping for `{key}` is invalid"),
                     ));
                 }
             }
@@ -920,6 +956,30 @@ fn validate_run_section(
             ));
         }
     }
+    let conditional_allowed = ["model", "provider", "reasoning_effort"];
+    for (name, args) in &section.args_when {
+        if !conditional_allowed.contains(&name.as_str()) {
+            return Err(ManifestError::new(
+                format!("{field}.args_when"),
+                format!(
+                    "args_when key `{name}` is not supported (allowed: {conditional_allowed:?})"
+                ),
+            ));
+        }
+        validate_args(
+            args,
+            &conditional_allowed,
+            &format!("{field}.args_when.{name}"),
+        )?;
+    }
+    if let Some(signal) = &section.cancel_signal {
+        if signal != "sigint" {
+            return Err(ManifestError::new(
+                format!("{field}.cancel_signal"),
+                "cancel_signal must be \"sigint\"",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -943,11 +1003,28 @@ fn validate_output_section(output: &OutputSection) -> Result<(), ManifestError> 
             for (name, field) in [
                 (&output.done_event, "output.done_event"),
                 (&output.error_event, "output.error_event"),
+                (&output.message_event, "output.message_event"),
             ] {
                 if let Some(value) = name {
-                    if value.len() > 128 || value.contains('$') {
+                    if value.is_empty() || value.len() > 128 || value.contains('$') {
                         return Err(ManifestError::new(
                             field,
+                            "event name must be a plain string",
+                        ));
+                    }
+                }
+            }
+            if let Some(events) = &output.progress_events {
+                if events.len() > 64 {
+                    return Err(ManifestError::new(
+                        "output.progress_events",
+                        "at most 64 progress events are allowed",
+                    ));
+                }
+                for value in events {
+                    if value.is_empty() || value.len() > 128 || value.contains('$') {
+                        return Err(ManifestError::new(
+                            "output.progress_events",
                             "event name must be a plain string",
                         ));
                     }
@@ -964,7 +1041,9 @@ fn validate_output_section(output: &OutputSection) -> Result<(), ManifestError> 
                 || output.error_code.is_some()
                 || output.usage.is_some()
                 || output.model.is_some()
-                || output.provider.is_some();
+                || output.provider.is_some()
+                || output.message_event.is_some()
+                || output.progress_events.is_some();
             if has_jsonl_fields {
                 return Err(ManifestError::new(
                     "output",
@@ -1381,5 +1460,107 @@ error_message = "$.message"
             + "\n[capabilities]\npermission_enforcement = \"protocol_permission\"\n";
         let err = parse_manifest(&bad_perm).unwrap_err();
         assert_eq!(err.field, "capabilities.permission_enforcement");
+    }
+    #[test]
+    fn conditional_args_event_filters_and_error_codes_validate() {
+        let raw = r#"
+schema = 1
+id = "filtered"
+name = "Filtered CLI"
+protocol = "cli"
+command = "filtered"
+[run]
+args = ["run", "{{prompt}}"]
+input = "arg"
+cancel_signal = "sigint"
+[run.args_when]
+model = ["--model", "{{model}}"]
+provider = ["--provider", "{{provider}}"]
+[output]
+format = "jsonl"
+event = "$.type"
+session_id = "$.session_id"
+message = "$.text"
+message_event = "finished"
+error_event = "session_failed"
+error_message = "$.error.message"
+error_code = "$.error.code"
+progress_events = ["tool_call", "finished"]
+[error_codes]
+rate_limit = "rate_limited"
+authentication = "auth_required"
+[capabilities]
+permission_enforcement = "agent_native"
+"#;
+        let manifest = parse_manifest(raw).unwrap();
+        let run = manifest.run.as_ref().unwrap();
+        assert_eq!(run.args_when.len(), 2);
+        assert_eq!(run.cancel_signal.as_deref(), Some("sigint"));
+        assert_eq!(
+            manifest.error_codes.get("rate_limit").unwrap(),
+            "rate_limited"
+        );
+        assert!(manifest
+            .output
+            .as_ref()
+            .unwrap()
+            .progress_events
+            .as_ref()
+            .unwrap()
+            .contains(&"tool_call".to_string()));
+
+        let bad_key = raw.replace("[run.args_when]\nmodel", "[run.args_when]\nprompt");
+        assert_eq!(parse_manifest(&bad_key).unwrap_err().field, "run.args_when");
+        let bad_var = raw.replace(
+            "model = [\"--model\", \"{{model}}\"]",
+            "model = [\"--model\", \"{{prompt}}\"]",
+        );
+        assert_eq!(
+            parse_manifest(&bad_var).unwrap_err().field,
+            "run.args_when.model"
+        );
+        let bad_signal = raw.replace("cancel_signal = \"sigint\"", "cancel_signal = \"sigterm\"");
+        assert_eq!(
+            parse_manifest(&bad_signal).unwrap_err().field,
+            "run.cancel_signal"
+        );
+        let bad_event = raw.replace(
+            "progress_events = [\"tool_call\", \"finished\"]",
+            "progress_events = [\"$bad\"]",
+        );
+        assert_eq!(
+            parse_manifest(&bad_event).unwrap_err().field,
+            "output.progress_events"
+        );
+        let bad_code = raw.replace("rate_limit = \"rate_limited\"", "rate_limit = \"\"");
+        assert_eq!(parse_manifest(&bad_code).unwrap_err().field, "error_codes");
+        let acp = "schema = 1\nid=\"a\"\nname=\"A\"\nprotocol=\"acp\"\ncommand=\"a\"\n[error_codes]\nx=\"y\"\n";
+        assert_eq!(parse_manifest(acp).unwrap_err().field, "protocol");
+    }
+
+    #[test]
+    fn bundled_codeleveler_manifest_uses_plan_argv_without_model_when_absent() {
+        let manifest = parse_manifest(include_str!("manifests/codeleveler.toml")).unwrap();
+        assert_eq!(manifest.id, "codeleveler");
+        assert_eq!(manifest.aliases, vec!["leveler"]);
+        let run = manifest.run.as_ref().unwrap();
+        assert_eq!(run.input.as_deref(), Some("arg"));
+        assert!(run.args.contains(&"--collaboration".to_string()));
+        assert!(run.args.contains(&"plan".to_string()));
+        assert!(run.args.contains(&"--deny-network".to_string()));
+        assert!(!run.args.iter().any(|arg| arg.contains("{{model}}")));
+        assert!(run.args_when.contains_key("model"));
+        assert!(manifest.supports_resume());
+        let output = manifest.output.as_ref().unwrap();
+        assert_eq!(output.message_event.as_deref(), Some("finished"));
+        assert_eq!(output.error_event.as_deref(), Some("session_failed"));
+        assert_eq!(output.provider.as_deref(), Some("$.provider"));
+        assert_eq!(
+            manifest
+                .capabilities
+                .as_ref()
+                .and_then(|caps| caps.permission_enforcement.as_deref()),
+            Some("agent_native")
+        );
     }
 }

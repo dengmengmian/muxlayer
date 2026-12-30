@@ -22,7 +22,7 @@ Output: <answer structure: findings + evidence + uncertainty>
 | `cwd` | absolute path; the Gateway canonicalizes it |
 | `prompt` | the brief; empty prompts are rejected |
 | `permission` | `read_only` only in R0 |
-| `profile` / `model` / `provider` / `reasoning_effort` | only with matching capability |
+| `profile` / `model` / `provider` / `reasoning_effort` | only with matching capability; for `codeleveler` the model is its native `provider/model` reference (e.g. `bigmodel/glm-5.3`) |
 | `timeout_secs` | 1..86400; omitted = no limit |
 | `request_id` | 1..128 chars; retries with the same id return the original task |
 | `wait_secs` | optional 0..45 bounded wait after submit (0 = return immediately) |
@@ -42,6 +42,8 @@ Output: <answer structure: findings + evidence + uncertainty>
 
 ## Choosing between MCP and CLI
 
-Prefer MCP when the host exposes the Gateway tools. Use the CLI only when MCP is
-not configured. Both hit the same service and database; never run both paths for
-the same request.
+Prefer MCP when the host exposes the Gateway tools. In CodeLeveler the MCP tools
+appear after `capability(enable external_tools)` — enable that first instead of
+switching to the CLI while MCP is merely not yet enabled. Use the CLI only when
+MCP is not configured for the host. Both hit the same service and database;
+never run both paths for the same request.
