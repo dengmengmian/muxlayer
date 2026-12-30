@@ -171,6 +171,12 @@ impl PiRpcFactory {
         options: &RunOptions,
     ) -> Result<Arc<dyn AgentAdapter>, AgentError> {
         let resume = options.thread_id.clone();
+        if options.provider.is_some() && options.model.is_none() {
+            return Err(AgentError::new(
+                ErrorCode::InvalidRequest,
+                "Pi requires a model when a provider is specified; pass both provider and model, or omit both so Pi resolves its native default",
+            ));
+        }
         if let Some(level) = &options.reasoning_effort {
             if !THINKING_LEVELS.contains(&level.as_str()) {
                 return Err(AgentError::new(
@@ -894,5 +900,37 @@ impl AgentAdapter for PiRpcAdapter {
             let id = self.session_id.lock().unwrap().clone();
             (!id.is_empty()).then_some(id)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn provider_without_model_is_rejected_before_spawn() {
+        let factory = PiRpcFactory::new_at(
+            PathBuf::from("/nonexistent/pi-for-validation-test"),
+            AgentDescriptor::default(),
+        );
+        let options = RunOptions {
+            agent_id: "pi".into(),
+            task_id: "provider-without-model".into(),
+            thread_id: None,
+            cwd: std::env::temp_dir(),
+            model: None,
+            provider: Some("deepseek".into()),
+            reasoning_effort: Some("high".into()),
+            session_dir: std::env::temp_dir()
+                .join(format!("pi-provider-without-model-{}", std::process::id())),
+            depth: 0,
+        };
+        let error = match factory.connect_impl(&options).await {
+            Ok(_) => panic!("provider without model must be rejected before spawning Pi"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(error.message.contains("requires a model"));
+        assert!(!options.session_dir.exists());
     }
 }

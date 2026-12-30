@@ -1,0 +1,127 @@
+# Bundled CodeLeveler manifest (declarative CLI runner).
+# Data only. Discovery, capability derivation, trust and policy are computed by
+# the Gateway; no CodeLeveler-specific code exists in the adapter runtime.
+schema = 1
+id = "codeleveler"
+name = "CodeLeveler"
+description = "CodeLeveler coding agent CLI (declarative JSONL adapter; read-only through the native Plan collaboration boundary)."
+protocol = "cli"
+command = "leveler"
+aliases = ["leveler"]
+required_version = ">=1.0.31"
+vendor = "CodeLeveler"
+icon = "leveler"
+
+[discovery]
+bin_names = ["leveler"]
+env_override = "AGENTGATE_LEVELER_BIN"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+probe_timeout_secs = 5
+
+[run]
+args = [
+  "run",
+  "--output", "jsonl",
+  "--collaboration", "plan",
+  "--permission", "request-approval",
+  "--deny-network",
+  "--max-model-steps", "60",
+  "{{prompt}}",
+]
+input = "arg"
+timeout_secs = 900
+cancel_signal = "sigint"
+
+[run.args_when]
+model = ["--model", "{{model}}"]
+
+[resume]
+# Plan collaboration and the session's model persist on the durable session row;
+# --resume continues that native session and never starts a replacement.
+args = [
+  "run",
+  "--resume", "{{session_id}}",
+  "--output", "jsonl",
+  "--permission", "request-approval",
+  "--deny-network",
+  "--confirm-recovery",
+  "--max-model-steps", "60",
+  "{{prompt}}",
+]
+input = "arg"
+timeout_secs = 900
+cancel_signal = "sigint"
+
+[output]
+format = "jsonl"
+event = "$.type"
+session_id = "$.session_id"
+message = "$.text"
+message_event = "finished"
+done_event = "session_completed"
+error_event = "session_failed"
+error_message = "$.error.message"
+error_code = "$.error.code"
+model = "$.model"
+provider = "$.provider"
+progress_events = [
+  "session_started",
+  "tool_call",
+  "tool_result",
+  "finished",
+  "session_completed",
+  "session_failed",
+  "model_retrying",
+  "session_interrupted",
+]
+
+[exit_codes]
+0 = "ok"
+1 = "agent_error"
+2 = "agent_error"
+3 = "not_completed"
+130 = "cancelled"
+
+[error_codes]
+authentication = "auth_required"
+rate_limit = "rate_limited"
+provider = "provider_unavailable"
+network = "provider_unavailable"
+timeout = "timeout"
+local_configuration = "model_unavailable"
+invalid_request = "invalid_request"
+permission = "permission_denied"
+tool = "agent_error"
+runtime = "agent_error"
+internal = "agent_error"
+recovery_required = "agent_error"
+session_not_found = "session_not_found"
+cancelled = "cancelled"
+
+[env]
+allow = [
+  "LEVELER_HOME",
+  "LEVELER_CONFIG_DIR",
+  "BIGMODEL_API_KEY",
+  "DEEPSEEK_API_KEY",
+  "LEVELER_SEARCH_API_KEY",
+  "TAOTOKEN_API_KEY",
+  "XFYUN_API_KEY",
+  "OPENAI_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "MOONSHOT_API_KEY",
+  "KIMI_API_KEY",
+  "ZAI_API_KEY",
+  "GLM_API_KEY",
+  "GEMINI_API_KEY",
+  "OPENROUTER_API_KEY",
+]
+
+[limits]
+max_prompt_bytes = 32768
+max_output_bytes = 33554432
+max_events = 100000
+
+[capabilities]
+permission_enforcement = "agent_native"

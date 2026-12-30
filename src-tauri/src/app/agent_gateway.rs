@@ -1750,7 +1750,8 @@ pub(crate) async fn remove_client(
     let serve_path = resolve_serve_path(serve).await?;
     let home = crate::fsutil::home_dir()?;
     let data = data_dir()?;
-    let outcome = crate::host_integration::remove_host(&home, &data, &serve_path, id, false)?;
+    let outcome =
+        crate::host_integration::remove_host(&home, &data, &serve_path, id, false).await?;
     if !outcome.mcp_changed && !outcome.skill_changed && !outcome.warnings.is_empty() {
         return Err(AppError::new(
             codes::AGENT_GATEWAY_MCP_CONFLICT,
@@ -2212,7 +2213,7 @@ pub(crate) async fn remove_host_integration(
 ) -> Result<crate::host_integration::HostSetupOutcome, AppError> {
     let serve = resolve_serve(serve_setting).await?;
     let home = crate::fsutil::home_dir()?;
-    crate::host_integration::remove_host(&home, db_dir, &serve, host_id, force)
+    crate::host_integration::remove_host(&home, db_dir, &serve, host_id, force).await
 }
 
 pub(crate) async fn verify_host_integration(
@@ -2222,7 +2223,7 @@ pub(crate) async fn verify_host_integration(
 ) -> Result<crate::host_integration::HostVerification, AppError> {
     let serve = resolve_serve(serve_setting).await?;
     let home = crate::fsutil::home_dir()?;
-    crate::host_integration::verify_host(&home, db_dir, &serve, host_id)
+    crate::host_integration::verify_host(&home, db_dir, &serve, host_id).await
 }
 
 pub(crate) async fn diagnostics(

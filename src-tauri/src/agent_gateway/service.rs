@@ -54,6 +54,12 @@ struct State {
     /// 每个 task 的事件序号高水位与计数（持久化失败不阻断任务）。
     event_seq: HashMap<String, u64>,
     event_count: HashMap<String, u32>,
+    /// Tasks whose event stream already received the truncation marker.
+    events_truncated: HashSet<String>,
+    /// Live adapter (thread_id, turn_id) for each running task. The durable
+    /// task/session thread_id may advance to the provider-native session id
+    /// while the connected adapter still expects the gateway thread id.
+    adapter_turns: HashMap<String, (String, String)>,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -1270,14 +1276,14 @@ impl AgentService {
                 None
             } else {
                 let task = &state.tasks[task_id];
-                match (
-                    &task.thread_id,
-                    &task.turn_id,
-                    &state.sessions[&task.session_id].adapter,
-                ) {
-                    (Some(thread), Some(turn), Some(adapter)) => {
-                        Some((adapter.clone(), thread.clone(), turn.clone()))
+                let live = state.adapter_turns.get(task_id).cloned().or_else(|| {
+                    match (&task.thread_id, &task.turn_id) {
+                        (Some(thread), Some(turn)) => Some((thread.clone(), turn.clone())),
+                        _ => None,
                     }
+                });
+                match (live, &state.sessions[&task.session_id].adapter) {
+                    (Some((thread, turn)), Some(adapter)) => Some((adapter.clone(), thread, turn)),
                     _ => None,
                 }
             }
@@ -1357,7 +1363,7 @@ impl AgentService {
         }
         let mut first_error: Option<AgentError> = storage_errors.into_iter().next();
         for adapter in adapters {
-            let result = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+            let result = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                 .await
                 .unwrap_or_else(|_| Err(AgentError::timeout("adapter shutdown timed out")));
             if let Err(e) = result {
@@ -1504,6 +1510,13 @@ fn redact_agent_error(mut error: AgentError) -> AgentError {
     error
 }
 
+fn is_terminal_task_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "task.completed" | "task.failed" | "task.cancelled" | "task.interrupted"
+    )
+}
+
 fn append_event_locked(
     inner: &Inner,
     state: &mut State,
@@ -1512,8 +1525,49 @@ fn append_event_locked(
     payload: Value,
 ) -> Result<(), AgentError> {
     let count = state.event_count.get(&task.task_id).copied().unwrap_or(0);
-    if count >= MAX_PERSISTED_EVENTS_PER_TASK {
-        return Ok(());
+    let terminal = is_terminal_task_event(kind);
+    if !terminal {
+        // Reserve two slots: one truncation marker and one terminal event, so
+        // a progress flood can never silently drop the task's final outcome.
+        let progress_cap = MAX_PERSISTED_EVENTS_PER_TASK.saturating_sub(2);
+        if count >= progress_cap {
+            if state.events_truncated.contains(&task.task_id) {
+                return Ok(());
+            }
+            if count >= MAX_PERSISTED_EVENTS_PER_TASK {
+                return Ok(());
+            }
+            let seq = state.event_seq.get(&task.task_id).copied().unwrap_or(0);
+            let marker = AgentEventRecord {
+                event_id: String::new(),
+                task_id: task.task_id.clone(),
+                session_id: task.session_id.clone(),
+                run_id: task.run_id.clone(),
+                seq: seq + 1,
+                ts: now(),
+                kind: "task.events_truncated".into(),
+                payload: json!({"limit": MAX_PERSISTED_EVENTS_PER_TASK}),
+                source: "normalized".into(),
+                truncated: true,
+            };
+            match inner.store.append_event(&marker) {
+                Ok(stored) => {
+                    // Mark truncated only after the marker is durable so a
+                    // transient append failure retries instead of silently
+                    // dropping the flag for the rest of the task.
+                    state.events_truncated.insert(task.task_id.clone());
+                    state.event_seq.insert(task.task_id.clone(), stored.seq);
+                    state
+                        .event_count
+                        .insert(task.task_id.clone(), count.saturating_add(1));
+                    return Ok(());
+                }
+                Err(error) => {
+                    tracing::warn!(task = %task.task_id, error = %error.message, "truncation marker could not be persisted");
+                    return Err(error);
+                }
+            }
+        }
     }
     let seq = state.event_seq.get(&task.task_id).copied().unwrap_or(0);
     let event = AgentEventRecord {
@@ -1725,7 +1779,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
         })
         .flatten();
         if let Some(adapter) = adapter {
-            let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+            let cleanup = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                 .await
                 .unwrap_or_else(|_| Err(AgentError::timeout("adapter cleanup timed out")));
             if let Err(cleanup_error) = cleanup {
@@ -1892,6 +1946,9 @@ async fn execute(
         let cancel_requested = task.cancel_requested;
         inner.store.update_task(&task)?;
         state.tasks.insert(task_id.to_owned(), task.clone());
+        state
+            .adapter_turns
+            .insert(task_id.to_owned(), (thread.clone(), turn.clone()));
         let _ = append_event_locked(
             inner,
             state,
@@ -1906,6 +1963,11 @@ async fn execute(
     if cancelled {
         adapter.interrupt(&thread, &turn).await?;
     }
+    // Persist the provider-native session mapping as soon as an adapter
+    // reports it (e.g. the first session_started progress event), so a crash
+    // or abrupt kill before the terminal event does not lose the mapping and
+    // make later continuation fail as session_not_found.
+    let mut native_identity_synced = false;
     loop {
         match adapter.next_event().await? {
             AdapterEvent::Progress {
@@ -1916,6 +1978,10 @@ async fn execute(
             } => {
                 if thread_id != thread || turn_id != turn {
                     continue;
+                }
+                if !native_identity_synced && adapter.native_session_id().await.is_some() {
+                    update_identity_from_adapter(weak, task_id, &adapter).await;
+                    native_identity_synced = true;
                 }
                 with_state(weak, |inner, state| {
                     let redacted = crate::security::redaction::redact_text(&message);
@@ -2003,7 +2069,7 @@ async fn execute(
                 // native thread mapping survives and continuation reconnects in a
                 // fresh adapter. This avoids idle provider processes leaking until
                 // the service restarts.
-                let cleanup = tokio::time::timeout(Duration::from_secs(5), adapter.shutdown())
+                let cleanup = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
                     .await
                     .unwrap_or_else(|_| {
                         Err(AgentError::timeout("adapter scope cleanup timed out"))

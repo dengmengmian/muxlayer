@@ -537,8 +537,8 @@ async fn cmd_list(db_dir: &Path, json: bool) -> i32 {
     }
     let agents = value["agents"].as_array().cloned().unwrap_or_default();
     println!(
-        "{:<16} {:<12} {:<16} {:<12} {:<10} {:<10} {}",
-        "ID", "NAME", "STATUS", "VERSION", "ADAPTER", "SOURCE", "ENABLED"
+        "{:<16} {:<12} {:<16} {:<12} {:<10} {:<10} ENABLED",
+        "ID", "NAME", "STATUS", "VERSION", "ADAPTER", "SOURCE"
     );
     for agent in agents {
         println!(
@@ -894,7 +894,7 @@ async fn cmd_events(
             break;
         }
         let interrupted = tokio::select! {
-            result = tokio::time::sleep(std::time::Duration::from_millis(10)) => { let _ = result; false }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => false,
             _ = tokio::signal::ctrl_c() => true
         };
         if interrupted {

@@ -359,6 +359,10 @@ describe("AgentGateway", () => {
             skill_state: "not_installed",
             skill_version: null,
             ready: false,
+            verification_state: "not_configured",
+            verification_detail: null,
+            mcp_tools_verified: false,
+            skill_loadable: null,
             config_path: "/Users/me/.claude.json",
             skill_path: "/Users/me/.claude/skills/agent-delegate",
             requires_reload: true,
@@ -378,6 +382,11 @@ describe("AgentGateway", () => {
       mcp_changed: true,
       skill_changed: true,
       skill_version: "1.0.0",
+      skill_trusted: false,
+      verification_state: "verified",
+      verification_detail: null,
+      mcp_tools_verified: true,
+      skill_loadable: null,
       backup_paths: [],
       warnings: [],
       message: "saved",
@@ -389,6 +398,9 @@ describe("AgentGateway", () => {
       gateway_entry_matches: true,
       skill_installed: true,
       skill_matches_release: true,
+      mcp_tools_verified: true,
+      skill_loadable: null,
+      verification_state: "verified",
       ok: true,
       details: [],
     });
@@ -417,12 +429,19 @@ describe("AgentGateway", () => {
     await waitFor(() =>
       expect(api.verifyAgentGatewayHost).toHaveBeenCalledTimes(0)
     );
+    const overviewCallsBeforeCheck = vi.mocked(api.getAgentGatewayOverview).mock
+      .calls.length;
     await click(
       within(region).getByRole("group", { name: "Claude Code" }),
       "Check"
     );
     await waitFor(() =>
       expect(api.verifyAgentGatewayHost).toHaveBeenCalledWith("claude-code")
+    );
+    await waitFor(() =>
+      expect(
+        vi.mocked(api.getAgentGatewayOverview).mock.calls.length
+      ).toBeGreaterThan(overviewCallsBeforeCheck)
     );
   });
 

@@ -40,6 +40,29 @@ impl OwnedChild {
         }
         Ok(status)
     }
+    /// Ask the owner/supervisor to forward SIGINT to the provider so it can
+    /// run its own graceful cancellation path. Falls back to nothing on
+    /// platforms without the owner signal; callers keep a bounded kill timer.
+    pub(crate) fn request_graceful_cancel(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.child.id() else {
+                return Err(std::io::Error::other("process has already exited"));
+            };
+            let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGUSR1) };
+            if rc == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Err(std::io::Error::other(
+                "graceful cancel signal is unavailable on this platform",
+            ))
+        }
+    }
     pub(crate) async fn kill(&mut self) -> std::io::Result<()> {
         self.start_kill()?;
         self.wait().await.map(|_| ())
@@ -178,8 +201,11 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<OwnedChild> {
 exit_file="${MUXLAYER_EXIT_STATUS_FILE-}"
 unset MUXLAYER_EXIT_STATUS_FILE
 exec 4<&0
+interrupted=0
+trap 'interrupted=1; if [ -n "${agent-}" ]; then kill -INT "$agent" 2>/dev/null; fi' USR1
 "$@" <&4 4<&- 3<&- &
 agent=$!
+if [ "$interrupted" = 1 ]; then kill -INT "$agent" 2>/dev/null; fi
 exec 4<&-
 (
     trap '' TERM
@@ -191,6 +217,10 @@ exec 4<&-
 exec 0<&- 3<&- 1>&- 2>&-
 wait "$agent"
 rc=$?
+while kill -0 "$agent" 2>/dev/null; do
+    wait "$agent"
+    rc=$?
+done
 if [ -n "$exit_file" ]; then echo "$rc" > "$exit_file"; fi
 kill -KILL 0
 "#,

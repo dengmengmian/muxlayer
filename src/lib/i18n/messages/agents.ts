@@ -454,6 +454,12 @@ export const agents = {
   "agents.host.skill.modified": ["被用户修改", "Modified by user"],
   "agents.host.skill.unsupported": ["不支持", "Unsupported"],
   "agents.host.state.ready": ["已就绪", "Ready"],
+  "agents.host.state.verified": ["已验证", "Verified"],
+  "agents.host.state.configured": [
+    "已配置（待验证）",
+    "Configured (unverified)",
+  ],
+  "agents.host.state.reload": ["需要重新加载", "Reload required"],
   "agents.host.state.partial": ["部分接入", "Partial"],
   "agents.host.state.attention": ["需要修复", "Needs repair"],
   "agents.host.state.not_connected": ["未接入", "Not connected"],
@@ -491,9 +497,25 @@ export const agents = {
     "{name} 的配置或 Skill 被用户修改过，已保留；如需强制移除请再次确认。",
     "{name}'s config or skill was modified by the user and was kept; confirm again to force removal.",
   ],
+  "agents.host.verify_label": ["验证", "Verification"],
+  "agents.host.verify_state.not_configured": ["未配置", "Not configured"],
+  "agents.host.verify_state.partially_configured": [
+    "部分配置",
+    "Partially configured",
+  ],
+  "agents.host.verify_state.configured": [
+    "已配置（待验证）",
+    "Configured (unverified)",
+  ],
+  "agents.host.verify_state.reload_required": [
+    "需要重新加载或信任",
+    "Reload or trust required",
+  ],
+  "agents.host.verify_state.verified": ["已验证", "Verified"],
+  "agents.host.verify_state.broken": ["异常", "Broken"],
   "agents.host.verify_ok": [
-    "{name} 配置与当前候选 CLI 一致",
-    "{name}'s config matches the current CLI",
+    "{name} 接入已验证（MCP 工具发现与 Skill 加载）",
+    "{name} integration verified (MCP tool discovery and skill load)",
   ],
   "agents.host.verify_failed": [
     "{name} 接入检查未通过：",

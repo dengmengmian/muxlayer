@@ -198,13 +198,18 @@ int agentgate_process_owner(int argc, char **argv) {
     close(gate[0]);
     struct identity root_identity = {0};
     int kq = kqueue();
-    struct kevent changes[2], event;
+    struct kevent changes[3], event;
     EV_SET(&changes[0], root, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
     EV_SET(&changes[1], 3, EVFILT_READ, EV_ADD, 0, 0, NULL);
+    // Graceful-cancel request from the Gateway parent. SIGUSR1 is owned by the
+    // owner (never the provider); the owner forwards SIGINT to the root provider
+    // identity so the CLI can finish its cancellation path before exit cleanup.
+    signal(SIGUSR1, SIG_IGN);
+    EV_SET(&changes[2], SIGUSR1, EVFILT_SIGNAL, EV_ADD, 0, 0, NULL);
     // Parent establishes isolation synchronously: readiness cannot race an
     // unscheduled child that has not reached its own setpgid call yet.
     int isolated = setpgid(root, root) == 0 && getpgid(root) == root;
-    if (!isolated || identity(root, &root_identity) != 1 || remember(root, root_identity.unique) < 0 || kq == -1 || kevent(kq, changes, 2, NULL, 0, NULL) == -1) {
+    if (!isolated || identity(root, &root_identity) != 1 || remember(root, root_identity.unique) < 0 || kq == -1 || kevent(kq, changes, 3, NULL, 0, NULL) == -1) {
         // Root is still our blocked, unreaped direct child: its PID cannot reuse.
         close(gate[1]); kill(root, SIGKILL); waitpid(root, NULL, 0);
         fprintf(stderr, "agentgate owner: initialization failed closed\n"); return 125;
@@ -214,8 +219,20 @@ int agentgate_process_owner(int argc, char **argv) {
         close(gate[1]); int rc = cleanup(); waitpid(root, NULL, rc ? WNOHANG : 0); return rc ? 125 : 0;
     }
     close(gate[1]); close(0); close(1);
-    int rc;
-    do { rc = kevent(kq, NULL, 0, &event, 1, NULL); } while (rc == -1 && errno == EINTR);
+    int rc = 1;
+    for (;;) {
+        rc = kevent(kq, NULL, 0, &event, 1, NULL);
+        if (rc == -1) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rc == 0) continue;
+        if (event.filter == EVFILT_SIGNAL) {
+            if (count > 0) (void)signal_member(members[0], SIGINT);
+            continue;
+        }
+        break;
+    }
     int clean = cleanup();
     int failed = rc != 1 || clean < 0;
     int status = 0;

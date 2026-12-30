@@ -21,10 +21,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::process::Command as TokioCommand;
 
 pub const MCP_SERVER_NAME: &str = "muxlayer";
 pub const SKILL_ID: &str = "agent-delegate";
-pub const SKILL_VERSION: &str = "1.0.0";
+pub const SKILL_VERSION: &str = "1.1.0";
 
 const SKILL_MD: &str = include_str!("../resources/agent-delegate/SKILL.md");
 const REF_CAPABILITIES: &str =
@@ -79,6 +83,12 @@ pub struct HostIntegrationStatus {
     pub skill_state: String,
     pub skill_version: Option<String>,
     pub ready: bool,
+    /// not_configured | partially_configured | configured | reload_required |
+    /// verified | broken
+    pub verification_state: String,
+    pub verification_detail: Option<String>,
+    pub mcp_tools_verified: bool,
+    pub skill_loadable: Option<bool>,
     pub config_path: Option<String>,
     pub skill_path: Option<String>,
     pub requires_reload: bool,
@@ -98,6 +108,11 @@ pub struct HostSetupOutcome {
     pub mcp_changed: bool,
     pub skill_changed: bool,
     pub skill_version: Option<String>,
+    pub skill_trusted: bool,
+    pub verification_state: String,
+    pub verification_detail: Option<String>,
+    pub mcp_tools_verified: bool,
+    pub skill_loadable: Option<bool>,
     pub backup_paths: Vec<String>,
     pub warnings: Vec<String>,
     pub message: String,
@@ -111,6 +126,9 @@ pub struct HostVerification {
     pub gateway_entry_matches: bool,
     pub skill_installed: bool,
     pub skill_matches_release: bool,
+    pub mcp_tools_verified: bool,
+    pub skill_loadable: Option<bool>,
+    pub verification_state: String,
     pub ok: bool,
     pub details: Vec<String>,
 }
@@ -127,6 +145,18 @@ struct ManagedHost {
     skill_files: BTreeMap<String, String>,
     #[serde(default)]
     skill_dir: Option<String>,
+    #[serde(default)]
+    verification_ok: bool,
+    #[serde(default)]
+    verification_state: Option<String>,
+    #[serde(default)]
+    verification_detail: Option<String>,
+    #[serde(default)]
+    mcp_tools_verified: bool,
+    #[serde(default)]
+    skill_loadable: Option<bool>,
+    #[serde(default)]
+    verified_at: Option<String>,
     #[serde(default)]
     updated_at: String,
 }
@@ -157,6 +187,21 @@ struct HostSpec {
     version_pattern: Option<&'static str>,
     env_override: &'static str,
     mode: &'static str,
+    /// Environment variable that redirects this host's own config root
+    /// (CodeLeveler: `LEVELER_HOME`). `None` means the root is `$HOME`.
+    home_env: Option<&'static str>,
+    /// Fallback config-root subdirectory under `$HOME` when `home_env` is unset.
+    default_root_subdir: Option<&'static str>,
+    /// Install the packaged skill under `<host_root>/skills/<id>` instead of
+    /// the shared per-host skill roots.
+    skill_dir_in_root: bool,
+    /// Static prefix for the host CLI's per-definition trust approval
+    /// (CodeLeveler: `trust allow --definition <path> --yes`).
+    skill_trust_args: Option<&'static [&'static str]>,
+    /// Static prefix for revoking a per-definition trust record.
+    skill_trust_revoke_args: Option<&'static [&'static str]>,
+    /// Static argv for a live structured skill-registry probe (JSON output).
+    skill_probe_args: Option<&'static [&'static str]>,
 }
 
 fn hosts() -> Vec<HostSpec> {
@@ -170,6 +215,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+) \(Claude Code\)"),
             env_override: "AGENTGATE_CLAUDE_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp+skill",
         },
         HostSpec {
@@ -181,6 +232,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"codex-cli\s+([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_CODEX_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp+skill",
         },
         HostSpec {
@@ -192,6 +249,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_PI_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp+skill",
         },
         HostSpec {
@@ -203,6 +266,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_OPENCODE_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp+skill",
         },
         HostSpec {
@@ -214,6 +283,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_GEMINI_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp+skill",
         },
         HostSpec {
@@ -225,6 +300,12 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_KIMI_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "mcp_only",
         },
         HostSpec {
@@ -236,18 +317,30 @@ fn hosts() -> Vec<HostSpec> {
             version_args: &["--version"],
             version_pattern: Some(r"grok\s+([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_GROK_BIN",
+            home_env: None,
+            default_root_subdir: None,
+            skill_dir_in_root: false,
+            skill_trust_args: None,
+            skill_trust_revoke_args: None,
+            skill_probe_args: None,
             mode: "cli_only",
         },
         HostSpec {
             id: "codeleveler",
             name: "CodeLeveler",
-            skill_source: None,
-            mcp: HostMcp::Toml(PathBuf::from(".leveler/config.toml")),
+            skill_source: Some("leveler"),
+            mcp: HostMcp::Toml(PathBuf::from("config.toml")),
             bin: "leveler",
             version_args: &["--version"],
             version_pattern: Some(r"([0-9]+\.[0-9]+\.[0-9]+)"),
             env_override: "AGENTGATE_LEVELER_BIN",
-            mode: "mcp_only",
+            home_env: Some("LEVELER_HOME"),
+            default_root_subdir: Some(".leveler"),
+            skill_dir_in_root: true,
+            skill_trust_args: Some(&["trust", "allow", "--definition"]),
+            skill_trust_revoke_args: Some(&["trust", "revoke-definition"]),
+            skill_probe_args: Some(&["skills", "list", "--json"]),
+            mode: "mcp+skill",
         },
     ]
 }
@@ -262,6 +355,30 @@ fn spec(host_id: &str) -> Result<HostSpec, AppError> {
                 format!("unknown host integration: {host_id}"),
             )
         })
+}
+
+/// Config root for a host: `$LEVELER_HOME` when set for CodeLeveler, else
+/// `<home>/.leveler`; every other host root is `<home>`.
+fn host_root(home: &Path, spec: &HostSpec) -> PathBuf {
+    match spec.home_env {
+        Some(var) => std::env::var_os(var)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                spec.default_root_subdir
+                    .map(|sub| home.join(sub))
+                    .unwrap_or_else(|| home.to_path_buf())
+            }),
+        None => home.to_path_buf(),
+    }
+}
+
+fn host_mcp_path(home: &Path, spec: &HostSpec) -> Option<PathBuf> {
+    match &spec.mcp {
+        HostMcp::Store(client) => Some(mcp_store::config_path(home, *client)),
+        HostMcp::Json(rel) | HostMcp::Toml(rel) => Some(host_root(home, spec).join(rel)),
+        HostMcp::Unsupported => None,
+    }
 }
 
 fn managed_path(data_dir: &Path) -> PathBuf {
@@ -459,7 +576,7 @@ impl McpFile {
         match &spec.mcp {
             HostMcp::Store(client) => Ok(Self::Store(McpConfigFile::open(home, *client)?)),
             HostMcp::Json(rel) => {
-                let path = home.join(rel);
+                let path = host_root(home, spec).join(rel);
                 let original = read_optional(&path)?;
                 let (value, parse_error) = match &original {
                     Some(bytes) => match serde_json::from_slice::<serde_json::Value>(bytes) {
@@ -483,7 +600,7 @@ impl McpFile {
                 })
             }
             HostMcp::Toml(rel) => {
-                let path = home.join(rel);
+                let path = host_root(home, spec).join(rel);
                 let original = read_optional(&path)?;
                 let (doc, parse_error) = match &original {
                     Some(bytes) => match std::str::from_utf8(bytes) {
@@ -746,6 +863,9 @@ fn mcp_state_for(
 
 fn skill_dir_for(home: &Path, spec: &HostSpec) -> Option<PathBuf> {
     let source = spec.skill_source?;
+    if spec.skill_dir_in_root {
+        return Some(host_root(home, spec).join("skills").join(SKILL_ID));
+    }
     Some(skills::skills_root(home, source)?.join(SKILL_ID))
 }
 
@@ -1051,6 +1171,401 @@ async fn probe_host(
     )
 }
 
+const REQUIRED_MCP_TOOLS: [&str; 6] = [
+    "agent_list",
+    "agent_run",
+    "agent_continue",
+    "agent_status",
+    "agent_wait",
+    "agent_cancel",
+];
+
+fn verification_state_from_parts(
+    spec: &HostSpec,
+    mcp_state: &str,
+    skill_state: &str,
+    managed: Option<&ManagedHost>,
+) -> String {
+    if matches!(mcp_state, "error" | "conflict") || skill_state == "modified" {
+        return "broken".into();
+    }
+    let mcp_present = matches!(mcp_state, "configured" | "stale");
+    let skill_present = matches!(skill_state, "installed" | "update_available");
+    let skill_required = spec.mode == "mcp+skill";
+    let ready = mcp_state == "configured"
+        && (!skill_required || skill_state == "installed")
+        && !matches!(spec.mode, "cli_only" | "unsupported");
+    if ready {
+        if let Some(managed) = managed {
+            if managed.verification_ok && managed.verification_state.as_deref() == Some("verified")
+            {
+                return "verified".into();
+            }
+            if let Some(state) = managed.verification_state.as_deref() {
+                if matches!(state, "reload_required" | "broken") {
+                    return state.to_string();
+                }
+            }
+        }
+        return "configured".into();
+    }
+    if mcp_present || skill_present {
+        return "partially_configured".into();
+    }
+    "not_configured".into()
+}
+
+fn host_base_env(
+    cmd: &mut TokioCommand,
+    home: &Path,
+    root_env: Option<&str>,
+    host_root: Option<&Path>,
+) {
+    cmd.env_clear();
+    for key in [
+        "PATH", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "LC_CTYPE", "SHELL", "USER", "LOGNAME",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.env("HOME", home);
+    if let (Some(name), Some(root)) = (root_env, host_root) {
+        cmd.env(name, root);
+    }
+}
+
+fn host_command(
+    executable: &Path,
+    args: &[String],
+    home: &Path,
+    root_env: Option<&str>,
+    host_root: Option<&Path>,
+    cwd: &Path,
+) -> TokioCommand {
+    let mut cmd = TokioCommand::new(executable);
+    cmd.args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    host_base_env(&mut cmd, home, root_env, host_root);
+    cmd
+}
+
+async fn run_command_capture(mut cmd: TokioCommand) -> Result<(bool, String, String), String> {
+    let child = cmd.spawn().map_err(|e| e.to_string())?;
+    let output = tokio::time::timeout(Duration::from_secs(15), async move {
+        child.wait_with_output().await
+    })
+    .await;
+    match output {
+        Ok(Ok(output)) => Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err("command timed out".into()),
+    }
+}
+
+fn short_detail(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(text)
+        .trim()
+        .chars()
+        .take(300)
+        .collect()
+}
+
+async fn approve_host_skill(
+    spec: &HostSpec,
+    executable: &Path,
+    home: &Path,
+    data_dir: &Path,
+) -> Result<(), String> {
+    let Some(prefix) = spec.skill_trust_args else {
+        return Ok(());
+    };
+    let source = spec
+        .skill_source
+        .ok_or_else(|| "host has no skill source".to_string())?;
+    let definition = format!("{source}/skills/{SKILL_ID}");
+    let mut args: Vec<String> = prefix.iter().map(|item| item.to_string()).collect();
+    args.push(definition);
+    args.push("--yes".into());
+    let root = spec.home_env.map(|_| host_root(home, spec));
+    let cmd = host_command(
+        executable,
+        &args,
+        home,
+        spec.home_env,
+        root.as_deref(),
+        data_dir,
+    );
+    let (ok, stdout, stderr) = run_command_capture(cmd).await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(short_detail(if stderr.trim().is_empty() {
+            &stdout
+        } else {
+            &stderr
+        }))
+    }
+}
+
+async fn revoke_host_skill(
+    spec: &HostSpec,
+    executable: &Path,
+    home: &Path,
+    data_dir: &Path,
+) -> Result<(), String> {
+    let Some(revoke) = spec.skill_trust_revoke_args else {
+        return Ok(());
+    };
+    let source = spec
+        .skill_source
+        .ok_or_else(|| "host has no skill source".to_string())?;
+    let definition = format!("{source}/skills/{SKILL_ID}");
+    let mut args: Vec<String> = revoke.iter().map(|item| item.to_string()).collect();
+    args.push(definition);
+    let root = spec.home_env.map(|_| host_root(home, spec));
+    let cmd = host_command(
+        executable,
+        &args,
+        home,
+        spec.home_env,
+        root.as_deref(),
+        data_dir,
+    );
+    let (ok, stdout, stderr) = run_command_capture(cmd).await?;
+    if ok {
+        Ok(())
+    } else {
+        Err(short_detail(if stderr.trim().is_empty() {
+            &stdout
+        } else {
+            &stderr
+        }))
+    }
+}
+
+struct SkillProbeOutcome {
+    loadable: bool,
+    reload_required: bool,
+    detail: String,
+}
+
+async fn probe_host_skill(
+    spec: &HostSpec,
+    executable: &Path,
+    home: &Path,
+    data_dir: &Path,
+) -> SkillProbeOutcome {
+    let Some(probe) = spec.skill_probe_args else {
+        return SkillProbeOutcome {
+            loadable: false,
+            reload_required: false,
+            detail: "host exposes no live skill probe".into(),
+        };
+    };
+    let root = host_root(home, spec);
+    let args: Vec<String> = probe.iter().map(|item| item.to_string()).collect();
+    let cmd = host_command(
+        executable,
+        &args,
+        home,
+        spec.home_env,
+        Some(&root),
+        data_dir,
+    );
+    let outcome = match run_command_capture(cmd).await {
+        Ok((true, stdout, _)) => match serde_json::from_str::<serde_json::Value>(&stdout) {
+            Ok(value) => {
+                let entries = value
+                    .get("skills")
+                    .and_then(serde_json::Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let matching: Vec<&serde_json::Value> = entries
+                    .iter()
+                    .filter(|entry| {
+                        entry.get("name").and_then(serde_json::Value::as_str) == Some(SKILL_ID)
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    SkillProbeOutcome {
+                        loadable: false,
+                        reload_required: false,
+                        detail: "agent-delegate is not discovered by the host".into(),
+                    }
+                } else if let Some(entry) = matching.iter().find(|entry| {
+                    entry.get("status").and_then(serde_json::Value::as_str) == Some("available")
+                }) {
+                    let source = entry
+                        .get("source")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    SkillProbeOutcome {
+                        loadable: true,
+                        reload_required: false,
+                        detail: format!("agent-delegate is loadable from {source}"),
+                    }
+                } else {
+                    let entry = matching[0];
+                    let status = entry
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unavailable");
+                    let reason = entry
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    let reload_required =
+                        status == "untrusted" || matches!(reason, "unapproved" | "changed");
+                    SkillProbeOutcome {
+                        loadable: false,
+                        reload_required,
+                        detail: if reason.is_empty() {
+                            format!("agent-delegate is {status}")
+                        } else {
+                            format!("agent-delegate is {status} ({reason})")
+                        },
+                    }
+                }
+            }
+            Err(error) => SkillProbeOutcome {
+                loadable: false,
+                reload_required: false,
+                detail: format!("skills list returned invalid JSON: {error}"),
+            },
+        },
+        Ok((false, _, stderr)) => SkillProbeOutcome {
+            loadable: false,
+            reload_required: false,
+            detail: format!("skills list failed: {}", short_detail(&stderr)),
+        },
+        Err(error) => SkillProbeOutcome {
+            loadable: false,
+            reload_required: false,
+            detail: format!("skills list failed: {error}"),
+        },
+    };
+    outcome
+}
+
+async fn mcp_send(
+    stdin: &mut tokio::process::ChildStdin,
+    message: serde_json::Value,
+) -> Result<(), String> {
+    let mut line = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stdin
+        .write_all(line.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    stdin.flush().await.map_err(|e| e.to_string())
+}
+
+async fn mcp_response(
+    reader: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    id: u64,
+) -> Result<serde_json::Value, String> {
+    loop {
+        let line = tokio::time::timeout(Duration::from_secs(8), reader.next_line())
+            .await
+            .map_err(|_| "timed out waiting for MCP response".to_string())?
+            .map_err(|e| e.to_string())?;
+        let Some(line) = line else {
+            return Err("MCP server closed stdout".to_string());
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
+            continue;
+        };
+        if value.get("id") == Some(&serde_json::json!(id)) {
+            return Ok(value);
+        }
+    }
+}
+
+async fn probe_mcp_tools(
+    command: &str,
+    args: &[String],
+    home: &Path,
+) -> Result<Vec<String>, String> {
+    let mut cmd = TokioCommand::new(command);
+    cmd.args(args)
+        .current_dir(home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    host_base_env(&mut cmd, home, None, None);
+    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "MCP server has no stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "MCP server has no stdout".to_string())?;
+    let mut reader = tokio::io::BufReader::new(stdout).lines();
+    let initialize = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "muxlayer-host-verify", "version": "0.1"}
+        }
+    });
+    mcp_send(&mut stdin, initialize).await?;
+    let init = mcp_response(&mut reader, 1).await?;
+    let server_name = init
+        .pointer("/result/serverInfo/name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    if server_name != "muxlayer-agent-gateway" {
+        return Err(format!(
+            "initialize returned unexpected server `{server_name}`"
+        ));
+    }
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}),
+    )
+    .await?;
+    mcp_send(
+        &mut stdin,
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    )
+    .await?;
+    let listed = mcp_response(&mut reader, 2).await?;
+    let tools: Vec<String> = listed
+        .pointer("/result/tools")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let _ = child.kill().await;
+    Ok(tools)
+}
+
 fn base_status(
     home: &Path,
     _data_dir: &Path,
@@ -1060,11 +1575,7 @@ fn base_status(
 ) -> HostIntegrationStatus {
     let desired = desired_server(serve);
     let managed_host = managed.hosts.get(spec.id);
-    let mcp_path = match &spec.mcp {
-        HostMcp::Store(client) => Some(mcp_store::config_path(home, *client)),
-        HostMcp::Json(rel) | HostMcp::Toml(rel) => Some(home.join(rel)),
-        HostMcp::Unsupported => None,
-    };
+    let mcp_path = host_mcp_path(home, spec);
     let (mcp_state, mcp_error) = match McpFile::open(home, spec) {
         Ok(file) => {
             let entry = file.entry(MCP_SERVER_NAME).ok().flatten();
@@ -1086,6 +1597,21 @@ fn base_status(
     };
     let (skill_state, skill_version, _) = skill_state_for(home, spec, managed_host);
     let skill_path = skill_dir_for(home, spec).map(|p| p.to_string_lossy().to_string());
+    let verification_state =
+        verification_state_from_parts(spec, &mcp_state, &skill_state, managed_host);
+    let show_probe = matches!(
+        verification_state.as_str(),
+        "verified" | "reload_required" | "broken"
+    );
+    let verification_detail = if show_probe {
+        managed_host.and_then(|m| m.verification_detail.clone())
+    } else {
+        None
+    };
+    let mcp_tools_verified = show_probe && managed_host.is_some_and(|m| m.mcp_tools_verified);
+    let skill_loadable = show_probe
+        .then(|| managed_host.and_then(|m| m.skill_loadable))
+        .flatten();
     let mut warnings = Vec::new();
     if mcp_state == "conflict" {
         warnings.push(format!(
@@ -1118,6 +1644,10 @@ fn base_status(
         skill_state,
         skill_version,
         ready: false,
+        verification_state,
+        verification_detail,
+        mcp_tools_verified,
+        skill_loadable,
         config_path: mcp_path.map(|p| p.to_string_lossy().to_string()),
         skill_path,
         requires_reload: false,
@@ -1205,7 +1735,7 @@ pub async fn setup_host(
     let overrides =
         crate::agent_gateway::settings::load_agent_overrides(data_dir).unwrap_or_default();
     let explicit = overrides.get(spec.id);
-    let (installed, _, _, _) = probe_host(&spec, explicit.map(|p| p.as_path())).await;
+    let (installed, _, executable, _) = probe_host(&spec, explicit.map(|p| p.as_path())).await;
     let _config_lock = fsutil::lock_client_configs();
     if !installed {
         return Err(AppError::new(
@@ -1228,6 +1758,11 @@ pub async fn setup_host(
         mcp_changed: false,
         skill_changed: false,
         skill_version: None,
+        skill_trusted: false,
+        verification_state: String::new(),
+        verification_detail: None,
+        mcp_tools_verified: false,
+        skill_loadable: None,
         backup_paths: Vec::new(),
         warnings: Vec::new(),
         message: String::new(),
@@ -1324,6 +1859,7 @@ pub async fn setup_host(
     }
 
     // ---- Skill ----
+    let mut trusted_skill_dir: Option<PathBuf> = None;
     if let Some(skill_dir) = skill_dir_for(home, &spec) {
         let state = skill_state_for(home, &spec, Some(&managed_host));
         match state.0.as_str() {
@@ -1377,11 +1913,17 @@ pub async fn setup_host(
             managed_host.skill_files = release_hashes();
             managed_host.skill_dir = Some(skill_dir.to_string_lossy().to_string());
             managed_host.updated_at = now();
+            trusted_skill_dir = Some(skill_dir);
         }
     } else {
         outcome.skill_state = "unsupported".into();
     }
 
+    managed_host.verification_ok = false;
+    managed_host.verification_state = None;
+    managed_host.verification_detail = None;
+    managed_host.mcp_tools_verified = false;
+    managed_host.skill_loadable = None;
     managed_state
         .hosts
         .insert(spec.id.to_string(), managed_host);
@@ -1399,6 +1941,54 @@ pub async fn setup_host(
             "{} integration saved (MCP: {}, Skill: {}). Restart {} or start a new session to load it.",
             spec.name, outcome.mcp_state, outcome.skill_state, spec.name
         );
+    }
+    drop(_config_lock);
+    // Approve exactly the release skill bytes through the host's own
+    // per-definition trust command. User-modified bytes are never approved.
+    // (Runs outside the config lock: the host CLI has its own store lock.)
+    if let Some(skill_dir) = trusted_skill_dir.as_ref() {
+        if spec.skill_trust_args.is_some()
+            && spec.skill_source.is_some()
+            && current_skill_hashes(skill_dir) == release_hashes()
+        {
+            if let Some(exe) = executable.as_deref() {
+                match approve_host_skill(&spec, Path::new(exe), home, data_dir).await {
+                    Ok(()) => outcome.skill_trusted = true,
+                    Err(detail) => {
+                        let definition = format!(
+                            "{}/skills/{}",
+                            spec.skill_source.unwrap_or_default(),
+                            SKILL_ID
+                        );
+                        outcome.warnings.push(format!(
+                            "{} skill was installed but could not be trusted automatically: {}. Approve it with `trust allow --definition {definition}`.",
+                            spec.name, detail
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(verification) = verify_host(home, data_dir, serve, host_id).await {
+        outcome.verification_state = verification.verification_state.clone();
+        outcome.verification_detail = if verification.details.is_empty() {
+            None
+        } else {
+            Some(verification.details.join(" "))
+        };
+        outcome.mcp_tools_verified = verification.mcp_tools_verified;
+        outcome.skill_loadable = verification.skill_loadable;
+        if verification.verification_state != "verified" {
+            outcome.warnings.push(format!(
+                "Live verification: {}{}",
+                verification.verification_state,
+                if verification.details.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", verification.details.join(" "))
+                }
+            ));
+        }
     }
     Ok(outcome)
 }
@@ -1427,7 +2017,7 @@ fn restore_file(path: &Path, original: Option<&[u8]>) -> Result<(), AppError> {
 
 /// 移除 MuxLayer 管理的 MCP 条目与未修改的 agent-delegate Skill。
 /// 用户修改过的内容默认保留（force=true 才强制移除/覆盖前会备份）。
-pub fn remove_host(
+pub async fn remove_host(
     home: &Path,
     data_dir: &Path,
     serve: &Path,
@@ -1435,6 +2025,15 @@ pub fn remove_host(
     force: bool,
 ) -> Result<HostSetupOutcome, AppError> {
     let spec = spec(host_id)?;
+    let executable = if spec.skill_trust_args.is_some() {
+        let overrides =
+            crate::agent_gateway::settings::load_agent_overrides(data_dir).unwrap_or_default();
+        let explicit = overrides.get(spec.id);
+        let (_, _, executable, _) = probe_host(&spec, explicit.map(|p| p.as_path())).await;
+        executable
+    } else {
+        None
+    };
     let _config_lock = fsutil::lock_client_configs();
     let mut managed_state = load_managed(data_dir);
     let managed_host = managed_state.hosts.get(spec.id).cloned();
@@ -1447,6 +2046,11 @@ pub fn remove_host(
         mcp_changed: false,
         skill_changed: false,
         skill_version: None,
+        skill_trusted: false,
+        verification_state: "not_configured".into(),
+        verification_detail: None,
+        mcp_tools_verified: false,
+        skill_loadable: None,
         backup_paths: Vec::new(),
         warnings: Vec::new(),
         message: String::new(),
@@ -1509,6 +2113,7 @@ pub fn remove_host(
     }
 
     // ---- Skill ----
+    let mut revoke_trust = false;
     if let Some(skill_dir) = skill_dir_for(home, &spec) {
         let (state, _, _) = skill_state_for(home, &spec, managed_host.as_ref());
         match state.as_str() {
@@ -1517,6 +2122,7 @@ pub fn remove_host(
                 outcome.skill_changed = true;
                 removed_any = true;
                 outcome.skill_state = "not_installed".into();
+                revoke_trust = spec.skill_trust_args.is_some();
             }
             "modified" if force => {
                 let backup = backup_skill_dir(data_dir, spec.id, &skill_dir)?;
@@ -1527,6 +2133,7 @@ pub fn remove_host(
                 outcome.skill_changed = true;
                 removed_any = true;
                 outcome.skill_state = "not_installed".into();
+                revoke_trust = spec.skill_trust_args.is_some();
             }
             "modified" => {
                 outcome.warnings.push(
@@ -1563,23 +2170,43 @@ pub fn remove_host(
             spec.name
         );
     }
+    drop(_config_lock);
+    if revoke_trust {
+        if let Some(exe) = executable.as_deref() {
+            if let Err(detail) = revoke_host_skill(&spec, Path::new(exe), home, data_dir).await {
+                outcome.warnings.push(format!(
+                    "Skill was removed but its trust record could not be revoked: {detail}"
+                ));
+            }
+        }
+    }
     Ok(outcome)
 }
 
 /// 校验当前配置/Skill 是否与当前候选 CLI 一致（不执行宿主）。
-pub fn verify_host(
+pub async fn verify_host(
     home: &Path,
     data_dir: &Path,
     serve: &Path,
     host_id: &str,
 ) -> Result<HostVerification, AppError> {
     let spec = spec(host_id)?;
-    let _config_lock = fsutil::lock_client_configs();
-    let managed = load_managed(data_dir);
     let desired = desired_server(serve);
     let mut details = Vec::new();
-    let (config_valid, mcp_configured, gateway_entry_matches) =
-        if matches!(spec.mcp, HostMcp::Unsupported) {
+    let (
+        config_valid,
+        mcp_configured,
+        gateway_entry_matches,
+        skill_state,
+        skill_installed,
+        skill_matches_release,
+    ) = {
+        let _config_lock = fsutil::lock_client_configs();
+        let managed = load_managed(data_dir);
+        let (config_valid, mcp_configured, gateway_entry_matches) = if matches!(
+            spec.mcp,
+            HostMcp::Unsupported
+        ) {
             (true, false, false)
         } else {
             match McpFile::open(home, &spec) {
@@ -1596,9 +2223,9 @@ pub fn verify_host(
                         details.push("MuxLayer MCP entry is not configured.".into());
                     } else if !matches {
                         details.push(
-                        "MuxLayer MCP entry does not point to the current agentgate-serve path."
-                            .into(),
-                    );
+                                "MuxLayer MCP entry does not point to the current agentgate-serve path."
+                                    .into(),
+                            );
                     }
                     (valid, configured, matches)
                 }
@@ -1608,19 +2235,126 @@ pub fn verify_host(
                 }
             }
         };
-    let (skill_state, _, _) = skill_state_for(home, &spec, managed.hosts.get(spec.id));
-    let skill_installed = skill_state == "installed";
-    let skill_matches_release = skill_state == "installed";
-    if spec.skill_source.is_some() && !skill_installed {
-        details.push(format!("agent-delegate skill state: {skill_state}"));
-    }
-    let mcp_ok = if spec.mode == "mcp_only" {
-        gateway_entry_matches
-    } else if spec.mode == "mcp+skill" {
-        gateway_entry_matches && skill_matches_release
+        let (skill_state, _, _) = skill_state_for(home, &spec, managed.hosts.get(spec.id));
+        let skill_installed = skill_state == "installed";
+        let skill_matches_release = skill_state == "installed";
+        if spec.skill_source.is_some() && !skill_installed {
+            details.push(format!("agent-delegate skill state: {skill_state}"));
+        }
+        (
+            config_valid,
+            mcp_configured,
+            gateway_entry_matches,
+            skill_state,
+            skill_installed,
+            skill_matches_release,
+        )
+    };
+
+    // Live MCP handshake: the exact configured command must expose the six
+    // Gateway tools. This verifies the entry rather than only its text.
+    let mcp_tools_verified = if gateway_entry_matches {
+        match probe_mcp_tools(&desired.command, &desired.args, home).await {
+            Ok(tools) => {
+                let missing: Vec<&str> = REQUIRED_MCP_TOOLS
+                    .iter()
+                    .filter(|name| !tools.iter().any(|tool| tool == *name))
+                    .copied()
+                    .collect();
+                if missing.is_empty() {
+                    true
+                } else {
+                    details.push(format!(
+                        "MCP tools/list is missing required tools: {}",
+                        missing.join(", ")
+                    ));
+                    false
+                }
+            }
+            Err(error) => {
+                details.push(format!("MCP tools/list handshake failed: {error}"));
+                false
+            }
+        }
     } else {
         false
     };
+
+    // Live skill-loadability check for hosts whose CLI exposes a structured
+    // registry (CodeLeveler). Other hosts rely on the release-file match.
+    let overrides =
+        crate::agent_gateway::settings::load_agent_overrides(data_dir).unwrap_or_default();
+    let explicit = overrides.get(spec.id);
+    let (_, _, executable, _) = probe_host(&spec, explicit.map(|p| p.as_path())).await;
+    let mut skill_loadable: Option<bool> = None;
+    let mut skill_reload_required = false;
+    if spec.skill_probe_args.is_some() && skill_installed {
+        if let Some(exe) = executable.as_deref() {
+            let probe = probe_host_skill(&spec, Path::new(exe), home, data_dir).await;
+            skill_loadable = Some(probe.loadable);
+            skill_reload_required = probe.reload_required;
+            if !probe.loadable {
+                details.push(probe.detail);
+            }
+        } else {
+            skill_loadable = Some(false);
+            details.push(
+                "CodeLeveler executable could not be resolved for skill verification.".into(),
+            );
+        }
+    }
+
+    let skill_required = spec.mode == "mcp+skill";
+    let verification_state = if !config_valid {
+        "broken".to_string()
+    } else if !gateway_entry_matches {
+        if mcp_configured || skill_installed {
+            "partially_configured".to_string()
+        } else {
+            "not_configured".to_string()
+        }
+    } else if skill_required && !skill_installed {
+        if skill_state == "modified" {
+            "broken".to_string()
+        } else {
+            "partially_configured".to_string()
+        }
+    } else if !mcp_tools_verified {
+        "broken".to_string()
+    } else if skill_loadable == Some(false) {
+        if skill_reload_required {
+            "reload_required".to_string()
+        } else {
+            "broken".to_string()
+        }
+    } else if !matches!(spec.mode, "mcp+skill" | "mcp_only") {
+        "not_configured".to_string()
+    } else {
+        "verified".to_string()
+    };
+    let ok = verification_state == "verified";
+
+    {
+        let _config_lock = fsutil::lock_client_configs();
+        let mut managed = load_managed(data_dir);
+        // Persist verification even when the host was configured manually (or
+        // host-integrations.json was lost); otherwise the next status refresh
+        // discards the verified result and flips back to Configured.
+        let host = managed.hosts.entry(spec.id.to_string()).or_default();
+        host.verification_ok = ok;
+        host.verification_state = Some(verification_state.clone());
+        host.verification_detail = if details.is_empty() {
+            None
+        } else {
+            Some(details.join(" "))
+        };
+        host.mcp_tools_verified = mcp_tools_verified;
+        host.skill_loadable = skill_loadable;
+        host.verified_at = Some(now());
+        host.updated_at = now();
+        managed.schema = 1;
+        let _ = save_managed(data_dir, &managed);
+    }
     Ok(HostVerification {
         host_id: spec.id.into(),
         config_valid,
@@ -1628,7 +2362,10 @@ pub fn verify_host(
         gateway_entry_matches,
         skill_installed,
         skill_matches_release,
-        ok: mcp_ok,
+        mcp_tools_verified,
+        skill_loadable,
+        verification_state,
+        ok,
         details,
     })
 }
@@ -1636,17 +2373,7 @@ pub fn verify_host(
 /// 从文件路径读取宿主配置位置（供 UI 展示）。
 pub fn host_config_path(home: &Path, host_id: &str) -> Result<Option<String>, AppError> {
     let spec = spec(host_id)?;
-    Ok(match &spec.mcp {
-        HostMcp::Store(client) => Some(
-            mcp_store::config_path(home, *client)
-                .to_string_lossy()
-                .to_string(),
-        ),
-        HostMcp::Json(rel) | HostMcp::Toml(rel) => {
-            Some(home.join(rel).to_string_lossy().to_string())
-        }
-        HostMcp::Unsupported => None,
-    })
+    Ok(host_mcp_path(home, &spec).map(|p| p.to_string_lossy().to_string()))
 }
 
 #[cfg(test)]
@@ -1654,18 +2381,82 @@ mod tests {
     use super::*;
     use serial_test::serial;
 
+    const FAKE_MCP_SERVER: &str = r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "muxlayer-agent-gateway", "version": "test"}}}), flush=True)
+    elif method == "tools/list":
+        tools = [{"name": n, "description": "", "inputSchema": {"type": "object"}} for n in ["agent_list", "agent_run", "agent_continue", "agent_status", "agent_wait", "agent_cancel"]]
+        print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": tools}}), flush=True)
+"#;
+
     fn setup_env(base: &Path, serve: &Path) -> (PathBuf, PathBuf) {
         let home = base.join("home");
         let data = base.join("data");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&data).unwrap();
-        std::fs::write(serve, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(serve, FAKE_MCP_SERVER).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(serve, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         (home, data)
+    }
+
+    fn fake_leveler_bin(base: &Path, name: &str) -> PathBuf {
+        let path = base.join(name);
+        let script = r#"#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if "--version" in args:
+    print("leveler 1.0.30")
+    sys.exit(0)
+home = os.environ.get("LEVELER_HOME", "")
+skills_dir = os.path.join(home, "skills")
+def marker(defn):
+    return os.path.join(home, "trusted-" + defn.replace("/", "_"))
+if args[:2] == ["trust", "allow"]:
+    if "--definition" in args:
+        defn = args[args.index("--definition") + 1]
+        with open(marker(defn), "w") as f:
+            f.write("ok")
+    sys.exit(0)
+if args[:2] == ["trust", "revoke-definition"]:
+    defn = args[2] if len(args) > 2 else ""
+    try:
+        os.remove(marker(defn))
+    except FileNotFoundError:
+        sys.exit(1)
+    sys.exit(0)
+if args[:2] == ["skills", "list"]:
+    skill_md = os.path.join(skills_dir, "agent-delegate", "SKILL.md")
+    entry = {"name": "agent-delegate", "scope": "user", "source": "native", "disable_model_invocation": False, "slash_reserved": False, "user_invocable": True}
+    if not os.path.isfile(skill_md):
+        print(json.dumps({"problems": [], "skills": []}))
+        sys.exit(0)
+    if os.path.isfile(marker("leveler/skills/agent-delegate")):
+        entry["status"] = "available"
+    else:
+        entry["status"] = "untrusted"
+        entry["reason"] = "unapproved"
+    print(json.dumps({"problems": [], "skills": [entry]}))
+    sys.exit(0)
+sys.exit(0)
+"#;
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
     }
 
     fn fake_host_bin(base: &Path, name: &str, output: &str) -> PathBuf {
@@ -1735,12 +2526,18 @@ mod tests {
         );
 
         // verify
-        let verification = verify_host(&home, &data, &serve, "codex").unwrap();
+        let verification = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(verify_host(&home, &data, &serve, "codex"))
+            .unwrap();
         assert!(verification.ok, "{verification:?}");
         assert!(verification.gateway_entry_matches && verification.skill_matches_release);
 
         // remove：只移除我们的条目与 skill。
-        let removed = remove_host(&home, &data, &serve, "codex", false).unwrap();
+        let removed = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(remove_host(&home, &data, &serve, "codex", false))
+            .unwrap();
         assert_eq!(removed.action, "removed");
         let config = std::fs::read_to_string(codex_dir.join("config.toml")).unwrap();
         assert!(config.contains("[mcp_servers.other]"));
@@ -1753,12 +2550,14 @@ mod tests {
 
     #[test]
     #[serial(env)]
-    fn codeleveler_uses_mcp_only_toml_array_and_preserves_other_entries() {
+    fn codeleveler_uses_toml_array_installs_trusted_skill_and_verifies_live() {
         let base = tempfile::tempdir().unwrap();
         let serve = base.path().join("agentgate-serve");
         let (home, data) = setup_env(base.path(), &serve);
-        let host_bin = fake_host_bin(base.path(), "fake-leveler", "leveler 1.0.30");
+        let host_bin = fake_leveler_bin(base.path(), "fake-leveler");
         std::env::set_var("AGENTGATE_LEVELER_BIN", &host_bin);
+        let previous_leveler_home = std::env::var_os("LEVELER_HOME");
+        std::env::remove_var("LEVELER_HOME");
         let leveler_dir = home.join(".leveler");
         std::fs::create_dir_all(&leveler_dir).unwrap();
         std::fs::write(
@@ -1766,38 +2565,60 @@ mod tests {
             "theme = \"dark\"\n\n[[mcp_servers]]\nname = \"other\"\ncommand = \"/opt/other\"\nargs = [\"serve\"]\n",
         )
         .unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
 
-        let outcome = tokio::runtime::Runtime::new()
-            .unwrap()
+        let outcome = runtime
             .block_on(setup_host(&home, &data, &serve, "codeleveler", false))
             .unwrap();
         assert_eq!(outcome.action, "configured");
         assert_eq!(outcome.mcp_state, "configured");
-        assert_eq!(outcome.skill_state, "unsupported");
-        assert!(outcome.mcp_changed && !outcome.skill_changed);
+        assert_eq!(outcome.skill_state, "installed");
+        assert!(outcome.mcp_changed && outcome.skill_changed);
+        assert!(outcome.skill_trusted, "{outcome:?}");
+        assert_eq!(outcome.verification_state, "verified", "{outcome:?}");
+        assert!(outcome.mcp_tools_verified);
+        assert_eq!(outcome.skill_loadable, Some(true));
         let config = std::fs::read_to_string(leveler_dir.join("config.toml")).unwrap();
         assert!(config.contains("theme = \"dark\""));
         assert!(config.contains("name = \"other\""));
         assert!(config.contains("name = \"muxlayer\""));
         assert!(config.contains("mcp-agent"));
+        assert!(leveler_dir.join("skills/agent-delegate/SKILL.md").is_file());
+        assert!(leveler_dir
+            .join("trusted-leveler_skills_agent-delegate")
+            .is_file());
 
-        let verification = verify_host(&home, &data, &serve, "codeleveler").unwrap();
+        let verification = runtime
+            .block_on(verify_host(&home, &data, &serve, "codeleveler"))
+            .unwrap();
         assert!(verification.ok, "{verification:?}");
+        assert_eq!(verification.verification_state, "verified");
         assert!(verification.mcp_configured && verification.gateway_entry_matches);
+        assert!(verification.mcp_tools_verified);
+        assert_eq!(verification.skill_loadable, Some(true));
 
-        let again = tokio::runtime::Runtime::new()
-            .unwrap()
+        let again = runtime
             .block_on(setup_host(&home, &data, &serve, "codeleveler", false))
             .unwrap();
         assert_eq!(again.action, "already_configured");
+        assert!(again.verification_state == "verified", "{again:?}");
 
-        let removed = remove_host(&home, &data, &serve, "codeleveler", false).unwrap();
+        let removed = runtime
+            .block_on(remove_host(&home, &data, &serve, "codeleveler", false))
+            .unwrap();
         assert_eq!(removed.action, "removed");
         let config = std::fs::read_to_string(leveler_dir.join("config.toml")).unwrap();
         assert!(config.contains("theme = \"dark\""));
         assert!(config.contains("name = \"other\""));
         assert!(!config.contains("muxlayer"));
+        assert!(!leveler_dir.join("skills/agent-delegate").exists());
+        assert!(!leveler_dir
+            .join("trusted-leveler_skills_agent-delegate")
+            .is_file());
         std::env::remove_var("AGENTGATE_LEVELER_BIN");
+        if let Some(value) = previous_leveler_home {
+            std::env::set_var("LEVELER_HOME", value);
+        }
     }
 
     #[test]
@@ -1852,12 +2673,18 @@ mod tests {
             "---\nname: agent-delegate\ndescription: user edited\n---\nmy custom\n",
         )
         .unwrap();
-        let kept = remove_host(&home, &data, &serve, "claude-code", false).unwrap();
+        let kept = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(remove_host(&home, &data, &serve, "claude-code", false))
+            .unwrap();
         assert_eq!(kept.skill_state, "modified");
         assert!(home
             .join(".claude/skills/agent-delegate/SKILL.md")
             .is_file());
-        let forced = remove_host(&home, &data, &serve, "claude-code", true).unwrap();
+        let forced = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(remove_host(&home, &data, &serve, "claude-code", true))
+            .unwrap();
         assert!(forced.skill_changed);
         assert!(!home.join(".claude/skills/agent-delegate").exists());
         assert!(!forced.backup_paths.is_empty());
@@ -1958,5 +2785,42 @@ mod tests {
             serde_json::json!(new_serve.to_string_lossy().to_string())
         );
         std::env::remove_var("AGENTGATE_PI_BIN");
+    }
+
+    #[test]
+    #[serial(env)]
+    fn verify_persists_verified_state_even_without_managed_state_entry() {
+        let base = tempfile::tempdir().unwrap();
+        let serve = base.path().join("agentgate-serve");
+        let (home, data) = setup_env(base.path(), &serve);
+        let host_bin = fake_leveler_bin(base.path(), "fake-leveler-verify");
+        std::env::set_var("AGENTGATE_LEVELER_BIN", &host_bin);
+        let previous_leveler_home = std::env::var_os("LEVELER_HOME");
+        std::env::remove_var("LEVELER_HOME");
+        let leveler_dir = home.join(".leveler");
+        std::fs::create_dir_all(&leveler_dir).unwrap();
+        std::fs::write(leveler_dir.join("config.toml"), "theme = \"dark\"\n").unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(setup_host(&home, &data, &serve, "codeleveler", false))
+            .unwrap();
+        // Simulate a manually configured host / lost managed-state file.
+        std::fs::remove_file(managed_path(&data)).unwrap();
+        let verification = runtime
+            .block_on(verify_host(&home, &data, &serve, "codeleveler"))
+            .unwrap();
+        assert!(verification.ok, "{verification:?}");
+        assert_eq!(verification.verification_state, "verified");
+        let statuses = runtime.block_on(host_statuses(&home, &data, &serve));
+        let codeleveler = statuses
+            .iter()
+            .find(|status| status.host_id == "codeleveler")
+            .unwrap();
+        assert_eq!(codeleveler.verification_state, "verified");
+        assert!(codeleveler.mcp_tools_verified);
+        std::env::remove_var("AGENTGATE_LEVELER_BIN");
+        if let Some(value) = previous_leveler_home {
+            std::env::set_var("LEVELER_HOME", value);
+        }
     }
 }

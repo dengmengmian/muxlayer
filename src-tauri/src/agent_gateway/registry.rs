@@ -21,6 +21,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const BUNDLED_CATALOG: &str = include_str!("catalog/agents.toml");
+/// Bundled declarative manifests (schema = 1), loaded at the same bundled
+/// priority as the catalog but through the normal manifest pipeline.
+pub const BUNDLED_MANIFESTS: &[(&str, &str)] = &[(
+    "codeleveler.toml",
+    include_str!("manifests/codeleveler.toml"),
+)];
 pub const ACP_REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
 pub const MANIFEST_MAX_BYTES: usize = 1024 * 1024;
@@ -103,15 +109,12 @@ impl AgentDefinition {
             return false;
         };
         let needle = format!("{{{{{var}}}}}");
+        let uses = |section: &super::manifest::RunSection| {
+            section.args.iter().any(|a| a.contains(&needle)) || section.args_when.contains_key(var)
+        };
         let in_args = manifest.args.iter().any(|a| a.contains(&needle));
-        let in_run = manifest
-            .run
-            .as_ref()
-            .is_some_and(|r| r.args.iter().any(|a| a.contains(&needle)));
-        let in_resume = manifest
-            .resume
-            .as_ref()
-            .is_some_and(|r| r.args.iter().any(|a| a.contains(&needle)));
+        let in_run = manifest.run.as_ref().is_some_and(uses);
+        let in_resume = manifest.resume.as_ref().is_some_and(uses);
         in_args || in_run || in_resume
     }
 }
@@ -362,6 +365,7 @@ fn catalog_definition(entry: &CatalogEntry) -> Result<AgentDefinition, ManifestE
             resume: None,
             output: None,
             exit_codes: BTreeMap::new(),
+            error_codes: BTreeMap::new(),
             env: None,
             limits: manifest::LimitsSection::default(),
             capabilities: None,
@@ -423,6 +427,11 @@ fn manifest_definition(
         AdapterKind::Acp
     };
     let declared = declared_caps(manifest.capabilities.as_ref());
+    let icon = manifest.icon.clone();
+    let website = manifest.website.clone();
+    let platforms = manifest.platforms.clone();
+    let required_version = manifest.required_version.clone();
+    let discovery = manifest.discovery_rules();
     AgentDefinition {
         id: manifest.id.clone(),
         name: manifest.name.clone(),
@@ -435,16 +444,16 @@ fn manifest_definition(
         sha256,
         command: manifest.command.clone(),
         args: manifest.args.clone(),
-        discovery: manifest.discovery_rules(),
+        discovery,
         permissions: vec![PermissionMode::ReadOnly],
         declared,
         manifest: Some(manifest),
-        icon: String::new(),
-        website: String::new(),
+        icon,
+        website,
         install_hint: String::new(),
         note: String::new(),
-        platforms: Vec::new(),
-        required_version: None,
+        platforms,
+        required_version,
         version_hint: None,
     }
 }
@@ -666,6 +675,7 @@ fn acp_entry_definition(
         resume: None,
         output: None,
         exit_codes: BTreeMap::new(),
+        error_codes: BTreeMap::new(),
         env: None,
         limits: manifest::LimitsSection::default(),
         capabilities: None,
@@ -976,6 +986,21 @@ impl RegistryRuntime {
                 &error.field,
                 format!("bundled catalog is invalid: {}", error.message),
             )),
+        }
+        for (file_name, raw) in BUNDLED_MANIFESTS {
+            match manifest::parse_manifest(raw) {
+                Ok(manifest) => {
+                    let sha = sha256_hex(raw.as_bytes());
+                    definitions.push(manifest_definition(manifest, "bundled", None, Some(sha)));
+                }
+                Err(error) => errors.push(RegistryErrorInfo::new(
+                    error.code().as_str(),
+                    "bundled",
+                    Some(file_name),
+                    &error.field,
+                    error.message,
+                )),
+            }
         }
 
         // 2) ACP Registry cache（accepted only if it parses; old cache stays on failure）
@@ -1309,6 +1334,38 @@ impl RegistryRuntime {
         }
         if let Some(target) = inner.aliases.get(requested) {
             return Ok(target.clone());
+        }
+        // Case-insensitive fallback over canonical ids, aliases and display
+        // names ("CodeLeveler", "Claude Code"). Ambiguity is never guessed.
+        let needle = requested.trim().to_ascii_lowercase();
+        if !needle.is_empty() {
+            let mut hits: Vec<String> = inner
+                .definitions
+                .iter()
+                .filter(|definition| {
+                    definition.id.eq_ignore_ascii_case(&needle)
+                        || definition.name.eq_ignore_ascii_case(&needle)
+                        || definition
+                            .aliases
+                            .iter()
+                            .any(|alias| alias.eq_ignore_ascii_case(&needle))
+                })
+                .map(|definition| definition.id.clone())
+                .collect();
+            hits.sort();
+            hits.dedup();
+            if hits.len() == 1 {
+                return Ok(hits.remove(0));
+            }
+            if hits.len() > 1 {
+                return Err(AgentError::new(
+                    ErrorCode::RegistryConflict,
+                    format!(
+                        "agent name `{requested}` is ambiguous between {}; use the canonical agent id",
+                        hits.join(", ")
+                    ),
+                ));
+            }
         }
         Err(AgentError::new(
             ErrorCode::UnknownAgent,
@@ -2501,6 +2558,9 @@ mod tests {
         let (_dir, registry) = registry();
         assert_eq!(registry.canonical_id("codex-native").unwrap(), "codex");
         assert_eq!(registry.canonical_id("claude").unwrap(), "claude-code");
+        assert_eq!(registry.canonical_id("leveler").unwrap(), "codeleveler");
+        assert_eq!(registry.canonical_id("CodeLeveler").unwrap(), "codeleveler");
+        assert_eq!(registry.canonical_id("Claude Code").unwrap(), "claude-code");
         let err = registry.canonical_id("nope").unwrap_err();
         assert_eq!(err.code, ErrorCode::UnknownAgent);
     }
