@@ -2473,14 +2473,26 @@ pub struct RuntimeConfig {
     pub mode: RuntimeMode,
     #[serde(default)]
     pub default_target: Target,
-    #[serde(default = "default_probe_target")]
+    #[serde(
+        default = "default_probe_target",
+        deserialize_with = "read_probe_target"
+    )]
     pub probe_target: String,
     #[serde(default = "default_probe_interval")]
     pub probe_interval_seconds: u32,
 }
 
 fn default_probe_target() -> String {
-    "www.gstatic.com:80".to_owned()
+    crate::probe::DEFAULT.into()
+}
+
+fn read_probe_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    Ok(if raw == "www.gstatic.com:80" {
+        default_probe_target()
+    } else {
+        raw
+    })
 }
 
 fn default_probe_interval() -> u32 {

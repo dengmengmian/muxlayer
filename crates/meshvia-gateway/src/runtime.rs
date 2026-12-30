@@ -3264,6 +3264,15 @@ impl GatewayRuntime {
         }
     }
 
+    /// Build only the requested connector. Manual probes also work while stopped.
+    pub async fn probe_connector(
+        &self,
+        outbound: &GatewayOutboundConfig,
+    ) -> Result<Arc<dyn InboundOutbound>, MeshError> {
+        let endpoint = self.resolve_outbound_endpoint(outbound).await;
+        self.build_outbound(outbound, &endpoint).await
+    }
+
     async fn build_outbound(
         &self,
         outbound: &GatewayOutboundConfig,

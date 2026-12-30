@@ -558,6 +558,15 @@ export const network: MessageTable = {
     "Authenticated LAN proxy is unavailable.",
   ],
   "net.settings.probe": ["测速目标", "Probe target"],
+  "net.settings.probeHelp": [
+    "手动测速和健康检查共用此地址。优先测量连接复用后的响应时间，失败时改用 Cloudflare 或 Google 复核。",
+    "Manual probes and health checks share this URL. They prefer a reused connection and retry with Cloudflare or Google on failure.",
+  ],
+  "net.proxy.lastProbe": ["上次 {latency}", "Last {latency}"],
+  "net.proxy.probeTimeout": ["测速超时", "Probe timed out"],
+  "net.proxy.probeAuth": ["认证失败", "Authentication failed"],
+  "net.proxy.probeTarget": ["目标响应异常", "Invalid target response"],
+  "net.proxy.probeConnect": ["连接失败", "Connection failed"],
   "net.settings.probe_interval": ["测速间隔 (秒)", "Probe interval (s)"],
   "net.settings.terminal_env": ["终端代理命令", "Terminal proxy commands"],
   "net.settings.copy_env": ["复制环境变量", "Copy env vars"],
@@ -900,8 +909,8 @@ export const network: MessageTable = {
     "Custom policy needs at least one rule or a fallback exit",
   ],
   "net.validation.probe_target": [
-    "测速目标需为 HOST:PORT 格式",
-    "Probe target must be HOST:PORT",
+    "请输入不含账号密码的 HTTP 或 HTTPS 地址，或主机名:端口",
+    "Enter an HTTP or HTTPS URL without credentials, or HOST:PORT",
   ],
   "net.validation.probe_interval": [
     "测速间隔需为 5..=86400 秒",
@@ -1901,7 +1910,13 @@ export const network: MessageTable = {
     "粘贴订阅链接，或导入已有配置。",
     "Paste a subscription link or import a profile.",
   ],
-  "net.home.selected": ["已选", "Selected"],
+  "net.home.selected": ["默认线路", "Default route"],
+  "net.proxy.forwardDown": ["转发不可用", "Forwarding unavailable"],
+  "net.proxy.probeFailed": ["测速失败", "Probe failed"],
+  "net.proxy.savedProbe": [
+    "测速使用已保存的配置",
+    "Probes use the saved configuration",
+  ],
   "net.home.more": ["更多操作", "More actions"],
   "net.home.subs": ["管理订阅", "Manage subscriptions"],
   "net.home.traffic": ["代理流量", "Proxy traffic"],
@@ -1941,8 +1956,8 @@ export const network: MessageTable = {
     "Direct · proxy nodes unavailable",
   ],
   "net.recovery.blocked": [
-    "代理节点不可用，已阻止需要代理的连接。",
-    "Proxy unavailable. Connections requiring a proxy are blocked.",
+    "当前没有可用的代理线路，已阻止需要代理的连接。",
+    "No proxy route is available. Connections requiring a proxy are blocked.",
   ],
   "net.recovery.switched": ["已自动切换节点", "Switched automatically"],
   "net.recovery.restore": [

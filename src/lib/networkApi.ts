@@ -15,6 +15,7 @@ import type {
   DnsLookupResult,
   DnsStateView,
   ExportView,
+  GatewayProbe,
   HttpsDebugView,
   HttpRequestView,
   ImportPreviewView,
@@ -214,7 +215,7 @@ export const networkApi = {
   openExtensionSettings: () =>
     unwrapValue<null>(commands.networkOpenExtensionSettings()),
   probeNode: (nodeId: string) =>
-    unwrapJson<unknown>(commands.networkProbeNode(nodeId)),
+    unwrapJson<GatewayProbe>(commands.networkProbeNode(nodeId)),
   probeAll: () => unwrapJson<unknown>(commands.networkProbeAll()),
   terminateProcess: (request: {
     pid: number;

@@ -23,6 +23,7 @@ use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
 use meshvia_gateway::mode::{
     EnvironmentOwnership, ModeError, ModeState, NetworkMode, NetworkModeOwnership, TunConflictKind,
 };
+#[cfg(test)]
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
     AppIngressRuntimeView, GatewayConfig, GatewayOptions, GatewayProbe, GatewayRuntime,
@@ -1358,8 +1359,16 @@ impl NetworkService {
                             continue;
                         }
                         if let Some(health) = service.runtime.recovery() {
-                            drop(service);
-                            crate::diagnosis::monitor(health).await;
+                            match service.get_active_profile() {
+                                Ok(profile) => {
+                                    crate::diagnosis::monitor(health, profile.runtime.probe_target)
+                                        .await
+                                }
+                                Err(error) => eprintln!(
+                                    "[network] probe configuration unavailable: {}",
+                                    error.code
+                                ),
+                            }
                         }
                     }
                 }));
@@ -5193,57 +5202,75 @@ impl NetworkService {
         self.secrets.begin_active_operation();
         let profile = self.get_active_profile()?;
         let compiled = compile_profile(&profile).map_err(issues_to_error)?;
-        let gateway_id = compiled
+        self.measure_node(&compiled, node_id, &profile.runtime.probe_target)
+            .await
+    }
+
+    async fn measure_node(
+        &self,
+        compiled: &crate::compile::CompiledNetwork,
+        node_id: &str,
+        target: &str,
+    ) -> NetworkResult<GatewayProbe> {
+        use meshvia_gateway::proxy::ProxyHandshake;
+        let outbound = compiled
             .node_outbound_ids
             .get(node_id)
-            .cloned()
+            .and_then(|id| compiled.config.outbounds.iter().find(|o| &o.id == id))
             .ok_or_else(|| NetworkError::new("node_not_found", "节点不存在"))?;
-        let target = compiled.probe_target.clone().unwrap_or_else(|| {
-            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
-        });
-        let probe = self
-            .runtime
-            .probe_outbound(&compiled.config, Some(&gateway_id), &target)
-            .await
-            .map_err(NetworkError::from)?;
+        let recovery = self.runtime.recovery().map(|r| (r.epoch(), r));
+        let connector = self.runtime.probe_connector(outbound).await?;
+        let measurement = crate::probe::measure(connector.as_ref(), target).await;
+        let checked_at_ms = now_ms();
+        let (handshake, detail) = match measurement.result {
+            Ok(ms) => {
+                if let Some((epoch, health)) = recovery {
+                    health.record_manual_success(epoch, &outbound.id, ms, checked_at_ms);
+                }
+                (ProxyHandshake::Available, "verified")
+            }
+            Err(error) => (error.handshake(), error.reason()),
+        };
+        let probe = GatewayProbe {
+            outbound_id: Some(outbound.id.clone()),
+            kind: outbound.kind.as_str().into(),
+            target: measurement.target,
+            available: measurement.result.is_ok(),
+            handshake,
+            tcp: measurement.result.is_ok(),
+            udp: None,
+            latency_ms: measurement.result.ok(),
+            detail: detail.into(),
+            checked_at_ms,
+        };
         self.last_probes
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|p| p.into_inner())
             .insert(node_id.to_owned(), probe.clone());
         Ok(probe)
     }
 
     pub async fn probe_all(&self) -> NetworkResult<Vec<(String, GatewayProbe)>> {
-        let profile = self.get_active_profile()?;
-        self.probe_all_internal(&profile).await
-    }
-
-    async fn probe_all_internal(
-        &self,
-        profile: &Profile,
-    ) -> NetworkResult<Vec<(String, GatewayProbe)>> {
+        use futures_util::{stream, StreamExt, TryStreamExt};
         let _probe_guard = self.probe_lock.lock().await;
         self.secrets.begin_active_operation();
-        let compiled = compile_profile(profile).map_err(issues_to_error)?;
-        let target = compiled.probe_target.clone().unwrap_or_else(|| {
-            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
-        });
-        let mut results = Vec::new();
-        for node in profile.nodes.iter().filter(|node| node.enabled) {
-            let Some(gateway_id) = compiled.node_outbound_ids.get(&node.id) else {
-                continue;
-            };
-            let probe = self
-                .runtime
-                .probe_outbound(&compiled.config, Some(gateway_id), &target)
-                .await
-                .map_err(NetworkError::from)?;
-            self.last_probes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(node.id.clone(), probe.clone());
-            results.push((node.id.clone(), probe));
-        }
+        let profile = self.get_active_profile()?;
+        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+        let target = &profile.runtime.probe_target;
+        let compiled = &compiled;
+        let jobs: Vec<_> = profile
+            .nodes
+            .iter()
+            .filter(|node| node.enabled)
+            .enumerate()
+            .map(|(index, node)| async move {
+                let probe = self.measure_node(compiled, &node.id, target).await?;
+                Ok::<_, NetworkError>((index, (node.id.clone(), probe)))
+            })
+            .collect();
+        let mut completed: Vec<_> = stream::iter(jobs).buffer_unordered(6).try_collect().await?;
+        completed.sort_unstable_by_key(|(index, _)| *index);
+        let results = completed.into_iter().map(|(_, entry)| entry).collect();
         *self
             .last_probe_at_ms
             .lock()

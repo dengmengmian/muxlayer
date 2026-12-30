@@ -2116,6 +2116,7 @@ async fn subscription_node_connects_in_global_mode_and_probes_after_restart() {
     let fake = FakeSetup::new(clean_snapshot());
     let service = open_service(&dir, secrets.clone(), fake.clone());
     let echo = spawn_echo().await;
+    let origin = spawn_http_origin("").await;
     let proxy = spawn_http_proxy_with_mapping(false).await;
     let payload = format!(
         "proxies:\n  - name: \"订阅出口\"\n    type: http\n    server: 127.0.0.1\n    port: {}\nproxy-groups:\n  - name: auto\n    type: select\n    proxies:\n      - 订阅出口\nrules:\n  - GEOIP,US,DIRECT\n  - MATCH,auto\n",
@@ -2140,10 +2141,11 @@ async fn subscription_node_connects_in_global_mode_and_probes_after_restart() {
     profile.runtime.default_target = Target::Outbound {
         id: node_id.clone(),
     };
-    profile.runtime.probe_target = format!("127.0.0.1:{}", echo.addr.port());
+    profile.runtime.probe_target = origin.addr.to_string();
     service.save_profile(profile).await.unwrap();
     let probe = service.probe_node(&node_id).await.unwrap();
     assert!(probe.available, "{probe:?}");
+    assert!(probe.target.starts_with("http://127.0.0.1:"));
     service.set_connected(true, false).await.unwrap();
     let listen = service.runtime().status().await.listen.unwrap();
     // Global mode must use the subscription node, not silently go DIRECT.
@@ -2160,6 +2162,7 @@ async fn subscription_node_connects_in_global_mode_and_probes_after_restart() {
     let reopened = open_service(&dir, secrets.clone(), fake);
     let probe = reopened.probe_node(&node_id).await.unwrap();
     assert!(probe.available, "{probe:?}");
+    assert!(probe.target.starts_with("http://127.0.0.1:"));
 }
 
 #[tokio::test]
@@ -2497,7 +2500,7 @@ async fn credentialed_node_probe_survives_restart() {
     let secrets = Arc::new(MemorySecretStore::default());
     let fake = FakeSetup::new(clean_snapshot());
     let service = open_service(&dir, secrets.clone(), fake.clone());
-    let echo = spawn_echo().await;
+    let origin = spawn_http_origin("").await;
     let proxy = spawn_auth_proxy("alice", "s3cret").await;
     let node = ProxyNode {
         id: String::new(),
@@ -2524,12 +2527,13 @@ async fn credentialed_node_probe_survives_restart() {
         .unwrap();
     let mut profile = service.get_active_profile().unwrap();
     let node_id = profile.nodes[0].id.clone();
-    profile.runtime.probe_target = format!("127.0.0.1:{}", echo.addr.port());
+    profile.runtime.probe_target = origin.addr.to_string();
     service.save_profile(profile).await.unwrap();
     drop(service);
     let reopened = open_service(&dir, secrets, fake);
     let probe = reopened.probe_node(&node_id).await.unwrap();
     assert!(probe.available, "{probe:?}");
+    assert!(probe.target.starts_with("http://127.0.0.1:"));
     assert!(proxy.hits.load(Ordering::SeqCst) >= 1);
 }
 
@@ -4658,4 +4662,192 @@ async fn outage_restores_domestic_direct_for_pinned_app_until_recovery() {
     assert_eq!(send("www.baidu.com").await.unwrap(), b"ping");
     assert_eq!(hits(), (0, 2));
     service.set_connected(false, false).await.unwrap();
+}
+
+#[test]
+fn unified_probe_config_migrates_default_and_validates_urls() {
+    let default = "https://www.gstatic.com/generate_204";
+    assert_eq!(RuntimeConfig::default().probe_target, default);
+    let mut runtime = RuntimeConfig::default();
+    runtime.probe_target = "www.gstatic.com:80".into();
+    let restored: RuntimeConfig =
+        serde_json::from_value(serde_json::to_value(runtime).unwrap()).unwrap();
+    assert_eq!(restored.probe_target, default);
+    for invalid in [
+        "ftp://example.org:90",
+        "https://user:pwd@example.org:443",
+        "https://example.org/#x",
+        "http://example.org:0",
+    ] {
+        assert!(muxlayer_network::compile::parse_probe_target(invalid).is_none());
+    }
+}
+
+#[tokio::test]
+async fn unified_probe_reuses_tunnel_and_clears_blocked_route() {
+    use meshvia_gateway::runtime::recovery::Observation::Failed;
+    let service = open_service(
+        &temp_dir("verified"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = Profile::default();
+    p.nodes.push(http_node("node_a", "A", proxy.addr));
+    p.runtime.default_target = Target::Outbound {
+        id: "node_a".into(),
+    };
+    p.runtime.probe_target = format!(
+        "http://test.invalid:{}/check?q=1",
+        origin.local_addr().unwrap().port()
+    );
+    service.save_profile(p).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    let health = service.runtime().recovery().unwrap();
+    let (epoch, jobs) = health.batch(1);
+    let id = &jobs[0].outbound.id;
+    health.record(epoch, id, Failed("forwarding"), 1);
+    health.record(epoch, id, Failed("forwarding"), 2);
+    assert!(health.node_health(id).unwrap().down);
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = origin.accept().await.unwrap();
+        for round in 0..2 {
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                req.push(stream.read_u8().await.unwrap());
+            }
+            assert!(req.starts_with(b"HEAD /check?q=1 HTTP/1.1\r\n"));
+            if round == 0 {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+                .await
+                .unwrap();
+        }
+    });
+    let probe = service.probe_node("node_a").await.unwrap();
+    assert!(probe.available, "{probe:?}");
+    server.await.unwrap();
+    assert!(probe.latency_ms.unwrap() < 200);
+    assert!(!health.node_health(id).unwrap().down);
+    assert_eq!(service.runtime().recovery_view().unwrap().state, "healthy");
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn unified_probe_batch_bounds_concurrency_and_preserves_order() {
+    let service = open_service(
+        &temp_dir("parallel"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let mut proxies = Vec::new();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut p = Profile::default();
+    for i in 0..12 {
+        let proxy = spawn_http_proxy_with_mapping(true).await;
+        p.nodes.push(http_node(
+            &format!("node_{i}"),
+            &format!("N{i}"),
+            proxy.addr,
+        ));
+        proxies.push(proxy);
+    }
+    p.runtime.probe_target = origin.local_addr().unwrap().to_string();
+    service.save_profile(p).await.unwrap();
+    let server = tokio::spawn(async move {
+        let mut clients = vec![];
+        for _ in 0..12 {
+            let (mut socket, _) = origin.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            socket.read_exact(&mut buf[..4]).await.unwrap();
+            clients.push(socket);
+            if clients.len() == 6 {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), origin.accept())
+                        .await
+                        .is_err()
+                );
+                for mut s in clients.drain(..) {
+                    s.read(&mut buf).await.unwrap();
+                    s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                }
+            }
+        }
+    });
+    let results = tokio::time::timeout(Duration::from_secs(4), service.probe_all())
+        .await
+        .unwrap()
+        .unwrap();
+    server.await.unwrap();
+    assert_eq!(results.len(), 12);
+    for (i, (id, r)) in results.iter().enumerate() {
+        assert_eq!(id, &format!("node_{i}"));
+        assert!(r.available);
+    }
+}
+
+#[tokio::test]
+async fn unified_probe_background_uses_saved_target_and_manual_recovers_immediately() {
+    use meshvia_gateway::runtime::recovery::Observation::Failed;
+    let service = open_service(
+        &temp_dir("shared-target"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let origin = spawn_http_origin("").await;
+    let mut p = Profile::default();
+    p.nodes.push(http_node("node_a", "A", proxy.addr));
+    p.runtime.default_target = Target::Outbound {
+        id: "node_a".into(),
+    };
+    p.runtime.probe_target = origin.addr.to_string();
+    service.save_profile(p).await.unwrap();
+    service.connect_local_only().await.unwrap();
+    let health = service.runtime().recovery().unwrap();
+    let (epoch, jobs) = health.batch(1);
+    let id = &jobs[0].outbound.id;
+    health.record(epoch, id, Failed("forwarding"), 1);
+    health.record(epoch, id, Failed("forwarding"), 2);
+    assert!(service.probe_node("node_a").await.unwrap().available);
+    assert!(!health.node_health(id).unwrap().down);
+    health.network_changed();
+    proxy.hosts.lock().unwrap().clear();
+    service.start_background().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while proxy.hosts.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(proxy.hosts.lock().unwrap()[0], origin.addr.to_string());
+    service.stop_background();
+    service.set_connected(false, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn unified_probe_retries_independent_target_on_invalid_http() {
+    let service = open_service(
+        &temp_dir("backup"),
+        Arc::new(MemorySecretStore::default()),
+        FakeSetup::new(clean_snapshot()),
+    );
+    let proxy = spawn_http_proxy_with_mapping(true).await;
+    let echo = spawn_echo().await;
+    let mut p = Profile::default();
+    p.nodes.push(http_node("node_a", "A", proxy.addr));
+    p.runtime.probe_target = echo.addr.to_string();
+    service.save_profile(p).await.unwrap();
+    let r = service.probe_node("node_a").await.unwrap();
+    assert!(!r.available);
+    assert_eq!(
+        proxy.hosts.lock().unwrap().as_slice(),
+        [echo.addr.to_string(), "cp.cloudflare.com:443".into()]
+    );
 }

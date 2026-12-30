@@ -538,7 +538,7 @@ pub fn compile_profile(profile: &Profile) -> Result<CompiledNetwork, Vec<ConfigI
         issues.push(ConfigIssue::blocking(
             "probe_target_invalid",
             "runtime.probe_target",
-            "探测目标需为 HOST:PORT",
+            "请输入有效的 HTTP 或 HTTPS 测速地址",
         ));
     }
     if !issues.is_empty() {
@@ -698,19 +698,7 @@ fn resolve_global_outbound(
 }
 
 pub fn parse_probe_target(value: &str) -> Option<ProxyTarget> {
-    let trimmed = value.trim();
-    let (host, port) = if let Some(rest) = trimmed.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']')?;
-        let port = tail.strip_prefix(':')?.parse::<u16>().ok()?;
-        (host.to_owned(), port)
-    } else {
-        let (host, port) = trimmed.rsplit_once(':')?;
-        (host.to_owned(), port.parse::<u16>().ok()?)
-    };
-    if port == 0 {
-        return None;
-    }
-    ProxyTarget::new(host, port).ok()
+    crate::probe::parse(value).map(|(_, target)| target)
 }
 
 /// Compile the active profile of a full configuration.

@@ -21,6 +21,7 @@ pub mod native_tun;
 pub mod network_inventory;
 pub mod observer;
 pub mod outline;
+mod probe;
 pub mod processes;
 pub mod route_coordinator;
 pub mod secret;

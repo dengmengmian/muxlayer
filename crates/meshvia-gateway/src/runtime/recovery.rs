@@ -222,7 +222,19 @@ impl Recovery {
         (s.epoch, routes)
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.lock().epoch
+    }
+
+    pub fn record_manual_success(&self, epoch: u64, id: &str, ms: u64, now: u64) {
+        self.record_result(epoch, id, Observation::Verified(ms), now, true);
+    }
+
     pub fn record(&self, epoch: u64, id: &str, result: Observation, now: u64) {
+        self.record_result(epoch, id, result, now, false);
+    }
+
+    fn record_result(&self, epoch: u64, id: &str, result: Observation, now: u64, manual: bool) {
         let mut state = self.lock();
         if epoch != state.epoch {
             return;
@@ -240,7 +252,7 @@ impl Recovery {
                 h.successes = h.successes.saturating_add(1);
                 h.success = Some(now);
                 h.latency = Some(ms);
-                if h.successes >= 2 {
+                if manual || h.successes >= 2 {
                     h.down = false;
                     h.down_since = None;
                 }

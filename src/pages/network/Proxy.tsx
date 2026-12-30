@@ -13,7 +13,6 @@ import { terminalCommand } from "./Settings";
 import { LocalProxyPort, parsePort, PortConflict } from "./LocalProxyPort";
 import {
   Check,
-  ChevronRight,
   Ellipsis,
   Gauge,
   Star,
@@ -46,6 +45,7 @@ import { useI18n } from "@/lib/i18n";
 import type {
   CoexistenceEvidence,
   CoexistenceView,
+  GatewayProbe,
   GroupType,
   ImportPreviewView,
   Profile,
@@ -303,6 +303,10 @@ export function Proxy({ section }: { section: string }) {
   const submit = useSubmit();
   const batchProbe = useSubmit();
   const singleProbe = useSubmit();
+  const [editResult, setEditProbe] = useState<{
+    id: string;
+    result: GatewayProbe;
+  } | null>(null);
   const [setupView, setSetupView] = useState<TakeoverView | null>(null);
   const [confirmTakeover, setConfirmTakeover] = useState(false);
   const [portEditor, setPortEditor] = useState<{
@@ -320,14 +324,10 @@ export function Proxy({ section }: { section: string }) {
     section === "groups" ? "groups" : "all"
   );
   const showGroups = activeTab === "groups";
-  const pendingSource = useRef<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [groupPage, setGroupPage] = useState(1);
   const [subscriptionPage, setSubscriptionPage] = useState(1);
   const [nodePage, setNodePage] = useState(1);
-  const [expandedPages, setExpandedPages] = useState<Record<string, number>>(
-    {}
-  );
   useEffect(() => setNodePage(1), [search]);
   const [nodeForm, setNodeForm] = useState<NodeForm | null>(null);
   const [nodeError, setNodeError] = useState<string | null>(null);
@@ -972,8 +972,42 @@ export function Proxy({ section }: { section: string }) {
     showGroups
   )
     tabs.push({ id: "groups", label: t("net.home.groups") });
-  const filteredNodes = center.nodes.filter((node) => {
-    if (activeTab === "favorite" && !node.favorite) return false;
+  const defaultTarget = profile.runtime.default_target;
+  const sortedNodes = [...center.nodes].sort((left, right) => {
+    if (left.favorite !== right.favorite) return left.favorite ? -1 : 1;
+    if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
+    return left.label.localeCompare(right.label);
+  });
+  const bySource = new Map<string, typeof sortedNodes>();
+  for (const node of sortedNodes) {
+    const key = sourceOf(node);
+    const members = bySource.get(key);
+    if (members) members.push(node);
+    else bySource.set(key, [node]);
+  }
+  const sourceGroups = Array.from(bySource, ([key, members]) => ({
+    key,
+    name: sourceName(members[0]),
+    members,
+  }));
+  sourceGroups.sort(
+    (a, b) =>
+      Number(b.key === "outline") - Number(a.key === "outline") ||
+      a.name.localeCompare(b.name)
+  );
+  for (const { key, name, members } of sourceGroups) {
+    if (key === "local" && sourceGroups.length === 1) continue;
+    tabs.push({
+      id: key,
+      label: t("net.proxy.source_count", { name, count: members.length }),
+    });
+  }
+  const currentTab = tabs.some((tab) => tab.id === activeTab)
+    ? activeTab
+    : "all";
+  const visibleNodes = bySource.get(currentTab) ?? sortedNodes;
+  const filteredNodes = visibleNodes.filter((node) => {
+    if (currentTab === "favorite" && !node.favorite) return false;
     const q = search.trim().toLowerCase();
     if (showGroups || !q) return true;
     return [
@@ -984,40 +1018,6 @@ export function Proxy({ section }: { section: string }) {
       ...node.tags,
     ].some((part) => part.toLowerCase().includes(q));
   });
-  const defaultTarget = profile.runtime.default_target;
-  const sortedNodes = [...filteredNodes].sort((left, right) => {
-    if (defaultTarget.kind === "outbound" && left.id !== right.id) {
-      if (left.id === defaultTarget.id) return -1;
-      if (right.id === defaultTarget.id) return 1;
-    }
-    if (left.favorite !== right.favorite) return left.favorite ? -1 : 1;
-    if (left.enabled !== right.enabled) return left.enabled ? -1 : 1;
-    return left.label.localeCompare(right.label);
-  });
-  const grouped =
-    activeTab === "all" &&
-    !search.trim() &&
-    (hasOutline || center.subscriptions.length > 0);
-  const bySource = new Map<string, typeof sortedNodes>();
-  if (grouped || showGroups) {
-    for (const node of sortedNodes) {
-      const key = sourceOf(node);
-      const members = bySource.get(key);
-      if (members) members.push(node);
-      else bySource.set(key, [node]);
-    }
-  }
-  const sourceGroups = Array.from(bySource, ([key, members]) => ({
-    key,
-    name: sourceName(members[0]),
-    members,
-  }));
-  const pagedGroups = grouped
-    ? sourceGroups.filter(
-        ({ key, members }) =>
-          expandedPages[key] > 0 && members.length > PAGE_SIZE
-      )
-    : [];
   const sourceByStrategy = new Map<string, (typeof sourceGroups)[number]>();
   const displayGroups = [
     ...sourceGroups.filter((source) => {
@@ -1040,9 +1040,7 @@ export function Proxy({ section }: { section: string }) {
     <Button
       kind="ghost"
       onClick={() => {
-        pendingSource.current = source.key;
-        setActiveTab("all");
-        setExpandedPages({ [source.key]: 1 });
+        setActiveTab(source.key);
         setSearch("");
         setNodePage(1);
       }}
@@ -1071,6 +1069,33 @@ export function Proxy({ section }: { section: string }) {
     setNodeError(null);
     setNodeForm(emptyNode());
   };
+  const editProbe = editResult?.id === nodeForm?.id ? editResult?.result : null;
+  const probeDisabled = submit.busy || batchProbe.busy || singleProbe.busy;
+  const probeNode = (id: string, editing = false) => {
+    if (editing) setEditProbe(null);
+    void singleProbe.run(async () => {
+      const result = await networkApi.probeNode(id);
+      if (editing) setEditProbe({ id, result });
+      refresh();
+    });
+  };
+  const probeText = (result: GatewayProbe) => {
+    if (result.available && result.latency_ms != null)
+      return result.latency_ms + " ms";
+    switch (result.handshake) {
+      case "authentication_failed":
+      case "authentication_required":
+        return t("net.proxy.probeAuth");
+      case "timeout":
+        return t("net.proxy.probeTimeout");
+      case "unreachable":
+        return t("net.proxy.probeConnect");
+      case "rejected":
+        return t("net.proxy.probeTarget");
+      default:
+        return t("net.proxy.probeFailed");
+    }
+  };
   const renderNode = (node: (typeof center.nodes)[number]) => {
     const full = nodeMap.get(node.id);
     const selected =
@@ -1080,16 +1105,8 @@ export function Proxy({ section }: { section: string }) {
       center.recovery?.node === node.gateway_id &&
       ["healthy", "switched", "partial"].includes(center.recovery.state);
     const health = node.health;
-    const measured =
-      health &&
-      (health.down ||
-        (health.checked_at_ms ?? 0) >= (node.probe?.checked_at_ms ?? 0))
-        ? {
-            available: !health.down && !health.reason,
-            latency_ms: health.latency_ms,
-            uncertain: !health.down && !!health.reason,
-          }
-        : node.probe;
+    const measured = node.probe;
+    const historical = health?.down && measured?.available;
     const disabled = submit.busy || !node.enabled || !full || selected;
     const choose = () => {
       if (!disabled) void setDefaultExit({ kind: "outbound", id: node.id });
@@ -1099,7 +1116,7 @@ export function Proxy({ section }: { section: string }) {
         key={node.id}
         className={
           "border-t border-border " +
-          (inUse || (selected && !center.recovery)
+          (selected
             ? "bg-success-soft"
             : disabled
               ? ""
@@ -1110,15 +1127,12 @@ export function Proxy({ section }: { section: string }) {
             choose();
         }}
       >
-        <td>
-          {(inUse || selected) && (
-            <Check className="mx-auto size-4 text-success" />
-          )}
-        </td>
+        <td>{selected && <Check className="mx-auto size-4 text-success" />}</td>
         <td>
           <div className="flex items-center gap-2 pr-3">
             <button
               className="truncate py-3 text-left font-medium"
+              aria-pressed={selected}
               title={node.label}
               aria-label={t("net.proxy.use_node") + " · " + node.label}
               disabled={disabled}
@@ -1131,6 +1145,7 @@ export function Proxy({ section }: { section: string }) {
                 {t(inUse && !selected ? "net.home.inUse" : "net.home.selected")}
               </Tag>
             )}
+            {health?.down && <Tag>{t("net.proxy.forwardDown")}</Tag>}
             {!node.enabled && <Tag>{t("net.disabled")}</Tag>}
           </div>
         </td>
@@ -1140,33 +1155,27 @@ export function Proxy({ section }: { section: string }) {
         <td>
           <button
             aria-label={t("net.proxy.probe")}
-            disabled={submit.busy || batchProbe.busy || singleProbe.busy}
+            disabled={probeDisabled}
             className="flex max-w-full items-center gap-1.5 truncate py-2 hover:underline"
-            title={t("net.proxy.probe")}
-            onClick={() =>
-              void singleProbe
-                .run(() => networkApi.probeNode(node.id))
-                .then(refresh)
+            title={
+              t("net.proxy.probe") +
+              " · " +
+              (measured?.target ?? profile.runtime.probe_target)
             }
+            onClick={() => probeNode(node.id)}
           >
-            {measured && (
-              <Dot
-                tone={
-                  "uncertain" in measured && measured.uncertain
-                    ? "wait"
-                    : measured.available
-                      ? "live"
-                      : "bad"
-                }
-              />
+            {measured && !historical && (
+              <Dot tone={measured.available ? "live" : "bad"} />
             )}
-            {!measured
-              ? t("net.proxy.not_probed")
-              : "uncertain" in measured && measured.uncertain
-                ? t("net.recovery.unverified")
-                : measured.available && measured.latency_ms != null
-                  ? measured.latency_ms + " ms"
-                  : t("net.proxy.unavailable")}
+            {historical ? (
+              <span className="text-text-secondary">
+                {t("net.proxy.lastProbe", { latency: probeText(measured) })}
+              </span>
+            ) : measured ? (
+              probeText(measured)
+            ) : (
+              t("net.proxy.not_probed")
+            )}
           </button>
         </td>
         <td>
@@ -1198,11 +1207,21 @@ export function Proxy({ section }: { section: string }) {
               {(close) => (
                 <>
                   <MenuItem
+                    disabled={probeDisabled}
+                    onClick={() => {
+                      close();
+                      probeNode(node.id);
+                    }}
+                  >
+                    {t("net.proxy.probe")}
+                  </MenuItem>
+                  <MenuItem
                     disabled={!full}
                     onClick={() => {
                       close();
                       if (full) {
                         setNodeError(null);
+                        setEditProbe(null);
                         setNodeForm(nodeToForm(full));
                       }
                     }}
@@ -1277,11 +1296,11 @@ export function Proxy({ section }: { section: string }) {
       </div>
     ) : (
       <>
-        {sortedNodes.length === 0 ? (
+        {filteredNodes.length === 0 ? (
           <Empty>{t("net.empty")}</Empty>
         ) : (
           <div
-            key={nodePage}
+            key={currentTab + ":" + nodePage}
             className="min-w-0 max-h-[max(280px,calc(100dvh-430px))] overflow-auto rounded-xl border border-border"
           >
             <table className="w-full table-fixed border-collapse text-left text-[13px]">
@@ -1300,92 +1319,19 @@ export function Proxy({ section }: { section: string }) {
                   <th className="w-[88px]" />
                 </tr>
               </thead>
-              {grouped ? (
-                sourceGroups.map(({ key, name, members }) => {
-                  const page = expandedPages[key] ?? 0;
-                  const label = t("net.proxy.source_count", {
-                    name,
-                    count: members.length,
-                  });
-                  const setPage = (value: number) =>
-                    setExpandedPages((prev) => ({ ...prev, [key]: value }));
-                  return (
-                    <tbody key={key}>
-                      <tr
-                        className="scroll-mt-10 border-t border-border bg-card-secondary/50"
-                        ref={(row) => {
-                          if (row && pendingSource.current === key) {
-                            pendingSource.current = null;
-                            row.scrollIntoView?.({ block: "start" });
-                          }
-                        }}
-                      >
-                        <th
-                          scope="rowgroup"
-                          colSpan={5}
-                          className="font-medium"
-                        >
-                          {members.length === 1 ? (
-                            <div className="py-2 pl-10">{label}</div>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-expanded={page > 0}
-                              onClick={() => {
-                                if (!page) pendingSource.current = key;
-                                setPage(page ? 0 : 1);
-                              }}
-                              className="flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-hover"
-                            >
-                              <ChevronRight
-                                aria-hidden
-                                className={page ? "size-4 rotate-90" : "size-4"}
-                              />
-                              {label}
-                            </button>
-                          )}
-                        </th>
-                      </tr>
-                      {members.length === 1
-                        ? renderNode(members[0])
-                        : page > 0 && pageItems(members, page).map(renderNode)}
-                    </tbody>
-                  );
-                })
-              ) : (
-                <tbody>
-                  {pageItems(sortedNodes, nodePage).map(renderNode)}
-                </tbody>
-              )}
+              <tbody>
+                {pageItems(filteredNodes, nodePage).map(renderNode)}
+              </tbody>
             </table>
           </div>
         )}
-        {(pagedGroups.length > 0 ||
-          (!grouped && sortedNodes.length > PAGE_SIZE)) && (
-          <div className="sticky bottom-0 z-[2] flex flex-wrap items-center justify-center gap-3 bg-card py-2">
-            {grouped ? (
-              pagedGroups.map(({ key, name, members }) => (
-                <div key={key} className="flex items-center gap-2">
-                  {pagedGroups.length > 1 && (
-                    <span className="text-xs text-text-secondary">{name}</span>
-                  )}
-                  <NetworkPager
-                    page={expandedPages[key]}
-                    total={members.length}
-                    onChange={(page) => {
-                      pendingSource.current = key;
-                      setExpandedPages((prev) => ({ ...prev, [key]: page }));
-                    }}
-                  />
-                </div>
-              ))
-            ) : (
-              <NetworkPager
-                page={nodePage}
-                total={sortedNodes.length}
-                onChange={setNodePage}
-              />
-            )}
+        {filteredNodes.length > PAGE_SIZE && (
+          <div className="py-2">
+            <NetworkPager
+              page={nodePage}
+              total={filteredNodes.length}
+              onChange={setNodePage}
+            />
           </div>
         )}
       </>
@@ -3273,10 +3219,10 @@ export function Proxy({ section }: { section: string }) {
                   {tabs.map(({ id, label }) => (
                     <button
                       key={id}
-                      aria-pressed={activeTab === id}
+                      aria-pressed={currentTab === id}
                       className={
                         "max-w-full truncate rounded-md px-3 py-1 text-[13px] " +
-                        (activeTab === id
+                        (currentTab === id
                           ? "bg-card font-medium shadow-sm"
                           : "text-text-secondary hover:text-text-primary")
                       }
@@ -3415,6 +3361,15 @@ export function Proxy({ section }: { section: string }) {
         locked={submit.busy}
         footer={
           <>
+            {nodeForm?.id && (
+              <Button
+                busy={singleProbe.busy}
+                disabled={probeDisabled}
+                onClick={() => probeNode(nodeForm.id, true)}
+              >
+                {t("net.proxy.probe")}
+              </Button>
+            )}
             <Button onClick={() => setNodeForm(null)}>{t("net.cancel")}</Button>
             <Button
               kind="primary"
@@ -3428,6 +3383,13 @@ export function Proxy({ section }: { section: string }) {
       >
         {nodeForm && (
           <>
+            {nodeForm.id && (
+              <p role="status" className="text-xs text-text-secondary">
+                {t("net.proxy.savedProbe")} ·{" "}
+                {editProbe?.target ?? profile.runtime.probe_target}
+                {editProbe && " · " + probeText(editProbe)}
+              </p>
+            )}
             <Field label={t("net.proxy.node_label")}>
               {({ id }) => (
                 <input

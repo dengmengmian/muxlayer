@@ -176,43 +176,34 @@ fn access_result(attempts: &[Value]) -> Check {
     Check::new("access", state, reason, action, json!({"targets":attempts}))
 }
 
-/// Reuse authenticated TLS probes. Only use the second independent destination
-/// on failure, and check the local network once per failing batch.
-pub(crate) async fn monitor(health: std::sync::Arc<meshvia_gateway::runtime::recovery::Recovery>) {
+/// Use the same target, fallback and response validation as manual probes.
+pub(crate) async fn monitor(
+    health: std::sync::Arc<meshvia_gateway::runtime::recovery::Recovery>,
+    target: String,
+) {
+    use crate::probe::Failure;
     use meshvia_gateway::runtime::recovery::Observation::*;
-    let (epoch, routes) = health.batch(crate::util::now_ms());
+    // An in-flight check must not overwrite a newer manual recovery.
+    let started = crate::util::now_ms();
+    let (epoch, routes) = health.batch(started);
     let mut pending = tokio::task::JoinSet::new();
     for route in routes {
+        let target = target.clone();
         pending.spawn(async move {
-            let mut reason = "forwarding";
-            for host in HOSTS {
-                let attempt = through(&route, host).await;
-                if attempt["tls"] == true {
-                    return (
-                        route.outbound.id,
-                        Verified(attempt["total_ms"].as_u64().unwrap_or_default()),
-                    );
-                }
-                match attempt["error"].as_str() {
-                    Some("authentication") => return (route.outbound.id, Failed("authentication")),
-                    Some("dns_resolution_failed") => {
-                        return (route.outbound.id, Inconclusive("dns"))
-                    }
-                    Some("permission_denied") => {
-                        return (route.outbound.id, Inconclusive("permission"))
-                    }
-                    Some("timeout" | "connection_timeout") => reason = "timeout",
-                    _ => {}
-                }
-            }
-            (route.outbound.id, Failed(reason))
+            let result = crate::probe::measure(route.connector.as_ref(), &target).await;
+            let observation = match result.result {
+                Ok(ms) => Verified(ms),
+                Err(e @ (Failure::Dns | Failure::Permission)) => Inconclusive(e.reason()),
+                Err(e) => Failed(e.reason()),
+            };
+            (route.outbound.id, observation)
         });
     }
     let mut failed = vec![];
     while let Some(outcome) = pending.join_next().await {
         match outcome {
             Ok((id, Failed(reason))) if reason != "authentication" => failed.push((id, reason)),
-            Ok((id, result)) => health.record(epoch, &id, result, crate::util::now_ms()),
+            Ok((id, result)) => health.record(epoch, &id, result, started),
             Err(error) => eprintln!("[network] health task failed: {error}"),
         }
     }
@@ -228,7 +219,7 @@ pub(crate) async fn monitor(health: std::sync::Arc<meshvia_gateway::runtime::rec
         } else {
             Inconclusive("offline")
         };
-        health.record(epoch, &id, outcome, crate::util::now_ms());
+        health.record(epoch, &id, outcome, started);
     }
 }
 
