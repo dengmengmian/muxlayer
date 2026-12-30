@@ -15,6 +15,7 @@ import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 import s_ui as UI  # noqa: E402
 
 HOME = e.LAB / "lab/home"
@@ -203,7 +204,7 @@ def run_01():
     alive = subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
     sc.check("M11: app exits cleanly after cross-module smoke", not alive, f"alive={alive}")
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
-    sc.check("M12: production app data untouched during cross-module smoke", not r.diff_sentinel(prod_before, prod_after), str(r.diff_sentinel(prod_before, prod_after)[:3]))
+    sc.check("M12: production app data untouched during cross-module smoke", not P.diff_sentinel(prod_before, prod_after), str(P.diff_sentinel(prod_before, prod_after)[:3]))
     return sc.finish()
 
 

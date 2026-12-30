@@ -14,6 +14,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
 import s_r7_scope as S  # noqa: E402
@@ -451,7 +452,7 @@ def run_01():
     # exit and sentinel
     r.stop()
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
-    changes = r.diff_sentinel(prod_before, prod_after)
+    changes = P.diff_sentinel(prod_before, prod_after)
     sc.check("production app data untouched during performance acceptance", len(changes) == 0, str(changes)[:200])
     # cleanup dataset after results recorded (large fixture)
     try:

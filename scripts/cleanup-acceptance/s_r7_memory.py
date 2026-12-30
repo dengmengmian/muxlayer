@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 import s_r3 as h  # noqa: E402
 
 HOME = e.LAB / "lab/home"
@@ -355,7 +356,7 @@ def run_01():
     sc.check("newly spawned WebKit helpers exit after app termination", len(remain_wk) == 0, f"remaining={sorted(remain_wk)[:6]}")
 
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
-    changes = r.diff_sentinel(prod_before, prod_after)
+    changes = P.diff_sentinel(prod_before, prod_after)
     sc.check("production app Storage/WebKit unchanged during memory acceptance", len(changes) == 0, str(changes)[:200])
     return sc.finish()
 

@@ -19,6 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import r3e2e as e  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 import s_r7_scope as S  # noqa: E402
 
 
@@ -407,7 +408,7 @@ def run_01():
     sc.check("no sfltool process observed at end of real full-disk acceptance", len(leftover_sfl) == 0, str(leftover_sfl[:2])[:200])
 
     prod_after = r.tree_sentinel(prod_paths)
-    changes = r.diff_sentinel(prod_before, prod_after)
+    changes = P.diff_sentinel(prod_before, prod_after)
     sc.check(
         "production app data, WebKit, Preferences, Caches, HTTPStorages and LaunchAgents untouched",
         len(changes) == 0,
@@ -423,8 +424,8 @@ def run_01():
     prod_after_clean = r.tree_sentinel(prod_paths)
     sc.check(
         "production data remains untouched after cleanup of test artifacts",
-        len(r.diff_sentinel(prod_before, prod_after_clean)) == 0,
-        str(r.diff_sentinel(prod_before, prod_after_clean))[:200],
+        len(P.diff_sentinel(prod_before, prod_after_clean)) == 0,
+        str(P.diff_sentinel(prod_before, prod_after_clean))[:200],
     )
     return sc.finish()
 

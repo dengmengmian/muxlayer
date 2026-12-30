@@ -14,6 +14,7 @@ import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 import r7scope as q  # noqa: E402
 
 HOME = e.LAB / "lab/home"
@@ -280,7 +281,7 @@ def run_01():
         for p in (small, big):
             shutil.rmtree(p, ignore_errors=True)
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
-    sc.check("production app data untouched during refresh acceptance", not r.diff_sentinel(prod_before, prod_after), str(r.diff_sentinel(prod_before, prod_after)[:3]))
+    sc.check("production app data untouched during refresh acceptance", not P.diff_sentinel(prod_before, prod_after), str(P.diff_sentinel(prod_before, prod_after)[:3]))
     return sc.finish()
 
 

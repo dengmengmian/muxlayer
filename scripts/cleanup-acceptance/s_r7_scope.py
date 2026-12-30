@@ -15,6 +15,7 @@ import r3e2e as e  # noqa: E402
 import r3ui_lib as u  # noqa: E402
 import s_r3 as h  # noqa: E402
 import r7lib as r  # noqa: E402
+import r7prod as P  # noqa: E402
 
 HOME = e.LAB / "lab/home"
 
@@ -725,7 +726,7 @@ def run_01():
 
     # ---------- test isolation sentinels ----------
     prod_after = r.tree_sentinel(r.prod_paths(r.REAL_HOME))
-    changes = r.diff_sentinel(prod_before, prod_after)
+    changes = P.diff_sentinel(prod_before, prod_after)
     sc.check(
         "production WebKit/Caches/Preferences/HTTPStorages/AppSupport untouched by test app",
         len(changes) == 0,
