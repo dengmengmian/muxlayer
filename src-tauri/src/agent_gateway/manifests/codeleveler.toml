@@ -95,6 +95,7 @@ progress_events = [
   "steer_delivered",
   "steer_rejected",
   "control_error",
+  "control_closed",
   "cancel_accepted",
 ]
 

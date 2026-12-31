@@ -15,10 +15,11 @@ use std::time::{Duration, Instant};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::ChildStdin,
-    sync::{mpsc, Mutex as AsyncMutex, Notify},
+    sync::{mpsc, oneshot, Mutex as AsyncMutex, Notify},
 };
 
 const STDERR_TAIL_BYTES: usize = 4096;
+const STEER_ACK_WAIT: Duration = Duration::from_secs(10);
 // The process owner allows itself 8s to clean up the tree; wait with margin
 // so a clean cleanup is not reported as a failed one.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -181,6 +182,7 @@ struct CliAdapter {
     stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
     approvals: Option<manifest::ApprovalsSection>,
     control: Option<manifest::ControlSection>,
+    steer_waiters: Arc<Mutex<Vec<(String, oneshot::Sender<Result<(), AgentError>>)>>>,
 }
 
 impl Drop for CliAdapter {
@@ -259,6 +261,7 @@ impl CliRunnerFactory {
             stdin: Arc::new(AsyncMutex::new(None)),
             approvals: self.manifest.approvals.clone(),
             control: self.manifest.control.clone(),
+            steer_waiters: Arc::new(Mutex::new(Vec::new())),
         }))
     }
 }
@@ -569,6 +572,7 @@ impl CliAdapter {
         });
         let max_output = self.manifest.limits.output_bytes();
         let max_line = max_output;
+        let steer_waiters = self.steer_waiters.clone();
         let reader = tokio::spawn(async move {
             let mut stdout = stdout;
             let mut lines = ByteLines::new(max_line);
@@ -593,8 +597,12 @@ impl CliAdapter {
                     break;
                 }
                 for line in lines.feed(chunk_data) {
+                    let ok = line.is_ok();
+                    if let Ok(bytes) = &line {
+                        Self::resolve_steer_ack(&steer_waiters, bytes);
+                    }
                     let _ = sender.send(serde_json::json!({
-                        "kind": if line.is_ok() { "_line" } else { "_line_overflow" },
+                        "kind": if ok { "_line" } else { "_line_overflow" },
                         "bytes": line.ok().map(base64_encode),
                     }));
                 }
@@ -606,12 +614,72 @@ impl CliAdapter {
                     "bytes": base64_encode(partial),
                 }));
             }
+            {
+                let mut guard = steer_waiters.lock().unwrap();
+                for (_, waiter) in guard.drain(..) {
+                    let _ = waiter.send(Err(AgentError::new(
+                        ErrorCode::Closed,
+                        "CLI agent exited before acknowledging steer",
+                    )));
+                }
+            }
             let _ = sender.send(serde_json::json!({"kind": "_stdout_done"}));
         });
         *self.reader.lock().unwrap() = Some(reader);
         *self.stderr_task.lock().unwrap() = stderr_task;
         *self.child.lock().await = Some(child);
         Ok(turn_id)
+    }
+
+    fn resolve_steer_ack(
+        waiters: &Mutex<Vec<(String, oneshot::Sender<Result<(), AgentError>>)>>,
+        line: &[u8],
+    ) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let kind = value["type"].as_str().unwrap_or("");
+        if !matches!(
+            kind,
+            "steer_queued" | "steer_delivered" | "steer_rejected" | "control_error"
+        ) {
+            return;
+        }
+        let id = value["id"].as_str().unwrap_or("");
+        let reason = value["reason"]
+            .as_str()
+            .or_else(|| value["message"].as_str())
+            .or_else(|| value["error"].as_str())
+            .unwrap_or(kind);
+        let mut guard = waiters.lock().unwrap();
+        if guard.is_empty() {
+            return;
+        }
+        let position = if !id.is_empty() {
+            guard.iter().position(|(pending, _)| pending == id)
+        } else if matches!(kind, "steer_queued" | "steer_delivered") {
+            // Older control-channel peers omitted `id` on the accepted ack; only
+            // match when a single steer is pending to avoid resolving the wrong one.
+            (guard.len() == 1).then_some(0)
+        } else {
+            Some(0)
+        };
+        let Some(position) = position else {
+            return;
+        };
+        let (_, sender) = guard.remove(position);
+        let outcome = match kind {
+            "steer_queued" | "steer_delivered" => Ok(()),
+            "steer_rejected" => Err(AgentError::new(
+                ErrorCode::InvalidRequest,
+                format!("CLI agent rejected steer: {reason}"),
+            )),
+            _ => Err(AgentError::new(
+                ErrorCode::Adapter,
+                format!("CLI control channel error: {reason}"),
+            )),
+        };
+        let _ = sender.send(outcome);
     }
 
     fn handle_line(&self, line: &[u8], state: &mut CliTurnState) -> Option<CliProgress> {
@@ -1367,26 +1435,64 @@ impl AgentAdapter for CliAdapter {
             })
             .to_string();
             line.push('\n');
+            let (ack_tx, ack_rx) = oneshot::channel();
+            self.steer_waiters
+                .lock()
+                .unwrap()
+                .push((id.clone(), ack_tx));
+            let remove_waiter =
+                |waiters: &Arc<Mutex<Vec<(String, oneshot::Sender<Result<(), AgentError>>)>>>| {
+                    waiters
+                        .lock()
+                        .unwrap()
+                        .retain(|(pending, _)| pending != &id);
+                };
             let mut guard = self.stdin.lock().await;
             let Some(stdin) = guard.as_mut() else {
+                remove_waiter(&self.steer_waiters);
                 return Err(AgentError::new(
                     ErrorCode::Closed,
                     "CLI control input is closed",
                 ));
             };
-            stdin.write_all(line.as_bytes()).await.map_err(|e| {
-                AgentError::new(
+            if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                remove_waiter(&self.steer_waiters);
+                return Err(AgentError::new(
                     ErrorCode::ProcessExited,
                     format!("CLI steer write failed: {e}"),
-                )
-            })?;
-            stdin.flush().await.map_err(|e| {
-                AgentError::new(
+                ));
+            }
+            if let Err(e) = stdin.flush().await {
+                remove_waiter(&self.steer_waiters);
+                return Err(AgentError::new(
                     ErrorCode::ProcessExited,
                     format!("CLI steer flush failed: {e}"),
-                )
-            })?;
-            Ok(())
+                ));
+            }
+            drop(guard);
+            // Wait for the agent's own acknowledgement so a rejected steer is
+            // surfaced to the caller instead of being reported as accepted.
+            match tokio::time::timeout(STEER_ACK_WAIT, ack_rx).await {
+                Ok(Ok(Ok(()))) => Ok(()),
+                Ok(Ok(Err(error))) => Err(error),
+                Ok(Err(_)) => {
+                    remove_waiter(&self.steer_waiters);
+                    Err(AgentError::new(
+                        ErrorCode::Closed,
+                        "CLI agent closed before acknowledging steer",
+                    ))
+                }
+                Err(_) => {
+                    remove_waiter(&self.steer_waiters);
+                    Err(AgentError::new(
+                        ErrorCode::TaskTimeout,
+                        format!(
+                            "CLI agent did not acknowledge steer within {}s",
+                            STEER_ACK_WAIT.as_secs()
+                        ),
+                    ))
+                }
+            }
         })
     }
 
@@ -1534,6 +1640,7 @@ authentication = "auth_required"
             stdin: Arc::new(AsyncMutex::new(None)),
             approvals: None,
             control: None,
+            steer_waiters: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -1546,8 +1653,9 @@ authentication = "auth_required"
         let body = r#"#!/bin/sh
 IFS= read -r line
 printf '%s' "$line" > '@SEEN@'
-printf '%s\n' '{"type":"steer_queued","id":"c1","text_len":9}'
-printf '%s\n' '{"type":"steer_delivered","id":"c1","text_len":9}'
+steer_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+printf '{"type":"steer_queued","id":"%s","text_len":9}\n' "$steer_id"
+printf '{"type":"steer_delivered","id":"%s","text_len":9}\n' "$steer_id"
 printf '%s\n' '{"type":"session_started","session_id":"native-ctl"}'
 printf '%s\n' '{"type":"finished","text":"STEERED"}'
 exit 0
@@ -1640,6 +1748,77 @@ steer = true
             .await
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::UnsupportedCapability);
+    }
+
+    #[tokio::test]
+    async fn control_channel_steer_rejection_is_returned_to_the_caller() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("reject.sh");
+        let body = r#"#!/bin/sh
+IFS= read -r line
+steer_id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+printf '{"type":"steer_rejected","id":"%s","reason":"turn input admission is closed"}\n' "$steer_id"
+printf '%s\n' '{"type":"session_started","session_id":"native-rej"}'
+printf '%s\n' '{"type":"finished","text":"DONE"}'
+exit 0
+"#;
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let raw = r#"
+schema = 1
+id = "controlled"
+name = "Controlled CLI"
+protocol = "cli"
+command = "controlled"
+[run]
+args = ["--task-file", "{{prompt_file}}", "--control-channel", "jsonl"]
+input = "arg"
+[output]
+format = "jsonl"
+event = "$.type"
+session_id = "$.session_id"
+message = "$.text"
+message_event = "finished"
+progress_events = ["session_started", "steer_queued", "steer_delivered", "steer_rejected", "finished"]
+[control]
+channel = "stdin_jsonl"
+steer_event = "steer"
+[capabilities]
+steer = true
+"#;
+        let manifest = manifest::parse_manifest(raw).unwrap();
+        let descriptor = AgentDescriptor {
+            id: "controlled".into(),
+            name: "Controlled".into(),
+            permissions: vec![PermissionMode::ReadOnly],
+            supports_continuation: true,
+            supports_cancel: true,
+            capabilities: AgentCapabilities {
+                steer: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let factory = CliRunnerFactory::new(manifest, script, descriptor);
+        let options = RunOptions {
+            agent_id: "controlled".into(),
+            task_id: "task-steer-reject".into(),
+            cwd: dir.path().to_path_buf(),
+            session_dir: dir.path().join("session"),
+            permission: PermissionMode::ReadOnly,
+            ..Default::default()
+        };
+        let adapter = factory.connect_with(&options).await.unwrap();
+        let thread = adapter.start_thread(dir.path()).await.unwrap();
+        let turn = adapter.start_turn(&thread, "do work").await.unwrap();
+        let err = adapter
+            .steer(&thread, &turn, "late boundary")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest, "{err:?}");
+        assert!(err.message.contains("admission is closed"), "{err:?}");
+        adapter.shutdown().await.unwrap();
     }
 
     #[test]

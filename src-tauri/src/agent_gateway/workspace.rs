@@ -17,6 +17,11 @@ pub const MAX_UNTRACKED_DIFF_BYTES: usize = 64 * 1024;
 const MAX_UNTRACKED_TOTAL_DIFF_BYTES: usize = 256 * 1024;
 const MAX_UNTRACKED_BASELINE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_UNTRACKED_BASELINE_FILES: usize = 512;
+/// Bound the work `compute_changes` performs on untracked files. A workspace
+/// with tens of thousands of generated files must not make terminal capture
+/// read/hash every one of them.
+const MAX_CHANGED_UNTRACKED_FILES: usize = 256;
+const MAX_CHANGED_UNTRACKED_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SNAPSHOT_FILES: usize = 2000;
 const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &[
@@ -293,7 +298,6 @@ fn line_stats(path: &Path) -> Option<(u64, bool)> {
 pub fn detect_identity(cwd: &Path) -> WorkspaceIdentity {
     let canonical = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let canonical_str = canonical.to_string_lossy().to_string();
-    let workspace_id = format!("ws_{}", short_id(&canonical_str, 16));
     let (ok, toplevel, _) = git_output(&canonical, &["rev-parse", "--show-toplevel"]).unwrap_or((
         false,
         String::new(),
@@ -302,6 +306,8 @@ pub fn detect_identity(cwd: &Path) -> WorkspaceIdentity {
     let toplevel = toplevel.trim();
     if ok && !toplevel.is_empty() {
         let root = std::fs::canonicalize(toplevel).unwrap_or_else(|_| PathBuf::from(toplevel));
+        let root_str = root.to_string_lossy().to_string();
+        let workspace_id = format!("ws_{}", short_id(&root_str, 16));
         let git_common_dir = git_output(&canonical, &["rev-parse", "--git-common-dir"])
             .ok()
             .filter(|(ok, _, _)| *ok)
@@ -346,11 +352,11 @@ pub fn detect_identity(cwd: &Path) -> WorkspaceIdentity {
             .map(|dir| format!("repo_{}", short_id(dir, 16)));
         return WorkspaceIdentity {
             workspace_id,
-            canonical_path: root.to_string_lossy().to_string(),
+            canonical_path: root_str.clone(),
             is_git: true,
             repository_id,
             git_common_dir,
-            worktree_id: Some(format!("wt_{}", short_id(&canonical_str, 12))),
+            worktree_id: Some(format!("wt_{}", short_id(&root_str, 12))),
             branch,
             base_commit,
             base_tree,
@@ -358,7 +364,7 @@ pub fn detect_identity(cwd: &Path) -> WorkspaceIdentity {
         };
     }
     WorkspaceIdentity {
-        workspace_id,
+        workspace_id: format!("ws_{}", short_id(&canonical_str, 16)),
         canonical_path: canonical_str,
         is_git: false,
         repository_id: None,
@@ -849,10 +855,25 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
     }
     let mut untracked_diff = rename_diffs;
     let mut content_truncated = false;
+    let mut untracked_processed = 0usize;
+    let mut untracked_scanned_bytes = 0u64;
     for path in &untracked_now {
         if paired_new.contains(path) {
             continue;
         }
+        if untracked_processed >= MAX_CHANGED_UNTRACKED_FILES
+            || untracked_scanned_bytes >= MAX_CHANGED_UNTRACKED_SCAN_BYTES
+        {
+            content_truncated = true;
+            push_diff_line(
+                &mut untracked_diff,
+                &format!(
+                    "# truncated: untracked scan stopped after {MAX_CHANGED_UNTRACKED_FILES} files / {MAX_CHANGED_UNTRACKED_SCAN_BYTES} bytes\n"
+                ),
+            );
+            break;
+        }
+        untracked_processed += 1;
         let preexisting = baseline.git_untracked.contains(path);
         if preexisting {
             let before = baseline.git_dirty.get(path).cloned().flatten();
@@ -893,6 +914,7 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
             Ok((full, size)) => {
                 let (bytes, total) = read_bounded(&full, MAX_UNTRACKED_DIFF_BYTES)
                     .unwrap_or_else(|_| (Vec::new(), size));
+                untracked_scanned_bytes = untracked_scanned_bytes.saturating_add(total);
                 let truncated = total > MAX_UNTRACKED_DIFF_BYTES as u64;
                 if truncated {
                     content_truncated = true;
@@ -1552,25 +1574,11 @@ pub fn default_agent_state_roots(agent_id: &str) -> Vec<PathBuf> {
         roots.push(home.join("Library").join("Caches"));
         match agent_id {
             "claude-code" => {
-                // Only Claude's runtime state dirs are writable; settings.json,
-                // skills/, plugins/ and .env are user configuration and must not
-                // be modifiable by a workspace_write task.
-                for sub in [
-                    "projects",
-                    "sessions",
-                    "session-env",
-                    "shell-snapshots",
-                    "statsig",
-                    "telemetry",
-                    "debug",
-                    "plans",
-                    "backups",
-                    "todos",
-                    "rm-guard",
-                ] {
-                    roots.push(home.join(".claude").join(sub));
-                }
-                roots.push(home.join(".claude.json"));
+                // Claude Code runs with CLAUDE_CONFIG_DIR pointing at an isolated
+                // per-session copy (see claude::prepare_claude_config); all runtime
+                // state (shell-snapshots, rm-guard, session-env, projects, .claude.json)
+                // is written inside that session dir, never to the user's ~/.claude
+                // or ~/.claude.json. Keep the user configuration read-only.
             }
             "codex" => {
                 roots.push(
@@ -1855,6 +1863,41 @@ mod tests {
         assert!(report.diff.contains("+user line one"));
         assert!(report.diff.contains("+agent appended"));
         assert!(report.base_dirty);
+    }
+
+    #[test]
+    fn workspace_identity_uses_git_toplevel_for_subdirectories() {
+        let repo = init_repo();
+        let sub = repo.path().join("nested").join("dir");
+        std::fs::create_dir_all(&sub).unwrap();
+        let root = detect_identity(repo.path());
+        let nested = detect_identity(&sub);
+        assert_eq!(
+            root.workspace_id, nested.workspace_id,
+            "subdirectory must share the repository workspace lease id"
+        );
+        assert_eq!(root.worktree_id, nested.worktree_id);
+        assert_eq!(root.repository_id, nested.repository_id);
+    }
+
+    #[test]
+    fn untracked_scan_is_bounded_after_the_file_count_limit() {
+        let repo = init_repo();
+        let path = repo.path();
+        let baseline = capture_baseline(path).unwrap();
+        for index in 0..(MAX_CHANGED_UNTRACKED_FILES + 5) {
+            std::fs::write(path.join(format!("new-{index:03}.txt")), "x\n").unwrap();
+        }
+        let report = compute_changes(&baseline, path);
+        assert!(
+            report.files.len() <= MAX_CHANGED_UNTRACKED_FILES,
+            "untracked scan returned {} files",
+            report.files.len()
+        );
+        assert!(
+            report.diff.contains("untracked scan stopped after"),
+            "truncated scan must be called out in the diff"
+        );
     }
 
     #[test]

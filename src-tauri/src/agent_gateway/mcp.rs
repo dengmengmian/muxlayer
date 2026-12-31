@@ -242,8 +242,7 @@ fn tools() -> Vec<Tool> {
                 "properties": {
                     "task_id": {"type": "string"},
                     "prompt": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["auto", "steer", "follow_up"], "default": "auto"},
-                    "request_id": {"type": "string"}
+                    "mode": {"type": "string", "enum": ["auto", "steer", "follow_up"], "default": "auto"}
                 },
                 "required": ["task_id", "prompt"],
                 "additionalProperties": false

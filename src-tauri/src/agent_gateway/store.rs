@@ -880,12 +880,15 @@ impl TaskStore for SqliteStore {
         let conn = self.conn()?;
         let mut stmt = conn
             .prepare(
-                "SELECT t.task_id, t.session_id, t.status, substr(t.prompt, 1, 4096) AS prompt,
+                "SELECT t.task_id, t.session_id, t.status, substr(t.prompt, 1, 1024) AS prompt,
                         CASE WHEN t.final_answer IS NOT NULL AND trim(t.final_answer) <> '' THEN 1 ELSE 0 END AS has_answer,
                         t.error_json, t.cancel_requested, t.created_at, t.started_at, t.completed_at AS finished_at,
                         t.timeout_secs, t.permission, t.root_task_id, t.parent_task_id,
                         t.delegation_depth, t.workspace_id, t.workspace_mode, t.worktree_path,
-                        t.model, t.changes_json, s.agent
+                        t.model,
+                        CASE WHEN t.changes_json IS NOT NULL AND t.changes_json <> ''
+                                  AND t.changes_json NOT LIKE '%\"files\":[]%' THEN 1 ELSE 0 END AS has_changes,
+                        s.agent
                    FROM agent_tasks t JOIN agent_sessions s ON s.session_id = t.session_id
                   ORDER BY t.rowid",
             )
@@ -915,7 +918,7 @@ impl TaskStore for SqliteStore {
                         .unwrap_or_else(|| "current".into()),
                     row.get::<_, Option<String>>("worktree_path")?,
                     row.get::<_, Option<String>>("model")?,
-                    row.get::<_, Option<String>>("changes_json")?,
+                    row.get::<_, i64>("has_changes")? != 0,
                     row.get::<_, Option<String>>("agent")?.unwrap_or_default(),
                 ))
             })
@@ -942,12 +945,9 @@ impl TaskStore for SqliteStore {
                 workspace_mode,
                 worktree_path,
                 model,
-                changes_json,
+                has_changes,
                 agent,
             ) = row.map_err(|e| store_error("read task summary", e))?;
-            let has_changes = changes_json
-                .as_deref()
-                .is_some_and(|raw| !raw.is_empty() && !raw.contains("\"files\":[]"));
             out.push(TaskSummary {
                 task_id,
                 session_id,

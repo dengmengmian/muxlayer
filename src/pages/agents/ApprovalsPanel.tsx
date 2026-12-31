@@ -53,12 +53,14 @@ export function ApprovalCard({
           {approval.agent_id}
         </span>
         <code className="rounded bg-input px-1.5 py-0.5 font-mono text-[11px]">
-          {approval.operation}
+          {t(`agents.approval_operation.${approval.operation}`, approval.operation)}
         </code>
         <span className="text-xs text-text-secondary">
-          {approval.risk_level}
+          {t(`agents.risk.${approval.risk_level}`, approval.risk_level)}
         </span>
-        <span className="ml-auto text-xs text-text-muted">{status}</span>
+        <span className="ml-auto text-xs text-text-muted">
+          {t(`agents.approval_status.${status}`, status)}
+        </span>
       </div>
       {approval.requested_scope && (
         <code className="min-w-0 whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">

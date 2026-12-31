@@ -15,12 +15,17 @@ the Gateway config/other agents' config, or silent network/privileged actions.
 
 Enforcement is reported by `write_enforcement`:
 - Claude Code (`cli_flags+os_sandbox`, macOS): `Edit/Write/Bash` allowlist,
-  acceptEdits, init validation, sandbox-exec; workspace_write allows writes in
-  workspace + session + Claude runtime state dirs + TMPDIR + `~/.claude.json`
-  runtime metadata, read_only only session/runtime dirs (plus caches/TMPDIR
-  roots); the Gateway service token file and common credential dirs are denied
-  to reads; built-in web/agent tools removed for read_only. Non-macOS has no
-  OS sandbox (workspace_write refused on that path where applicable).
+  acceptEdits, init validation, sandbox-exec. Every turn receives an isolated
+  per-session `CLAUDE_CONFIG_DIR`; user `settings.json`/auth/skills are copied
+  in read-only and all mutable runtime state (`projects`, `sessions`,
+  `shell-snapshots`, `rm-guard`, `.claude.json`, etc.) stays under that session
+  directory, so the user's `~/.claude` and `~/.claude.json` are not writable by
+  the sandboxed agent. workspace_write allows writes in workspace + session
+  (including that config dir) + TMPDIR; read_only only session/isolated config
+  dirs (plus caches/TMPDIR roots); the Gateway service token file and common
+  credential dirs are denied to reads; built-in web/agent tools removed for
+  read_only. Non-macOS has no OS sandbox (workspace_write refused on that path
+  where applicable).
 - Codex (`native_sandbox`): native `workspace-write` sandbox; `on-request`
   approval policy for sandbox escapes/network; `networkAccess: false`. Codex
   does not provide read denial for the Gateway token file; Gateway IPC rejects

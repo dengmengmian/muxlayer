@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, RefreshCcw } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -44,6 +44,10 @@ export function AgentGateway() {
   const [manifestOpen, setManifestOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [taskListRefresh, setTaskListRefresh] = useState(0);
+  const notifyTaskChanged = useCallback(
+    () => setTaskListRefresh((value) => value + 1),
+    []
+  );
 
   useEffect(() => {
     void detect();
@@ -268,12 +272,17 @@ export function AgentGateway() {
           agentName={
             params.has("by") ? agentName(params.get("by") ?? "") : null
           }
-          onSelectTask={(nextTask) =>
+          onSelectTask={(nextTask, nextAgent) =>
             open({
               task: nextTask,
-              ...(params.has("by") ? { by: params.get("by") ?? "" } : {}),
+              ...(nextAgent
+                ? { by: nextAgent }
+                : params.has("by")
+                  ? { by: params.get("by") ?? "" }
+                  : {}),
             })
           }
+          onChanged={notifyTaskChanged}
           onClose={close}
         />
       )}
@@ -301,10 +310,10 @@ export function AgentGateway() {
       {newTaskOpen && (
         <NewTaskDialog
           agents={agents}
-          onCreated={(created) => {
+          onCreated={(created, agentId) => {
             void detect();
             setTaskListRefresh((value) => value + 1);
-            open({ task: created.task_id });
+            open({ task: created.task_id, by: agentId });
           }}
           onClose={() => setNewTaskOpen(false)}
         />

@@ -20,7 +20,7 @@ export function NewTaskDialog({
   onClose,
 }: {
   agents: AgentGatewayAgentStatus[];
-  onCreated: (task: AgentGatewayTaskDetail) => void;
+  onCreated: (task: AgentGatewayTaskDetail, agentId: string) => void;
   onClose: () => void;
 }) {
   const { t } = useI18n();
@@ -83,7 +83,7 @@ export function NewTaskDialog({
         timeout_secs: null,
       });
       toast("success", t("agents.new_task.created"));
-      onCreated(created);
+      onCreated(created, agent.id);
       onClose();
     } catch (reason) {
       setError(reason as api.AppError);

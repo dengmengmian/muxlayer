@@ -71,11 +71,11 @@ codeleveler) against the real registry; if ambiguous, ask.
 - `workspace_write`: authorized edits inside the workspace plus build/test/
   command execution. It is **not** full access. Enforcement differs by adapter:
   - Claude Code (macOS): `Edit/Write/Bash` allowlist + acceptEdits + OS write
-    sandbox (workspace_write: workspace/session/Claude runtime state dirs,
-    TMPDIR and `~/.claude.json` runtime metadata; read_only: session/runtime
-    dirs only) that also denies the Gateway service token file and common
-    credential dirs; `~/.claude/settings.json`, skills and plugins are not
-    writable.
+    sandbox (workspace_write: workspace/session/TMPDIR; read_only: session/
+    TMPDIR only). Each turn gets an isolated session-scoped `CLAUDE_CONFIG_DIR`
+    with copied config/skills; the sandbox also denies the Gateway service
+    token file and common credential dirs, and the user's `~/.claude` and
+    `~/.claude.json` are not writable.
   - Codex: native `workspace-write` sandbox (`on-request` approvals for sandbox
     escapes/network). Its sandbox does not deny reading the Gateway token file;
     user-level IPC using that token is still rejected for processes inside a

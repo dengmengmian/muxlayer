@@ -1124,6 +1124,23 @@ impl RegistryRuntime {
         for definition in definitions.into_iter().chain(user_defs).chain(project_defs) {
             if let Some(existing) = index.get(&definition.id) {
                 let previous = &merged[*existing];
+                if previous.source == "bundled" {
+                    errors.push(RegistryErrorInfo::new(
+                        "reserved_bundled_id",
+                        &definition.source,
+                        definition
+                            .source_path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str()),
+                        "id",
+                        format!(
+                            "agent id `{}` is reserved by the bundled catalog; the bundled definition is kept",
+                            definition.id
+                        ),
+                    ));
+                    continue;
+                }
                 if previous.source == definition.source {
                     errors.push(RegistryErrorInfo::new(
                         "duplicate_agent_id",

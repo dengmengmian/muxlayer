@@ -69,6 +69,109 @@ fn adapter(message: impl Into<String>) -> AgentError {
 fn protocol(message: impl Into<String>) -> AgentError {
     AgentError::new(ErrorCode::Protocol, message)
 }
+
+const CLAUDE_RUNTIME_DIRS: &[&str] = &[
+    "projects",
+    "sessions",
+    "session-env",
+    "shell-snapshots",
+    "statsig",
+    "telemetry",
+    "debug",
+    "plans",
+    "backups",
+    "todos",
+    "rm-guard",
+];
+
+fn copy_claude_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_claude_tree(&entry.path(), &to)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Build an isolated Claude config directory under the Gateway-owned session dir.
+/// User-level settings/auth/skills are copied (read-only source), while all mutable
+/// runtime state (shell snapshots, rm-guard, session-env, projects, `.claude.json`)
+/// stays in this per-session directory and never touches the user's `~/.claude`.
+fn prepare_claude_config(session_dir: &Path) -> Result<PathBuf, AgentError> {
+    let target = session_dir.join("claude-config");
+    std::fs::create_dir_all(&target)
+        .map_err(|e| adapter(format!("cannot create isolated Claude config dir: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700));
+    }
+    // Preserve only Claude runtime-state subdirs (needed for native session
+    // resume); recreate every configuration file/skill from the user source so a
+    // previous task cannot leave altered hooks/MCP/settings for a resumed task.
+    if let Ok(entries) = std::fs::read_dir(&target) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if CLAUDE_RUNTIME_DIRS.contains(&name.as_ref()) {
+                continue;
+            }
+            let path = entry.path();
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let _ = if is_dir {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let source_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            home.as_ref()
+                .map(|h| h.join(".claude"))
+                .unwrap_or_else(|| PathBuf::from(".claude"))
+        });
+    for name in ["settings.json", ".env", "api-key-helper.sh"] {
+        let src = source_dir.join(name);
+        if src.is_file() {
+            let dst = target.join(name);
+            std::fs::copy(&src, &dst)
+                .map_err(|e| adapter(format!("cannot copy Claude config {name}: {e}")))?;
+            #[cfg(unix)]
+            if name != "settings.json" {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    let mut state_candidates = vec![source_dir.join(".claude.json")];
+    if let Some(home) = &home {
+        state_candidates.push(home.join(".claude.json"));
+    }
+    for src in state_candidates {
+        if src.is_file() {
+            std::fs::copy(&src, target.join(".claude.json"))
+                .map_err(|e| adapter(format!("cannot copy Claude state json: {e}")))?;
+            break;
+        }
+    }
+    let skills_src = source_dir.join("skills");
+    if skills_src.is_dir() {
+        let skills_dst = target.join("skills");
+        let _ = std::fs::remove_dir_all(&skills_dst);
+        copy_claude_tree(&skills_src, &skills_dst)
+            .map_err(|e| adapter(format!("cannot copy Claude skills: {e}")))?;
+    }
+    Ok(target)
+}
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -585,13 +688,14 @@ impl ClaudeAdapter {
             cli_args.retain(|arg| arg != "--disable-slash-commands");
         }
         let workspace_write = self.permission == PermissionMode::WorkspaceWrite;
+        let session_dir = if self.session_dir.as_os_str().is_empty() {
+            std::env::temp_dir().join(format!("muxlayer-claude-{}", uuid::Uuid::new_v4()))
+        } else {
+            self.session_dir.clone()
+        };
+        let _ = std::fs::create_dir_all(&session_dir);
+        let claude_config_dir = prepare_claude_config(&session_dir)?;
         let sandbox_profile = if super::workspace::sandbox_supported() {
-            let session_dir = if self.session_dir.as_os_str().is_empty() {
-                std::env::temp_dir().join(format!("muxlayer-claude-{}", uuid::Uuid::new_v4()))
-            } else {
-                self.session_dir.clone()
-            };
-            let _ = std::fs::create_dir_all(&session_dir);
             let mut roots = vec![session_dir.clone()];
             if workspace_write {
                 roots.push(cwd.to_path_buf());
@@ -626,6 +730,7 @@ impl ClaudeAdapter {
             cmd.arg("--model").arg(model);
         }
         super::process::sanitize_child_env(&mut cmd, &[], true);
+        cmd.env("CLAUDE_CONFIG_DIR", &claude_config_dir);
         if let Some((task_id, token)) = &self.caller_env {
             cmd.env(super::workspace::CALLER_TASK_ENV, task_id);
             cmd.env(super::workspace::CALLER_TOKEN_ENV, token);

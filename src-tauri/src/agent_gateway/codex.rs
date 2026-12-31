@@ -550,6 +550,23 @@ impl CodexAdapter {
                             let sink = reader_sink.clone();
                             let writer = reader_writer.clone();
                             tokio::spawn(async move {
+                                // Permission escalation is never granted by the Gateway;
+                                // reject it before prompting so the UI/approval ledger
+                                // cannot record an "allowed" decision that Codex then
+                                // ignores.
+                                if method == "item/permissions/requestApproval" {
+                                    let message = "permission escalation requests are not auto-approved by the Gateway";
+                                    let response = json!({
+                                        "id": id,
+                                        "error": {"code": -32000, "message": message}
+                                    });
+                                    let _ = writer
+                                        .lock()
+                                        .await
+                                        .write_all(format!("{response}\n").as_bytes())
+                                        .await;
+                                    return;
+                                }
                                 let prompt = codex_approval_prompt(&method, &params);
                                 let decision = match sink {
                                     Some(sink) => sink

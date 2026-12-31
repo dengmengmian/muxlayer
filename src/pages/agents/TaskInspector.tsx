@@ -48,12 +48,14 @@ export function TaskInspector({
   taskId,
   agentName,
   onSelectTask,
+  onChanged,
   onClose,
 }: {
   taskId: string;
   /// 详情接口不带执行者，从列表里知道的就显示。
   agentName: string | null;
-  onSelectTask?: (taskId: string) => void;
+  onSelectTask?: (taskId: string, agent?: string) => void;
+  onChanged?: () => void;
   onClose: () => void;
 }) {
   const { t, locale } = useI18n();
@@ -78,6 +80,7 @@ export function TaskInspector({
       if (mine !== ticket.current) return;
       setTask(next);
       setError(null);
+      if (!isActive(next.state)) onChanged?.();
       try {
         const list = await api.listAgentGatewayApprovals(taskId, null);
         if (mine === ticket.current)
@@ -103,7 +106,7 @@ export function TaskInspector({
     } catch (reason) {
       if (mine === ticket.current) setError(reason as api.AppError);
     }
-  }, [taskId]);
+  }, [taskId, onChanged]);
   useEffect(() => void load(), [load]);
   const isRunning = task !== null && isActive(task.state);
   const poll = useCallback(() => {
@@ -111,7 +114,7 @@ export function TaskInspector({
   }, [isRunning, load]);
   usePolling(poll, REFRESH_MS);
 
-  const worker = agentName ?? t("agents.task.agent");
+  const worker = agentName ?? t("agents.task.cancel_worker_fallback");
   const cancel = () =>
     ask({
       title: t("agents.task.cancel_title"),
@@ -123,6 +126,7 @@ export function TaskInspector({
           const next = await api.cancelAgentGatewayTask(taskId);
           ticket.current += 1;
           setTask(next);
+          onChanged?.();
           if (isActive(next.state)) {
             toast("success", t("agents.task.cancel_sent"));
           }
@@ -144,7 +148,9 @@ export function TaskInspector({
       );
       toast(
         "success",
-        t("agents.task.steer_queued", { status: result.status })
+        t("agents.task.steer_accepted", {
+          status: t(`agents.control_status.${result.status}`, result.status),
+        })
       );
       setSteerText("");
       void load();
@@ -168,6 +174,7 @@ export function TaskInspector({
       setContinueText("");
       if (onSelectTask) onSelectTask(next.task_id);
       else void load();
+      onChanged?.();
     } catch (reason) {
       toast("error", agentErrorText(reason as api.AppError, t));
     } finally {
@@ -393,7 +400,7 @@ export function TaskInspector({
                 <button
                   type="button"
                   className="link text-left font-mono"
-                  onClick={() => onSelectTask?.(node.task_id)}
+                  onClick={() => onSelectTask?.(node.task_id, node.agent)}
                 >
                   {node.agent} · {t(`agents.task.${node.state}`)} ·{" "}
                   {node.task_id.slice(0, 8)}
@@ -434,14 +441,23 @@ export function TaskInspector({
       <InspectorSection title={t("agents.task.info")}>
         <Info
           items={[
-            { label: t("agents.task.agent"), value: agentName },
+            {
+              label: t("agents.task.agent"),
+              value: agentName ?? t("agents.task.cancel_worker_fallback"),
+            },
             {
               label: t("agents.task.info.permission"),
-              value: task.permission ?? "read_only",
+              value: t(
+                `agents.permission.${task.permission ?? "read_only"}`,
+                task.permission ?? "read_only"
+              ),
             },
             {
               label: t("agents.task.info.workspace"),
-              value: `${task.workspace_mode ?? "current"}${
+              value: `${t(
+                `agents.workspace_mode.${task.workspace_mode ?? "current"}`,
+                task.workspace_mode ?? "current"
+              )}${
                 task.workspace_id ? ` · ${task.workspace_id}` : ""
               }`,
             },

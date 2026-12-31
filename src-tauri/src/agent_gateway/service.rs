@@ -579,6 +579,12 @@ fn resolve_caller_state(
             "caller task is no longer active; its caller token is revoked",
         ));
     }
+    if caller_tree_cancelling(state, &task.task_id) {
+        return Err(error(
+            ErrorCode::TaskCancelled,
+            "caller task or an ancestor is cancelling; new delegated work is rejected",
+        ));
+    }
     let Some(session) = state.sessions.get(&task.session_id) else {
         return Err(error(ErrorCode::Unauthorized, "caller session is missing"));
     };
@@ -600,6 +606,22 @@ fn resolve_caller_state(
         depth: task.delegation_depth,
         budget,
     }))
+}
+
+fn caller_tree_cancelling(state: &State, caller_task_id: &str) -> bool {
+    let mut current = Some(caller_task_id.to_string());
+    while let Some(task_id) = current {
+        let Some(task) = state.tasks.get(&task_id) else {
+            return true;
+        };
+        if task.cancel_requested
+            || matches!(task.state, TaskState::Cancelled | TaskState::Interrupted)
+        {
+            return true;
+        }
+        current = task.parent_task_id.clone();
+    }
+    false
 }
 
 fn caller_can_control(state: &State, caller: &CallerContext, target_task_id: &str) -> bool {
@@ -1062,7 +1084,6 @@ impl AgentService {
         &self,
         request_id: Option<&str>,
         fingerprint: &str,
-        agent: &str,
     ) -> Result<Option<Submission>, AgentError> {
         let Some(request_id) = request_id else {
             return Ok(None);
@@ -1073,30 +1094,48 @@ impl AgentService {
         if existing.fingerprint != fingerprint {
             return Err(error(
                 ErrorCode::IdempotencyConflict,
-                "request_id was already used for a different request",
+                "request_id was already used for a different request or caller",
             ));
         }
-        let (run_id, state_now) = {
+        let (task, agent) = {
             let state = self.inner.state.lock().unwrap();
-            state
+            let task = state
                 .tasks
                 .get(&existing.task_id)
-                .map(|t| (t.run_id.clone(), t.state))
-        }
-        .or_else(|| {
-            self.inner
-                .store
-                .task(&existing.task_id)
-                .ok()
-                .flatten()
-                .map(|task| (task.run_id, task.state))
-        })
-        .unwrap_or((String::new(), TaskState::Queued));
+                .map(|t| (t.run_id.clone(), t.state));
+            let agent = state
+                .sessions
+                .get(&existing.session_id)
+                .map(|s| s.record.agent.clone());
+            (task, agent)
+        };
+        let (run_id, state_now) = task
+            .or_else(|| {
+                self.inner
+                    .store
+                    .task(&existing.task_id)
+                    .ok()
+                    .flatten()
+                    .map(|task| (task.run_id, task.state))
+            })
+            .unwrap_or((String::new(), TaskState::Queued));
+        let agent = agent
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                self.inner
+                    .store
+                    .session(&existing.session_id)
+                    .ok()
+                    .flatten()
+                    .map(|session| session.agent)
+            })
+            .filter(|a| !a.is_empty())
+            .unwrap_or_default();
         Ok(Some(Submission {
             task_id: existing.task_id,
             session_id: existing.session_id,
             run_id,
-            agent: agent.to_string(),
+            agent,
             state: state_now,
         }))
     }
@@ -1133,8 +1172,19 @@ impl AgentService {
             request.provider.as_deref(),
             request.reasoning_effort.as_deref(),
         )?;
+        let caller_scope = caller
+            .as_ref()
+            .map(|caller| {
+                format!(
+                    "task:{}:root:{}",
+                    caller.task_id,
+                    caller.root_task_id.as_deref().unwrap_or("")
+                )
+            })
+            .unwrap_or_else(|| "human".to_string());
         let fingerprint = fingerprint(&json!({
             "method": "run",
+            "caller": caller_scope,
             "agent": request.agent,
             "cwd": request.cwd.to_string_lossy(),
             "prompt": request.prompt,
@@ -1148,7 +1198,7 @@ impl AgentService {
         }));
         let _idempotency_guard = self.inner.idempotency.lock().unwrap();
         if let Some(existing) =
-            self.check_idempotent(request.request_id.as_deref(), &fingerprint, &request.agent)?
+            self.check_idempotent(request.request_id.as_deref(), &fingerprint)?
         {
             return Ok(existing);
         }
@@ -1169,6 +1219,7 @@ impl AgentService {
         if !requested_cwd.is_dir() {
             return Err(error(ErrorCode::InvalidRequest, "cwd must be a directory"));
         }
+        let mut caller_workspace_root: Option<PathBuf> = None;
         if let Some(caller) = &caller {
             let caller_cwd = {
                 let state = self.inner.state.lock().unwrap();
@@ -1189,6 +1240,7 @@ impl AgentService {
                         ),
                     ));
                 }
+                caller_workspace_root = Some(root);
             }
         }
         let task_id = id();
@@ -1274,6 +1326,18 @@ impl AgentService {
                         ));
                     }
                     let repo = workspace::repo_root(&requested_cwd)?;
+                    if let Some(caller_root) = &caller_workspace_root {
+                        if !repo.starts_with(caller_root) {
+                            return Err(error(
+                                ErrorCode::WorkspaceDenied,
+                                format!(
+                                    "isolated_worktree repository root {} expands outside caller task workspace {}",
+                                    repo.display(),
+                                    caller_root.display()
+                                ),
+                            ));
+                        }
+                    }
                     let worktrees_dir = self.inner.data_dir.join("worktrees");
                     let (wt_path, branch, base) =
                         workspace::create_worktree(&repo, &worktrees_dir, &task_id)?;
@@ -1361,14 +1425,24 @@ impl AgentService {
             return Err(e);
         }
         let mut state = self.inner.state.lock().unwrap();
-        if state.rejects_work() {
+        let caller_cancelling = caller
+            .as_ref()
+            .is_some_and(|caller| caller_tree_cancelling(&state, &caller.task_id));
+        if state.rejects_work() || caller_cancelling {
             drop(state);
             let _ = self.inner.store.delete_session(&session_id);
             let _ = self.release_lease_by_id(&lease.lease_id);
             if let Some((repo, wt, branch)) = &worktree_cleanup {
                 cleanup_failed_worktree(repo, wt, branch);
             }
-            return Err(error(ErrorCode::Closed, "service is shut down"));
+            return Err(if caller_cancelling {
+                error(
+                    ErrorCode::TaskCancelled,
+                    "caller task or an ancestor is cancelling; new delegated work is rejected",
+                )
+            } else {
+                error(ErrorCode::Closed, "service is shut down")
+            });
         }
         state.sessions.insert(
             session_id.clone(),
@@ -1501,8 +1575,19 @@ impl AgentService {
                 ),
             ));
         }
+        let caller_scope = caller
+            .as_ref()
+            .map(|caller| {
+                format!(
+                    "task:{}:root:{}",
+                    caller.task_id,
+                    caller.root_task_id.as_deref().unwrap_or("")
+                )
+            })
+            .unwrap_or_else(|| "human".to_string());
         let fingerprint = fingerprint(&json!({
             "method": "continue",
+            "caller": caller_scope,
             "session_id": request.session_id,
             "prompt": request.prompt,
             "timeout_secs": request.timeout_secs,
@@ -1510,7 +1595,7 @@ impl AgentService {
         }));
         let _idempotency_guard = self.inner.idempotency.lock().unwrap();
         if let Some(existing) =
-            self.check_idempotent(request.request_id.as_deref(), &fingerprint, "")?
+            self.check_idempotent(request.request_id.as_deref(), &fingerprint)?
         {
             return Ok(existing);
         }
@@ -2433,6 +2518,18 @@ impl AgentService {
     ) -> Result<SteerResponse, AgentError> {
         validate_prompt(&request.prompt)?;
         validate_request_id(request.request_id.as_deref())?;
+        if request
+            .request_id
+            .as_deref()
+            .is_some_and(|request_id| !request_id.trim().is_empty())
+        {
+            // Steer does not persist a request_id -> control_id mapping; reject
+            // it explicitly instead of silently ignoring the idempotency key.
+            return Err(error(
+                ErrorCode::InvalidRequest,
+                "request_id is not supported for agent_steer; correlate the returned control_id instead",
+            ));
+        }
         let caller = self.resolve_caller(caller_auth.as_ref())?;
         if let Some(caller) = &caller {
             let state = self.inner.state.lock().unwrap();
@@ -3023,21 +3120,40 @@ impl AgentService {
     }
 
     pub async fn remove_worktree(&self, path: &str, discard: bool) -> Result<Value, AgentError> {
-        let in_memory = {
+        let (in_memory, memory_busy, lease_busy) = {
             let state = self.inner.state.lock().unwrap();
-            state
+            let in_memory = state
                 .tasks
                 .values()
                 .find(|t| t.worktree_path.as_deref() == Some(path))
-                .cloned()
+                .cloned();
+            let busy = state
+                .tasks
+                .values()
+                .any(|t| t.worktree_path.as_deref() == Some(path) && !t.state.is_terminal());
+            let leased = state.leases.values().any(|lease| {
+                lease.worktree_path.as_deref() == Some(path) && lease.state == "active"
+            });
+            (in_memory, busy, leased)
         };
+        let stored_tasks = self.inner.store.worktree_tasks()?;
+        let stored_busy = stored_tasks
+            .iter()
+            .any(|t| t.worktree_path.as_deref() == Some(path) && !t.state.is_terminal());
+        if memory_busy || stored_busy || lease_busy {
+            return Err(error(
+                ErrorCode::Busy,
+                "worktree is owned by a task that is still running",
+            ));
+        }
+        // A continued isolated session can share its worktree_path with older
+        // terminal tasks; never let an arbitrary (or oldest) task hide the
+        // running owner.
         let task = match in_memory {
             Some(task) => task,
-            None => self
-                .inner
-                .store
-                .worktree_tasks()?
+            None => stored_tasks
                 .into_iter()
+                .rev()
                 .find(|task| task.worktree_path.as_deref() == Some(path))
                 .ok_or_else(|| {
                     error(
@@ -3046,12 +3162,6 @@ impl AgentService {
                     )
                 })?,
         };
-        if !task.state.is_terminal() {
-            return Err(error(
-                ErrorCode::Busy,
-                "worktree is owned by a task that is still running",
-            ));
-        }
         let branch = task
             .worktree_branch
             .clone()
@@ -3084,14 +3194,20 @@ impl AgentService {
         workspace::remove_worktree(&repo, &canonical, &branch, discard)?;
         {
             let mut state = self.inner.state.lock().unwrap();
-            if let Some(lease) = state
-                .leases
-                .values_mut()
-                .find(|lease| lease.worktree_path.as_deref() == Some(path))
-            {
-                lease.state = "removed".into();
-                let snapshot = lease.clone();
-                let _ = self.inner.store.save_lease(&snapshot);
+            let mut removed_ids = Vec::new();
+            for (lease_id, lease) in state.leases.iter_mut() {
+                if lease.worktree_path.as_deref() == Some(path) {
+                    if lease.state != "released" {
+                        lease.state = "released".into();
+                        if let Err(lease_error) = self.inner.store.save_lease(lease) {
+                            tracing::warn!(lease = %lease_id, error = %lease_error.message, "failed to persist released worktree lease");
+                        }
+                    }
+                    removed_ids.push(lease_id.clone());
+                }
+            }
+            for lease_id in removed_ids {
+                state.leases.remove(&lease_id);
             }
         }
         Ok(json!({"removed": true, "path": path, "branch": branch}))
@@ -3679,6 +3795,41 @@ fn maybe_schedule_followup(weak: &Weak<Inner>, task_id: &str) {
     if session.active_task_id.is_some() || state.closed || state.draining {
         return;
     }
+    if state
+        .sessions
+        .get(&session_id)
+        .is_some_and(|session| session.cleanup_error.is_some())
+    {
+        // A previous adapter cleanup failure leaves an unconfirmed native
+        // session; never start a queued follow-up there (it could duplicate
+        // the still-live process). Reject queued controls and keep the session
+        // blocked for explicit inspection/continue refusal.
+        let rejected: Vec<ControlRecord> = state
+            .controls
+            .values()
+            .filter(|control| {
+                control.session_id == session_id
+                    && control.mode == "follow_up"
+                    && control.status == "queued"
+            })
+            .cloned()
+            .collect();
+        for mut control in rejected {
+            control.status = "rejected".into();
+            control.updated_at = now();
+            let _ = inner.store.save_control(&control);
+            let _ = append_event_locked(
+                &inner,
+                &mut state,
+                &task,
+                "control.follow_up_rejected",
+                json!({"control_id": control.control_id, "error": "session adapter cleanup failed"}),
+            );
+            state.controls.insert(control.control_id.clone(), control);
+        }
+        bump(&inner);
+        return;
+    }
     let mut queued: Vec<ControlRecord> = state
         .controls
         .values()
@@ -3810,6 +3961,15 @@ fn maybe_schedule_followup(weak: &Weak<Inner>, task_id: &str) {
             bump(&inner);
         }
         Err(e) => {
+            if let Some(lease) = &lease {
+                if let Some(entry) = state.leases.get_mut(&lease.lease_id) {
+                    entry.state = "released".into();
+                    if let Err(lease_error) = inner.store.save_lease(entry) {
+                        tracing::warn!(lease = %lease.lease_id, error = %lease_error.message, "failed to release follow-up lease after submit failure");
+                    }
+                }
+                state.leases.remove(&lease.lease_id);
+            }
             if let Some(entry) = state.controls.get_mut(&control.control_id) {
                 entry.status = "rejected".into();
                 entry.updated_at = now();
@@ -4290,6 +4450,79 @@ fn finish(
     answer: Option<String>,
     err: Option<AgentError>,
 ) -> Result<(), AgentError> {
+    finish_with_precomputed(inner, state, task_id, status, answer, err, None)
+}
+
+/// Compute the task's workspace changes outside the global state lock so a
+/// large repository diff cannot stall unrelated IPC calls. Baseline removal is
+/// still performed atomically by `finish_with_precomputed`.
+fn precompute_changes(
+    weak: &Weak<Inner>,
+    task_id: &str,
+) -> Option<crate::agent_gateway::protocol::ChangesReport> {
+    let inner = weak.upgrade()?;
+    precompute_changes_for(&inner, task_id)
+}
+
+fn precompute_changes_for(
+    inner: &Arc<Inner>,
+    task_id: &str,
+) -> Option<crate::agent_gateway::protocol::ChangesReport> {
+    let (baseline, cwd, base_commit, started_at) = {
+        let state = inner.state.lock().unwrap();
+        let record = state.tasks.get(task_id)?;
+        if record.changes.is_some() || record.workspace_id.is_none() {
+            return None;
+        }
+        let cwd = state
+            .sessions
+            .get(&record.session_id)
+            .map(|session| session.record.cwd.clone())?;
+        if !cwd.is_dir() {
+            return None;
+        }
+        (
+            state.baselines.get(task_id).cloned(),
+            cwd,
+            record.base_commit.clone(),
+            record.started_at.clone(),
+        )
+    };
+    match baseline {
+        Some(baseline) => Some(workspace::compute_changes(&baseline, &cwd)),
+        // 任务从未开始（如排队中被取消）：没有任务产生的修改，不能拿
+        // base commit 去猜，否则会把工作区原有未提交修改算成该任务产出。
+        None if started_at.is_none() => None,
+        None => base_commit.map(|base| {
+            let identity = workspace::detect_identity(&cwd);
+            let mut fallback = workspace::WorkspaceBaseline {
+                identity,
+                git_dirty: Default::default(),
+                git_untracked: Default::default(),
+                untracked_baseline: Default::default(),
+                file_snapshot: Default::default(),
+                snapshot_note: None,
+            };
+            fallback.identity.base_commit = Some(base);
+            let mut report = workspace::compute_changes(&fallback, &cwd);
+            report.note = Some(
+                "workspace baseline hashes were unavailable (service restart); diff is relative to the base commit and may include pre-existing uncommitted changes"
+                    .into(),
+            );
+            report
+        }),
+    }
+}
+
+fn finish_with_precomputed(
+    inner: &Inner,
+    state: &mut State,
+    task_id: &str,
+    status: TaskState,
+    answer: Option<String>,
+    err: Option<AgentError>,
+    precomputed: Option<crate::agent_gateway::protocol::ChangesReport>,
+) -> Result<(), AgentError> {
     let store = inner.store.as_ref();
     let mut record = state.tasks[task_id].clone();
     if record.state.is_terminal() {
@@ -4297,17 +4530,17 @@ fn finish(
     }
     // R1：终态前采集任务期间的真实工作区修改（含取消/失败时保留已产生的修改证据）。
     if record.changes.is_none() && record.workspace_id.is_some() {
-        let session_cwd = state
-            .sessions
-            .get(&record.session_id)
-            .map(|session| session.record.cwd.clone());
-        if let Some(cwd) = session_cwd {
-            if cwd.is_dir() {
-                let baseline = state.baselines.remove(task_id);
-                let report = match baseline {
+        let baseline = state.baselines.remove(task_id);
+        let report = if let Some(report) = precomputed {
+            Some(report)
+        } else {
+            let session_cwd = state
+                .sessions
+                .get(&record.session_id)
+                .map(|session| session.record.cwd.clone());
+            if let Some(cwd) = session_cwd.filter(|cwd| cwd.is_dir()) {
+                match baseline {
                     Some(baseline) => Some(workspace::compute_changes(&baseline, &cwd)),
-                    // 任务从未开始（如排队中被取消）：没有任务产生的修改，不能拿
-                    // base commit 去猜，否则会把工作区原有未提交修改算成该任务产出。
                     None if record.started_at.is_none() => None,
                     None => {
                         // 重启后基线哈希不可用：以 base commit 为基准差分，并明确标注。
@@ -4330,10 +4563,12 @@ fn finish(
                             report
                         })
                     }
-                };
-                record.changes = report;
+                }
+            } else {
+                None
             }
-        }
+        };
+        record.changes = report;
     }
     record.state = status;
     record.final_answer = answer;
@@ -4432,6 +4667,74 @@ fn finish(
         );
     }
     if matches!(final_state, TaskState::Cancelled | TaskState::Interrupted) {
+        // Propagate a parent cancellation/interruption to descendants that were
+        // inserted after the initial cancel BFS snapshot (closing the race with
+        // concurrent submissions) and interrupt any already-running child turn.
+        let mut descendants: Vec<String> = Vec::new();
+        loop {
+            let mut added = false;
+            for task in state.tasks.values() {
+                let child = task.parent_task_id.as_ref().is_some_and(|parent| {
+                    parent == task_id || descendants.iter().any(|id| id == parent)
+                });
+                if child && task.task_id != task_id && !descendants.contains(&task.task_id) {
+                    descendants.push(task.task_id.clone());
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        let mut child_interrupts: Vec<(Arc<dyn AgentAdapter>, String, String)> = Vec::new();
+        for id in descendants {
+            let Some(task) = state.tasks.get(&id).cloned() else {
+                continue;
+            };
+            if task.state.is_terminal() {
+                continue;
+            }
+            if !task.cancel_requested {
+                let mut updated = task.clone();
+                updated.cancel_requested = true;
+                let _ = inner.store.update_task(&updated);
+                state.tasks.insert(id.clone(), updated.clone());
+            }
+            let pending: Vec<String> = state
+                .approvals
+                .values()
+                .filter(|approval| approval.task_id == id && approval.status.is_pending())
+                .map(|approval| approval.approval_id.clone())
+                .collect();
+            for approval_id in pending {
+                if let Some(mut approval) = state.approvals.get(&approval_id).cloned() {
+                    approval.status = ApprovalStatus::Cancelled;
+                    approval.decided_at = Some(now());
+                    approval.decided_by = Some("system".into());
+                    let _ = inner.store.save_approval(&approval);
+                    state.approvals.insert(approval_id, approval);
+                }
+            }
+            let live = state
+                .adapter_turns
+                .get(&id)
+                .cloned()
+                .or_else(|| task.thread_id.clone().zip(task.turn_id.clone()));
+            if let Some((thread, turn)) = live {
+                if let Some(adapter) = state
+                    .sessions
+                    .get(&task.session_id)
+                    .and_then(|session| session.adapter.clone())
+                {
+                    child_interrupts.push((adapter, thread, turn));
+                }
+            }
+        }
+        for (adapter, thread, turn) in child_interrupts {
+            tokio::spawn(async move {
+                let _ = adapter.interrupt(&thread, &turn).await;
+            });
+        }
         let queued: Vec<ControlRecord> = state
             .controls
             .values()
@@ -4537,12 +4840,17 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
                     .tasks
                     .values()
                     .filter(|t| {
-                        matches!(t.state, TaskState::Running | TaskState::WaitingApproval)
+                        (matches!(t.state, TaskState::Running | TaskState::WaitingApproval)
+                            || state.initializing.contains(&t.task_id))
                             && t.task_id != task_id
                             && !ancestors.contains(&t.task_id)
                     })
                     .count() as u32;
                 if running_others < policy::max_concurrent_runs() {
+                    // Reserve the slot in the same lock so a submission storm
+                    // cannot all observe "below limit" before any worker marks
+                    // itself initializing.
+                    state.initializing.insert(task_id.clone());
                     SlotDecision::Admit
                 } else {
                     SlotDecision::Wait
@@ -4573,6 +4881,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             return;
         };
         if state.closed || task.state.is_terminal() {
+            state.initializing.remove(&task_id);
             return;
         }
         state.initializing.insert(task_id.clone());
@@ -4581,6 +4890,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             .get(&task.session_id)
             .map(|s| s.record.clone())
         else {
+            state.initializing.remove(&task_id);
             return;
         };
         let canonical = inner
@@ -4703,6 +5013,7 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
                     .push_str(&format!("; cleanup failed: {}", cleanup_error));
             }
         }
+        let precomputed = precompute_changes(&weak, &task_id);
         with_state(&weak, |inner, state| {
             let requested = state
                 .tasks
@@ -4728,7 +5039,9 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             } else {
                 Some(err)
             };
-            if let Err(e) = finish(inner, state, &task_id, status, None, err) {
+            if let Err(e) =
+                finish_with_precomputed(inner, state, &task_id, status, None, err, precomputed)
+            {
                 tracing::error!(task = %task_id, error = %e, "agent task terminal state could not be persisted");
             }
         });
@@ -4857,6 +5170,30 @@ async fn execute(
     })
     .unwrap_or(Ok(false))?;
     if !proceed {
+        // A cancel/close that landed during thread initialization finishes the
+        // task here; the freshly connected adapter must be closed and detached
+        // from the session instead of staying alive as an idle provider process.
+        let cleanup = tokio::time::timeout(Duration::from_secs(10), adapter.shutdown())
+            .await
+            .unwrap_or_else(|_| Err(AgentError::timeout("adapter cleanup timed out")));
+        with_state(weak, |_, state| {
+            let session_id = state.tasks[task_id].session_id.clone();
+            if let Some(session) = state.sessions.get_mut(&session_id) {
+                if session
+                    .adapter
+                    .as_ref()
+                    .is_some_and(|cached| Arc::ptr_eq(cached, &adapter))
+                {
+                    session.adapter = None;
+                }
+                if let Err(error) = &cleanup {
+                    session.cleanup_error = Some(error.clone());
+                }
+            }
+        });
+        if let Err(error) = cleanup {
+            tracing::warn!(task = %task_id, error = %error.message, "adapter cleanup after initialization cancel failed");
+        }
         return Ok(());
     }
     update_identity_from_adapter(weak, task_id, &adapter).await;
@@ -5030,8 +5367,17 @@ async fn execute(
                         session.adapter = None;
                     }
                 });
+                let precomputed = precompute_changes(weak, task_id);
                 with_state(weak, |inner, state| {
-                    finish(inner, state, task_id, status, final_answer, err)
+                    finish_with_precomputed(
+                        inner,
+                        state,
+                        task_id,
+                        status,
+                        final_answer,
+                        err,
+                        precomputed,
+                    )
                 })
                 .transpose()?;
                 return Ok(());
@@ -5664,6 +6010,11 @@ mod tests {
         f.release.notify_one();
         assert_eq!(terminal(&s, &a.task_id).await.state, TaskState::Cancelled);
         assert!(!f.fake.calls.lock().unwrap().contains(&"turn".into()));
+        assert_eq!(
+            f.fake.shutdowns.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "cancelling during initialization must close the connected adapter"
+        );
         s.shutdown().await.unwrap();
     }
 
@@ -7099,6 +7450,125 @@ mod tests {
         let done = terminal(&s, &follow.task_id).await;
         assert_eq!(done.state, TaskState::Completed);
         assert_eq!(done.session_id, first.session_id);
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn steer_rejects_request_id_explicitly_instead_of_silently_ignoring_it() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let first = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "main task".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &first.task_id).await;
+        let err = s
+            .steer(
+                SteerRequest {
+                    task_id: first.task_id.clone(),
+                    prompt: "extra".into(),
+                    mode: SteerMode::Auto,
+                    request_id: Some("steer-id-1".into()),
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidRequest, "{}", err.message);
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("done"));
+        let _ = terminal(&s, &first.task_id).await;
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn request_id_is_scoped_to_caller_and_replays_the_canonical_agent() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let parent_a = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "parent a".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let parent_b = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "parent b".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &parent_a.task_id).await;
+        running(&s, &parent_b.task_id).await;
+        let token_a = "caller-a-token".to_string();
+        let token_b = "caller-b-token".to_string();
+        {
+            let mut state = s.inner.state.lock().unwrap();
+            state
+                .caller_tokens
+                .insert(parent_a.task_id.clone(), token_a.clone());
+            state
+                .caller_tokens
+                .insert(parent_b.task_id.clone(), token_b.clone());
+        }
+        let auth_a = CallerAuth {
+            task_id: parent_a.task_id.clone(),
+            token: token_a,
+        };
+        let auth_b = CallerAuth {
+            task_id: parent_b.task_id.clone(),
+            token: token_b,
+        };
+        let child_request = RunRequest {
+            agent: "test".into(),
+            cwd: dir.path().to_path_buf(),
+            prompt: "shared child".into(),
+            request_id: Some("shared-req-id".into()),
+            ..Default::default()
+        };
+        let child = s
+            .run_with_caller(child_request.clone(), Some(auth_a.clone()))
+            .unwrap();
+        running(&s, &child.task_id).await;
+        // Reusing the same request_id from a different caller must conflict,
+        // not return the other caller's task/session.
+        let conflict = s
+            .run_with_caller(child_request.clone(), Some(auth_b.clone()))
+            .unwrap_err();
+        assert_eq!(conflict.code, ErrorCode::IdempotencyConflict);
+        // Same caller replay returns the original submission with the stored
+        // canonical agent id (never an empty string).
+        let replay = s
+            .run_with_caller(child_request.clone(), Some(auth_a.clone()))
+            .unwrap();
+        assert_eq!(replay.task_id, child.task_id);
+        assert_eq!(replay.session_id, child.session_id);
+        assert_eq!(replay.agent, "test");
+        f.adapters.lock().unwrap()[2].finish(TurnOutcome::Completed, Some("child done"));
+        let _ = terminal(&s, &child.task_id).await;
+        let continue_request = ContinueRequest {
+            session_id: child.session_id.clone(),
+            prompt: "continue child".into(),
+            request_id: Some("continue-req-id".into()),
+            ..Default::default()
+        };
+        let next = s.continue_session(continue_request.clone()).unwrap();
+        running(&s, &next.task_id).await;
+        let cont_replay = s.continue_session(continue_request).unwrap();
+        assert_eq!(cont_replay.task_id, next.task_id);
+        assert_eq!(cont_replay.agent, "test");
+        f.adapters.lock().unwrap()[3].finish(TurnOutcome::Completed, Some("continued"));
+        let _ = terminal(&s, &next.task_id).await;
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("a"));
+        f.adapters.lock().unwrap()[1].finish(TurnOutcome::Completed, Some("b"));
+        let _ = terminal(&s, &parent_a.task_id).await;
+        let _ = terminal(&s, &parent_b.task_id).await;
         s.shutdown().await.unwrap();
     }
 
