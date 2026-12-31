@@ -9,8 +9,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::inventory::{
-    walk_inventory_serial, EntryKind, InventoryEntry, InventoryErrorKind, InventorySink,
-    SerialInventoryOptions,
+    walk_inventory, walk_inventory_serial, EntryKind, InventoryEntry, InventoryErrorKind,
+    InventoryOptions, InventorySink, SerialInventoryOptions,
 };
 use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_nlink};
 
@@ -92,13 +92,29 @@ pub fn summarize_dir(path: &Path, skip: &dyn Fn(&Path) -> bool) -> DirSummary {
 /// Fast path when no path exclusion filter is needed (skips per-entry path
 /// construction). Same semantics as `summarize_dir_cancellable` with `|_| false`.
 pub fn summarize_dir_fast(path: &Path) -> DirSummary {
-    summarize_dir_cancellable_fast(path, None)
+    // No cancellation callback -> safe to use bounded parallel workers.
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(4))
+        .unwrap_or(1)
+        .max(1);
+    let opts = InventoryOptions {
+        root: path,
+        concurrency: workers,
+        same_device: true,
+        skip: None,
+        cancel: None,
+        disable_dataless_materialization: true,
+    };
+    walk_inventory::<AccountingSink>(&opts).sink.into_summary()
 }
 
 pub fn summarize_dir_cancellable_fast(
     path: &Path,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> DirSummary {
+    if cancel.is_none() {
+        return summarize_dir_fast(path);
+    }
     let opts = SerialInventoryOptions {
         root: path,
         same_device: true,
@@ -157,17 +173,14 @@ impl AccountingSink {
         let hardlinks_deduped = self
             .multi_occurrences
             .saturating_sub(self.multi.len() as u64);
-        let mut acc = SizeAccumulator::new();
-        acc.summary = SizeSummary {
-            allocated_bytes: allocated,
-            logical_bytes: logical,
-            files,
-            symlinks: self.symlinks,
-            hardlinks_deduped,
-        };
-        let _ = &mut acc;
         DirSummary {
-            size: acc.summary,
+            size: SizeSummary {
+                allocated_bytes: allocated,
+                logical_bytes: logical,
+                files,
+                symlinks: self.symlinks,
+                hardlinks_deduped,
+            },
             newest_mtime_ms: self.newest_mtime_ms,
             newest_source_mtime_ms: None,
             error: self.error.take(),
