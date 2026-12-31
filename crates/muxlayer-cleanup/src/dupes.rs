@@ -92,6 +92,11 @@ pub struct DupCopy {
     pub mtime_ms: i64,
     pub identity: FileIdentity,
     pub warning_tags: Vec<String>,
+    /// Other paths (inside the scan) that are hard links to the same file
+    /// object. The object is represented once in the group; these aliases are
+    /// not independent copies and do not add reclaimable space.
+    #[serde(default)]
+    pub hardlink_paths: Vec<String>,
     pub selectable: bool,
     pub recommended_keep: bool,
 }
@@ -786,6 +791,16 @@ fn analyze_duplicates(
             .iter()
             .map(|&idx| {
                 let c = &candidates[idx];
+                let hardlink_paths = hardlinks
+                    .get(&(c.identity.dev, c.identity.ino))
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .filter(|(p, _, _)| p != &c.path_str)
+                            .map(|(p, _, _)| p.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 DupCopy {
                     path: c.path_str.clone(),
                     name: c.name.clone(),
@@ -795,6 +810,7 @@ fn analyze_duplicates(
                     mtime_ms: c.mtime_ms,
                     identity: c.identity.clone(),
                     warning_tags: c.warning_tags.clone(),
+                    hardlink_paths,
                     selectable: true,
                     recommended_keep: false,
                 }
@@ -815,6 +831,9 @@ fn analyze_duplicates(
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != keep_index)
+            // A copy that still has other hard links only frees space when the
+            // last link is removed; keep the estimate conservative.
+            .filter(|(_, c)| c.identity.nlink <= 1)
             .map(|(_, c)| c.allocated_bytes)
             .sum();
         groups.push(DupGroup {
@@ -1112,15 +1131,18 @@ fn enumerate_candidates(
                 }
                 let nlink = meta.nlink();
                 if nlink > 1 {
-                    hardlinks
-                        .entry((meta.dev(), meta.ino()))
-                        .or_default()
-                        .push((
-                            path.to_string_lossy().into_owned(),
-                            size,
-                            meta.blocks().saturating_mul(512),
-                        ));
-                    continue;
+                    let key = (meta.dev(), meta.ino());
+                    let first_link = !hardlinks.contains_key(&key);
+                    hardlinks.entry(key).or_default().push((
+                        path.to_string_lossy().into_owned(),
+                        size,
+                        meta.blocks().saturating_mul(512),
+                    ));
+                    // One representative per file object participates in content
+                    // comparison; extra hard links are aliases, not copies.
+                    if !first_link {
+                        continue;
+                    }
                 }
                 if candidates.len() >= max_candidates {
                     *truncated = true;
@@ -1418,12 +1440,16 @@ pub fn scan_duplicates_from_snapshot(
             continue;
         }
         if sf.nlink > 1 {
-            hardlinks.entry((sf.dev, sf.ino)).or_default().push((
+            let key = (sf.dev, sf.ino);
+            let first_link = !hardlinks.contains_key(&key);
+            hardlinks.entry(key).or_default().push((
                 path.to_string_lossy().into_owned(),
                 sf.size,
                 sf.allocated,
             ));
-            continue;
+            if !first_link {
+                continue;
+            }
         }
         if candidates.len() >= max_candidates {
             truncated = true;

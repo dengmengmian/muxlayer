@@ -259,6 +259,16 @@ export function DuplicatesPage() {
                       >
                         {copy.dir}
                       </div>
+                      {copy.hardlinkPaths && copy.hardlinkPaths.length > 0 ? (
+                        <div
+                          className="mt-0.5 truncate text-[11px] text-text-secondary"
+                          title={copy.hardlinkPaths.join("\n")}
+                        >
+                          {t("cleanup.r8.dupes.hardlinkAliases", {
+                            n: copy.hardlinkPaths.length,
+                          })}
+                        </div>
+                      ) : null}
                       {copy.warningTags.length > 0 ? (
                         <div className="mt-0.5 text-[11px] text-warning">
                           {copy.warningTags

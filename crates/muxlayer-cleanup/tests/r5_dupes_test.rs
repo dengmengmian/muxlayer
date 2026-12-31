@@ -431,3 +431,66 @@ fn nested_roots_do_not_duplicate_candidates_or_inflate_reclaimable() {
     );
     assert!(group.reclaimable_estimated_bytes <= 100_000);
 }
+
+#[test]
+fn hardlinked_object_grouped_with_independent_content_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = canon(tmp.path());
+    let work = root.join("work");
+    let data = pattern(70_000, 91);
+    write(&work.join("a/orig.bin"), &data);
+    write(&work.join("c/copy.bin"), &data);
+    fs::create_dir_all(work.join("b")).unwrap();
+    fs::hard_link(work.join("a/orig.bin"), work.join("b/alias.bin")).unwrap();
+    let policy = ProtectionPolicy::new(&[], &[]);
+    let opts = DupScanOptions {
+        roots: vec![work.to_string_lossy().into_owned()],
+        min_size_bytes: 0,
+        ..Default::default()
+    };
+    let res = scan_duplicates(&opts, Some(&root), &policy, &|| false, &|_| {});
+    let group = res
+        .groups
+        .iter()
+        .find(|g| {
+            g.copies.iter().any(|c| {
+                c.path.ends_with("orig.bin")
+                    || c.hardlink_paths.iter().any(|p| p.ends_with("orig.bin"))
+            })
+        })
+        .expect("hardlinked object must still form a duplicate group with independent copy");
+    assert_eq!(
+        group.copies.len(),
+        2,
+        "hardlink alias must not be counted as an independent copy: {:?}",
+        group.copies.iter().map(|c| &c.path).collect::<Vec<_>>()
+    );
+    assert!(
+        group.copies.iter().any(|c| c.path.ends_with("alias.bin")
+            && c.hardlink_paths.iter().any(|p| p.ends_with("orig.bin"))
+            || c.path.ends_with("orig.bin")
+                && c.hardlink_paths.iter().any(|p| p.ends_with("alias.bin"))),
+        "group must expose hardlink relationship: {:?}",
+        group
+            .copies
+            .iter()
+            .map(|c| (&c.path, &c.hardlink_paths))
+            .collect::<Vec<_>>()
+    );
+    let expected_reclaim: u64 = group
+        .copies
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != group.keep_index)
+        .filter(|(_, c)| c.identity.nlink <= 1)
+        .map(|(_, c)| c.allocated_bytes)
+        .sum();
+    assert_eq!(group.reclaimable_estimated_bytes, expected_reclaim);
+    assert_eq!(res.duplicate_file_count, 2);
+    // The two aliases still appear in the hardlink explanation group.
+    assert!(res
+        .hardlink_groups
+        .iter()
+        .any(|h| h.paths.iter().any(|p| p.ends_with("orig.bin"))
+            && h.paths.iter().any(|p| p.ends_with("alias.bin"))));
+}
