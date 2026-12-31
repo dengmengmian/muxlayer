@@ -31,6 +31,11 @@
 | R9-025 | 空间统计字段语义混叠 | PARTIAL | `protected_bytes` 不再从 build 中扣减依赖域可清理值；其余 Accounting 字段/置信度未统一 |
 | R9-026 | 全量 JSON、IPC 和轮询 | NOT_EXECUTED | — |
 | R9-027 | 测试环境依赖和 Windows CI | PARTIAL | 测试 cargo 命令显式禁用 `rustc-wrapper`、启用增量；r21 动态选择已验证工具链；pnpm 隔离环境缺 corepack 缓存显式 skip。本机无 1.94/1.95，多工具链实跑 skip；未新增 Windows CI |
+| R9-032 | Git tracked 检查在嵌套项目失效 | FIXED | 统一在项目目录执行 `git ls-files -z -- :(literal)node_modules`；仓库探测权限/IO 错误保守 Unknown；plan 阶段重新检查；新增 monorepo/中文空格/worktree/扫描后跟踪测试 |
+| R9-033 | 测试路径子串匹配 | FIXED | `contains("tracked")` 误匹配 `untracked`；改为精确路径比较；确认是 ecosystem 偶发失败根因 |
+| R9-034 | Cargo 多锁执行安全 | FIXED | 扫描保存全部锁身份；计划校验锁集合完全一致；执行按稳定顺序获取全部锁并拒绝锁集合变化；新增次锁占用/扫描后新增锁回归测试 |
+| R9-035 | 高负载偶发测试失败 | PARTIAL | ecosystem 根因已修复；r21 失败经 15 次单测+10 次整 binary+高负载全量均未复现，补强诊断与显式增量环境 |
+| R9-036 | 测试跳过与通过证据 | PARTIAL | 报告区分实际通过断言与环境 skip；pnpm/1.94/1.95 仍未实际验证 |
 | R9-028 | 启动项只读安全边界 | UNCHANGED | 未修改启动项能力，保持只读 |
 | R9-029 | 智能扫描重复遍历、条目膨胀 | NOT_EXECUTED | — |
 | R9-030 | Library/隐藏目录粗粒度排除导致漏扫 | NOT_EXECUTED | — |

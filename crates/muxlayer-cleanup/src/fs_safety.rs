@@ -124,8 +124,23 @@ mod stub {
         None
     }
 
+    pub fn existing_cargo_lock_paths(_dir: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     pub fn read_lock_identity(_lock_path: &Path) -> Option<FileIdentity> {
         None
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum CargoLockState {
+        Idle(Vec<(PathBuf, FileIdentity)>),
+        Building,
+        Unknown(String),
+    }
+
+    pub fn probe_cargo_locks(_profile_dir: &Path) -> CargoLockState {
+        CargoLockState::Unknown("当前平台尚未支持构建锁探测".to_string())
     }
 
     pub fn probe_lock(_profile_dir: &Path) -> LockState {

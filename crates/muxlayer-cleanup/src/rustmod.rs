@@ -19,8 +19,8 @@ use std::time::Duration;
 use crate::accounting::{stat_file, summarize_dir, SizeSummary};
 use crate::ecosystem::asset_stable_id;
 use crate::fs_safety::{
-    cargo_lock_path, is_valid_crate_unit_name, is_valid_session_name, probe_lock, unit_snapshot,
-    LockState,
+    cargo_lock_path, is_valid_crate_unit_name, is_valid_session_name, probe_cargo_locks,
+    unit_snapshot, CargoLockState,
 };
 use crate::platform::{meta_dev, meta_ino, meta_mtime_ms, os_bytes};
 use crate::proc::{run_command_cancellable, CmdOutput};
@@ -1363,21 +1363,46 @@ pub fn analyze_rust(
         if ctx.cancel.map(|f| f()).unwrap_or(false) {
             break;
         }
-        let build_probe = probe_lock(&p.build_profile);
-        let (build_state, build_identity) = match &build_probe {
-            LockState::Idle(id) => (BuildState::Idle, Some(id.clone())),
-            LockState::Building => (BuildState::Building, None),
-            LockState::Unknown(_) => (BuildState::Unknown, None),
+        let build_probe = probe_cargo_locks(&p.build_profile);
+        let (build_state, build_lock_snapshots) = match &build_probe {
+            CargoLockState::Idle(locks) => (
+                BuildState::Idle,
+                locks
+                    .iter()
+                    .map(|(path, id)| LockSnapshot {
+                        path: display_path(path),
+                        identity: id.clone(),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            CargoLockState::Building => (BuildState::Building, Vec::new()),
+            CargoLockState::Unknown(_) => (BuildState::Unknown, Vec::new()),
         };
-        let (target_state, target_identity) = if same_dir {
-            (build_state, None)
+        let build_identity = build_lock_snapshots.first().map(|l| l.identity.clone());
+        let (target_state, target_lock_snapshots) = if same_dir {
+            (build_state, Vec::new())
         } else {
-            match probe_lock(&p.target_profile) {
-                LockState::Idle(id) => (BuildState::Idle, Some(id)),
-                LockState::Building => (BuildState::Building, None),
-                LockState::Unknown(_) => (BuildState::Unknown, None),
+            match probe_cargo_locks(&p.target_profile) {
+                CargoLockState::Idle(locks) => (
+                    BuildState::Idle,
+                    locks
+                        .iter()
+                        .map(|(path, id)| LockSnapshot {
+                            path: display_path(path),
+                            identity: id.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                CargoLockState::Building => (BuildState::Building, Vec::new()),
+                CargoLockState::Unknown(_) => (BuildState::Unknown, Vec::new()),
             }
         };
+        let target_identity = target_lock_snapshots.first().map(|l| l.identity.clone());
+        let all_lock_snapshots: Vec<LockSnapshot> = build_lock_snapshots
+            .iter()
+            .chain(target_lock_snapshots.iter())
+            .cloned()
+            .collect();
         let profile_state =
             if build_state == BuildState::Building || target_state == BuildState::Building {
                 BuildState::Building
@@ -1754,6 +1779,7 @@ pub fn analyze_rust(
                                                         identity: build_id.clone(),
                                                     },
                                                     target_lock: target_lock_snapshot,
+                                                    locks: all_lock_snapshots.clone(),
                                                     allocated_bytes: snapshot.allocated_bytes,
                                                     reclaimable_bytes: reclaimable,
                                                     shared_hardlink_bytes: snapshot
@@ -2194,6 +2220,7 @@ pub fn analyze_rust(
                                     identity: id,
                                 })
                             },
+                            locks: all_lock_snapshots.clone(),
                             cargo_version: Some(effective_version.clone()),
                             manifest_path: Some(display_path(&base.manifest_path)),
                             workspace_root: Some(display_path(&base.workspace_root)),
@@ -2302,6 +2329,7 @@ pub fn analyze_rust(
                                     identity: id,
                                 })
                             },
+                            locks: all_lock_snapshots.clone(),
                             cargo_version: Some(effective_version.clone()),
                             manifest_path: Some(display_path(&base.manifest_path)),
                             workspace_root: Some(display_path(&base.workspace_root)),

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ecosystem::{revalidate_asset_tree, validate_command_path, GlobalCacheEnv};
-use crate::fs_safety::{probe_lock, unit_snapshot, unit_snapshots_match, LockState};
+use crate::fs_safety::{probe_cargo_locks, unit_snapshot, unit_snapshots_match, CargoLockState};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
     display_path, is_verified_cargo_version, path_within_roots, probe_project_cancellable, RustBase,
@@ -163,69 +163,88 @@ fn metadata_check(
     )
 }
 
+/// Verify every Cargo lock file captured at scan time is still present with
+/// the same identity, no extra lock appeared, and none is held by a build.
+/// Lock files live in the build profile dir and/or target profile dir.
 fn lock_check_generic(
-    profile_dir: &Path,
+    locks: &[LockSnapshot],
     build_dir: &str,
     target_dir: &str,
-    lock: &LockSnapshot,
-    target_lock: &Option<LockSnapshot>,
 ) -> Result<(), PlanSkipReason> {
-    let lock_path = Path::new(&lock.path);
-    if lock_path.parent().map(display_path).as_deref() != Some(&display_path(profile_dir)) {
-        return Err(PlanSkipReason::new("DIR_CHANGED", "构建锁路径异常"));
+    if locks.is_empty() {
+        return Err(PlanSkipReason::new(
+            "BUILD_STATE_UNKNOWN",
+            "缺少 Cargo 构建锁快照",
+        ));
     }
-    match probe_lock(profile_dir) {
-        LockState::Idle(id) => {
-            if id.dev != lock.identity.dev || id.ino != lock.identity.ino {
+    let mut by_dir: std::collections::BTreeMap<String, Vec<&LockSnapshot>> =
+        std::collections::BTreeMap::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut has_build_lock = false;
+    let mut has_target_lock = false;
+    for lock in locks {
+        if !seen_paths.insert(lock.path.clone()) {
+            return Err(PlanSkipReason::new(
+                "BUILD_STATE_UNKNOWN",
+                "Cargo 构建锁快照重复",
+            ));
+        }
+        let path = Path::new(&lock.path);
+        let Some(parent) = path.parent() else {
+            return Err(PlanSkipReason::new("DIR_CHANGED", "构建锁路径异常"));
+        };
+        let parent_str = display_path(parent);
+        let under_build = parent_str != build_dir && path_within_roots(parent, &[PathBuf::from(build_dir)]);
+        let under_target =
+            parent_str != target_dir && path_within_roots(parent, &[PathBuf::from(target_dir)]);
+        if !under_build && !under_target {
+            return Err(PlanSkipReason::new("DIR_CHANGED", "构建锁路径异常"));
+        }
+        if under_build {
+            has_build_lock = true;
+        }
+        if under_target {
+            has_target_lock = true;
+        }
+        by_dir.entry(parent_str).or_default().push(lock);
+    }
+    if !has_build_lock || (build_dir != target_dir && !has_target_lock) {
+        return Err(PlanSkipReason::new(
+            "BUILD_STATE_UNKNOWN",
+            "构建锁快照不完整，无法确认构建状态",
+        ));
+    }
+    for (dir, expected) in by_dir {
+        match probe_cargo_locks(Path::new(&dir)) {
+            CargoLockState::Building => {
                 return Err(PlanSkipReason::new(
-                    "BUILD_STATE_UNKNOWN",
-                    "Cargo 构建锁已被替换，状态未知",
+                    "BUILD_IN_PROGRESS",
+                    "目标正在构建中",
                 ));
             }
-        }
-        LockState::Building => {
-            return Err(PlanSkipReason::new("BUILD_IN_PROGRESS", "目标正在构建中"));
-        }
-        LockState::Unknown(message) => {
-            return Err(PlanSkipReason::new(
-                "BUILD_STATE_UNKNOWN",
-                format!("无法确认构建状态：{message}"),
-            ));
-        }
-    }
-    if build_dir != target_dir {
-        let Some(target_lock) = target_lock else {
-            return Err(PlanSkipReason::new(
-                "BUILD_STATE_UNKNOWN",
-                "缺少目标目录构建锁快照，无法确认状态",
-            ));
-        };
-        let target_profile = Path::new(&target_lock.path)
-            .parent()
-            .map(display_path)
-            .unwrap_or_default();
-        if target_profile.is_empty()
-            || !Path::new(&target_profile).starts_with(display_path(Path::new(target_dir)))
-        {
-            return Err(PlanSkipReason::new("DIR_CHANGED", "目标目录构建锁路径异常"));
-        }
-        match probe_lock(Path::new(&target_profile)) {
-            LockState::Idle(id) => {
-                if id.dev != target_lock.identity.dev || id.ino != target_lock.identity.ino {
+            CargoLockState::Unknown(message) => {
+                return Err(PlanSkipReason::new(
+                    "BUILD_STATE_UNKNOWN",
+                    format!("无法确认构建状态：{message}"),
+                ));
+            }
+            CargoLockState::Idle(current) => {
+                let mut current_set: Vec<(String, crate::types::FileIdentity)> = current
+                    .into_iter()
+                    .map(|(p, id)| (display_path(&p), id))
+                    .collect();
+                current_set.sort_by(|a, b| a.0.cmp(&b.0));
+                let mut expected_set: Vec<(String, crate::types::FileIdentity)> = expected
+                    .into_iter()
+                    .map(|l| (l.path.clone(), l.identity.clone()))
+                    .collect();
+                expected_set.sort_by(|a, b| a.0.cmp(&b.0));
+                if current_set != expected_set {
                     return Err(PlanSkipReason::new(
                         "BUILD_STATE_UNKNOWN",
-                        "目标目录 Cargo 构建锁已被替换，状态未知",
+                        "Cargo 构建锁集合或文件身份已变化",
                     ));
                 }
-            }
-            LockState::Building => {
-                return Err(PlanSkipReason::new("BUILD_IN_PROGRESS", "目标正在构建中"));
-            }
-            LockState::Unknown(message) => {
-                return Err(PlanSkipReason::new(
-                    "BUILD_STATE_UNKNOWN",
-                    format!("无法确认目标目录构建状态：{message}"),
-                ));
             }
         }
     }
@@ -237,11 +256,9 @@ fn lock_check(candidate: &Candidate, expected_profile_dir: &str) -> Result<(), P
         return Err(PlanSkipReason::new("DIR_CHANGED", "Profile 目录不一致"));
     }
     lock_check_generic(
-        Path::new(&candidate.profile_dir),
+        &candidate.locks,
         &candidate.build_dir,
         &candidate.target_dir,
-        &candidate.lock,
-        &candidate.target_lock,
     )
 }
 
@@ -389,6 +406,29 @@ pub fn revalidate_asset(
             }
         }
     }
+    // Re-check Git tracking right before planning/execution for regenerable
+    // dependencies: a file can become tracked after the scan that produced the
+    // candidate.
+    if candidate.kind == "node_modules" {
+        if let Some(project_dir) = Path::new(&candidate.path).parent() {
+            match crate::ecosystem::node_modules_git_state(project_dir, opts.cancel) {
+                crate::ecosystem::NodeModulesGitState::Tracked => {
+                    return Err(PlanSkipReason::new(
+                        "PROTECTED",
+                        "node_modules 现已被 Git 跟踪，禁止清理",
+                    ));
+                }
+                crate::ecosystem::NodeModulesGitState::Unknown => {
+                    return Err(PlanSkipReason::new(
+                        "BUILD_STATE_UNKNOWN",
+                        "无法确认 node_modules 的 Git 跟踪状态",
+                    ));
+                }
+                crate::ecosystem::NodeModulesGitState::NotRepo
+                | crate::ecosystem::NodeModulesGitState::Untracked => {}
+            }
+        }
+    }
     revalidate_asset_tree(
         candidate,
         opts.policy,
@@ -471,19 +511,13 @@ fn rust_profile_asset_prechecks(
                 ));
             }
         }
-        let Some(lock) = &candidate.lock else {
+        if candidate.locks.is_empty() && candidate.lock.is_none() {
             return Err(PlanSkipReason::new(
                 "BUILD_STATE_UNKNOWN",
                 "缺少 Cargo 构建锁快照",
             ));
-        };
-        lock_check_generic(
-            profile_dir,
-            build_dir,
-            target_dir,
-            lock,
-            &candidate.target_lock,
-        )?;
+        }
+        lock_check_generic(&candidate.locks, build_dir, target_dir)?;
         Ok(())
     } else {
         Err(PlanSkipReason::new("PROTECTED", "资产类型不匹配"))

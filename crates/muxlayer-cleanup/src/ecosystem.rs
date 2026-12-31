@@ -710,6 +710,7 @@ fn make_tree_asset(
         evidence,
         lock: None,
         target_lock: None,
+        locks: Vec::new(),
         cargo_version: None,
         manifest_path: None,
         workspace_root: None,
@@ -736,34 +737,60 @@ fn exists_non_symlink_dir(path: &Path) -> Option<fs::Metadata> {
     }
 }
 
-/// Nearest ancestor containing a `.git` entry (dir or worktree file).
-fn git_root_for(dir: &Path) -> Option<PathBuf> {
-    let mut cur = Some(dir);
-    while let Some(p) = cur {
-        if fs::symlink_metadata(p.join(".git")).is_ok() {
-            return Some(p.to_path_buf());
-        }
-        cur = p.parent();
-    }
-    None
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeModulesGitState {
+    NotRepo,
+    Untracked,
+    Tracked,
+    Unknown,
 }
 
-/// `Some(true)` when Git tracks at least one path under `rel` in a repo;
-/// `Some(false)` when the repo was checked and nothing is tracked; `None`
-/// when the check could not be completed (timeout/error) — callers must treat
-/// that conservatively, never as "untracked".
-fn git_tracked_under(
-    dir: &Path,
-    rel: &str,
+/// Resolve whether Git tracks `node_modules` relative to `project_dir`.
+///
+/// The Git command runs with `project_dir` as cwd and a fixed literal pathspec
+/// `node_modules`, so nested repositories, monorepo packages, worktrees
+/// (`.git` file) and submodules all use the same relative base. Repository
+/// presence is probed up the ancestor chain; permission/IO errors while
+/// probing are reported as `Unknown` (callers protect conservatively).
+pub(crate) fn node_modules_git_state(
+    project_dir: &Path,
     cancel: Option<&dyn Fn() -> bool>,
-) -> Option<bool> {
+) -> NodeModulesGitState {
+    let mut cur = Some(project_dir);
+    let mut found_repo = false;
+    while let Some(p) = cur {
+        match fs::symlink_metadata(p.join(".git")) {
+            Ok(_) => {
+                found_repo = true;
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cur = p.parent();
+            }
+            Err(_) => return NodeModulesGitState::Unknown,
+        }
+    }
+    if !found_repo {
+        return NodeModulesGitState::NotRepo;
+    }
     let no_cancel = || false;
     let cancel_fn: &dyn Fn() -> bool = match cancel {
         Some(f) => f,
         None => &no_cancel,
     };
-    let out = crate::worktree::git_ok_cancel(&["ls-files", "-z", "--", rel], dir, cancel_fn)?;
-    Some(!out.split('\0').all(|entry| entry.is_empty()))
+    let out = match crate::worktree::git_ok_cancel(
+        &["ls-files", "-z", "--", ":(literal)node_modules"],
+        project_dir,
+        cancel_fn,
+    ) {
+        Some(out) => out,
+        None => return NodeModulesGitState::Unknown,
+    };
+    if out.split('\0').all(|entry| entry.is_empty()) {
+        NodeModulesGitState::Untracked
+    } else {
+        NodeModulesGitState::Tracked
+    }
 }
 
 fn has_any_file(dir: &Path, names: &[&str]) -> bool {
@@ -905,20 +932,14 @@ pub fn analyze_project_assets(
             if !project_dir.join("package.json").exists() {
                 extra.push("未发现 package.json，无法确认依赖归属".to_string());
             }
-            if let Some(git_root) = git_root_for(project_dir) {
-                let rel = nm
-                    .strip_prefix(&git_root)
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_else(|_| "node_modules".to_string());
-                match git_tracked_under(project_dir, &rel, cancel) {
-                    Some(true) => extra.push(
-                        "node_modules 包含 Git 跟踪文件，不能按可重建依赖清理".to_string(),
-                    ),
-                    Some(false) => {}
-                    None => extra.push(
-                        "无法确认 node_modules 的 Git 跟踪状态，保守保护".to_string(),
-                    ),
-                }
+            match node_modules_git_state(project_dir, cancel) {
+                NodeModulesGitState::Tracked => extra.push(
+                    "node_modules 包含 Git 跟踪文件，不能按可重建依赖清理".to_string(),
+                ),
+                NodeModulesGitState::Unknown => extra.push(
+                    "无法确认 node_modules 的 Git 跟踪状态，保守保护".to_string(),
+                ),
+                NodeModulesGitState::NotRepo | NodeModulesGitState::Untracked => {}
             }
             if !has_any_file(
                 project_dir,
@@ -1404,6 +1425,7 @@ fn global_asset(
         evidence: vec!["全局缓存路径由受控探测解析".to_string()],
         lock: None,
         target_lock: None,
+        locks: Vec::new(),
         cargo_version: None,
         manifest_path: None,
         workspace_root: None,

@@ -234,6 +234,11 @@ pub struct Candidate {
     pub snapshot: UnitSnapshot,
     pub lock: LockSnapshot,
     pub target_lock: Option<LockSnapshot>,
+    /// Every Cargo lock file observed for this build/target profile at scan
+    /// time (default layout can expose three). All must stay idle and
+    /// unchanged, and all are acquired during execution.
+    #[serde(default)]
+    pub locks: Vec<LockSnapshot>,
     pub allocated_bytes: u64,
     pub reclaimable_bytes: u64,
     pub shared_hardlink_bytes: u64,
@@ -391,6 +396,9 @@ pub struct AssetCandidate {
     pub lock: Option<LockSnapshot>,
     #[serde(default)]
     pub target_lock: Option<LockSnapshot>,
+    /// All Cargo locks observed at scan time (build + target profile dirs).
+    #[serde(default)]
+    pub locks: Vec<LockSnapshot>,
     #[serde(default)]
     pub cargo_version: Option<String>,
     #[serde(default)]

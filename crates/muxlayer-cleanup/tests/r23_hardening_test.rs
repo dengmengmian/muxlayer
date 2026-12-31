@@ -116,6 +116,7 @@ fn candidate_for_go(cache: &Path) -> AssetCandidate {
         evidence: Vec::new(),
         lock: None,
         target_lock: None,
+        locks: Vec::new(),
         cargo_version: None,
         manifest_path: None,
         workspace_root: None,
