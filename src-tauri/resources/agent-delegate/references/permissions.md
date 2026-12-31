@@ -41,9 +41,13 @@ Enforcement is reported by `write_enforcement`:
 
 Read-only boundary: write tools/commands are disabled structurally (CLI flags /
 sandbox / protocol denial), not by prompt. Read isolation is not uniform: on
-macOS Claude Code and Pi deny common credential dirs and the Gateway token file
-but can read other user files outside cwd; Codex/CLI read policy follows their
-own sandbox and CodeLeveler reads are governed by its permission fence.
+macOS Claude Code and Pi deny the Gateway token file and a short credential
+blacklist (`.ssh`, `.aws`, `.gnupg`, `.kube`, `.netrc`) but can read other user
+files outside cwd (macOS Keychain, `~/.git-credentials`, `~/.config/gcloud`,
+`~/.docker`, etc. are not denied); Codex/CLI read policy follows its own
+sandbox; CodeLeveler's `request-approval` fence governs writes, not reads—its
+read tools and broad shell can access files outside the workspace within the
+user's OS permissions.
 Network: Claude Code and Pi do not isolate the network of their command tools
 (model API and commands share one process); do not claim network denial for
 them. Use Codex or CodeLeveler when network denial is required.

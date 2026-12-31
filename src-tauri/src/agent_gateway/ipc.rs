@@ -639,10 +639,16 @@ fn is_internal_task_peer(peer_pid: i32) -> bool {
         }
         match process_ppid(current) {
             Some(parent) if parent > 1 && parent != current => current = parent,
-            _ => return false,
+            // Reaching PID 1 means the peer is outside the service tree (the
+            // user's own launchd-rooted process); an unreadable ppid or a
+            // deeper-than-expected chain fails closed instead of granting
+            // user-level service-token authority.
+            Some(parent) if parent == 1 => return false,
+            Some(_) => return false,
+            None => return true,
         }
     }
-    false
+    true
 }
 
 async fn dispatch(

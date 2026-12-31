@@ -93,6 +93,8 @@ progress_events = [
   "session_interrupted",
   "steer_queued",
   "steer_delivered",
+  "steer_rejected",
+  "control_error",
   "cancel_accepted",
 ]
 

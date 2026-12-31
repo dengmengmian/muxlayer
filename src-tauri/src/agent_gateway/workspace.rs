@@ -1122,6 +1122,11 @@ fn push_diff_line(diff: &mut String, chunk: &str) {
     }
 }
 
+/// Bound on how many bytes are streamed to estimate line counts for a
+/// truncated untracked text file. Keeps change capture O(1) for huge files and
+/// prevents holding the service state lock during an unbounded read.
+const MAX_LINE_COUNT_STREAM_BYTES: u64 = 8 * 1024 * 1024;
+
 fn count_file_lines_streaming(path: &Path) -> Option<u64> {
     use std::io::Read;
     let meta = std::fs::symlink_metadata(path).ok()?;
@@ -1133,22 +1138,31 @@ fn count_file_lines_streaming(path: &Path) -> Option<u64> {
     let mut newlines = 0u64;
     let mut total = 0u64;
     let mut last = 0u8;
+    let mut capped = false;
     loop {
-        let n = file.read(&mut buf).ok()?;
+        if total >= MAX_LINE_COUNT_STREAM_BYTES {
+            capped = true;
+            break;
+        }
+        let want = (MAX_LINE_COUNT_STREAM_BYTES - total).min(buf.len() as u64) as usize;
+        let n = file.read(&mut buf[..want]).ok()?;
         if n == 0 {
             break;
         }
         newlines += buf[..n].iter().filter(|b| **b == b'\n').count() as u64;
         total += n as u64;
         last = buf[n - 1];
+        if total >= MAX_LINE_COUNT_STREAM_BYTES {
+            capped = true;
+            break;
+        }
     }
-    if total == 0 {
-        Some(0)
-    } else if last == b'\n' {
-        Some(newlines)
+    let trailing = if total == 0 || last == b'\n' || capped {
+        0
     } else {
-        Some(newlines + 1)
-    }
+        1
+    };
+    Some(newlines + trailing)
 }
 
 fn text_lines(text: &str) -> Vec<&str> {
