@@ -193,6 +193,24 @@ fn prepare_pi_capture_dir(session_dir: &Path, capture_id: &str) -> Result<PathBu
     Ok(dir)
 }
 
+/// Removes a freshly-created capture directory when connection setup fails
+/// before the adapter takes ownership.
+struct CaptureDirGuard(Option<PathBuf>);
+
+impl CaptureDirGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CaptureDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
 fn read_capture_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mut options = std::fs::OpenOptions::new();
@@ -397,6 +415,7 @@ impl PiRpcFactory {
         }
         let capture_id = uuid::Uuid::new_v4().simple().to_string();
         let capture_dir = prepare_pi_capture_dir(&session_dir, &capture_id)?;
+        let mut capture_guard = CaptureDirGuard(Some(capture_dir.clone()));
         let stderr_path = capture_dir.join("stderr.log");
         let exit_status_path = capture_dir.join("exit.status");
         let (isolated_agent_dir, user_agent_dir, allowed_read) =
@@ -715,6 +734,7 @@ impl PiRpcFactory {
         *adapter_placeholder.session_file.lock().unwrap() =
             state["sessionFile"].as_str().map(str::to_string);
         adapter_placeholder.apply_identity(model, provider, thinking, "pi.get_state");
+        capture_guard.disarm();
         Ok(adapter_placeholder as Arc<dyn AgentAdapter>)
     }
 }

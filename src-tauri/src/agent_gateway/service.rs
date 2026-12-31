@@ -1076,12 +1076,22 @@ impl AgentService {
                 "request_id was already used for a different request",
             ));
         }
-        let state = self.inner.state.lock().unwrap();
-        let (run_id, state_now) = state
-            .tasks
-            .get(&existing.task_id)
-            .map(|t| (t.run_id.clone(), t.state))
-            .unwrap_or((String::new(), TaskState::Queued));
+        let (run_id, state_now) = {
+            let state = self.inner.state.lock().unwrap();
+            state
+                .tasks
+                .get(&existing.task_id)
+                .map(|t| (t.run_id.clone(), t.state))
+        }
+        .or_else(|| {
+            self.inner
+                .store
+                .task(&existing.task_id)
+                .ok()
+                .flatten()
+                .map(|task| (task.run_id, task.state))
+        })
+        .unwrap_or((String::new(), TaskState::Queued));
         Ok(Some(Submission {
             task_id: existing.task_id,
             session_id: existing.session_id,
@@ -1353,6 +1363,7 @@ impl AgentService {
         let mut state = self.inner.state.lock().unwrap();
         if state.rejects_work() {
             drop(state);
+            let _ = self.inner.store.delete_session(&session_id);
             let _ = self.release_lease_by_id(&lease.lease_id);
             if let Some((repo, wt, branch)) = &worktree_cleanup {
                 cleanup_failed_worktree(repo, wt, branch);
@@ -1418,6 +1429,7 @@ impl AgentService {
                 }
                 state.sessions.remove(&session_id);
                 drop(state);
+                let _ = self.inner.store.delete_session(&session_id);
                 if let Some((repo, wt, branch)) = &worktree_cleanup {
                     cleanup_failed_worktree(repo, wt, branch);
                 }
@@ -4037,7 +4049,7 @@ fn prune_memory_caches(state: &mut State) {
     for control in state
         .controls
         .values()
-        .filter(|control| matches!(control.status.as_str(), "queued" | "accepted"))
+        .filter(|control| control.mode == "follow_up" && control.status == "queued")
     {
         if let Some(task) = state.tasks.get(&control.task_id) {
             protected.insert(task.task_id.clone());
@@ -4129,7 +4141,9 @@ fn prune_memory_caches(state: &mut State) {
             .sessions
             .iter()
             .filter(|(id, session)| {
-                !referenced.contains(*id) && session.record.active_task_id.is_none()
+                !referenced.contains(*id)
+                    && session.record.active_task_id.is_none()
+                    && session.cleanup_error.is_none()
             })
             .map(|(id, session)| (session.record.created_at.clone(), id.clone()))
             .collect();
@@ -4149,10 +4163,9 @@ fn prune_memory_caches(state: &mut State) {
     state
         .approvals
         .retain(|_, approval| state.tasks.contains_key(&approval.task_id));
-    state.controls.retain(|_, control| {
-        state.tasks.contains_key(&control.task_id)
-            || matches!(control.status.as_str(), "queued" | "accepted")
-    });
+    state
+        .controls
+        .retain(|_, control| state.tasks.contains_key(&control.task_id));
     state.leases.retain(|_, lease| lease.state != "released");
 }
 
@@ -6382,6 +6395,12 @@ mod tests {
             }
             self.inner.submit_task(t, s)
         }
+        fn delete_task(&self, task_id: &str) -> Result<(), AgentError> {
+            self.inner.delete_task(task_id)
+        }
+        fn delete_session(&self, session_id: &str) -> Result<(), AgentError> {
+            self.inner.delete_session(session_id)
+        }
         fn update_task(&self, t: &TaskRecord) -> Result<(), AgentError> {
             self.inner.update_task(t)
         }
@@ -6462,6 +6481,11 @@ mod tests {
         // Lease 也被释放，不会阻塞同工作区的后续写任务。
         let running = service.workspaces();
         assert!(running["leases"].as_array().unwrap().is_empty());
+        // 失败提交也不能留下空的持久化 Session。
+        assert!(
+            service.sessions().is_empty(),
+            "failed submit left a persisted session row"
+        );
         service.shutdown().await.unwrap();
     }
 
@@ -6474,6 +6498,7 @@ mod tests {
         for index in 0..230 {
             let submission = s
                 .run(RunRequest {
+                    request_id: (index == 0).then(|| "evicted-idempotent".to_string()),
                     cwd: dir.path().to_path_buf(),
                     ..request()
                 })
@@ -6517,6 +6542,15 @@ mod tests {
         assert!(!s.sessions().is_empty());
         let tree = s.task_tree(&first_task).unwrap();
         assert_eq!(tree.tasks.len(), 1);
+        let replay = s
+            .run(RunRequest {
+                request_id: Some("evicted-idempotent".to_string()),
+                cwd: dir.path().to_path_buf(),
+                ..request()
+            })
+            .unwrap();
+        assert_eq!(replay.task_id, first_task);
+        assert_eq!(replay.state, TaskState::Completed);
         s.shutdown().await.unwrap();
     }
 
@@ -7232,9 +7266,11 @@ mod tests {
                 "root task with a queued follow-up must remain in memory"
             );
             assert!(
-                state.controls.values().any(
-                    |control| control.control_id == "ctrl-followup-1" && control.status == "queued"
-                ),
+                state
+                    .controls
+                    .values()
+                    .any(|control| control.control_id == "ctrl-followup-1"
+                        && control.status == "queued"),
                 "queued follow-up control must not be lost"
             );
         }
@@ -7278,5 +7314,53 @@ mod tests {
         let branches = String::from_utf8_lossy(&branches.stdout);
         assert!(!branches.contains(&orphan_branch), "{branches}");
         assert!(branches.contains(&known_branch), "{branches}");
+    }
+
+    #[tokio::test]
+    async fn queued_native_steer_control_does_not_pin_terminal_history() {
+        let (s, factory) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let mut first_task = String::new();
+        for index in 0..215 {
+            let submission = s
+                .run(RunRequest {
+                    cwd: dir.path().to_path_buf(),
+                    ..request()
+                })
+                .unwrap();
+            if index == 0 {
+                first_task = submission.task_id.clone();
+            }
+            running(&s, &submission.task_id).await;
+            if index == 1 {
+                let now = now();
+                s.inner.state.lock().unwrap().controls.insert(
+                    "ctrl-steer-1".into(),
+                    ControlRecord {
+                        control_id: "ctrl-steer-1".into(),
+                        task_id: first_task.clone(),
+                        session_id: submission.session_id.clone(),
+                        mode: "steer".into(),
+                        status: "queued".into(),
+                        prompt: "native steer".into(),
+                        created_at: now.clone(),
+                        updated_at: now,
+                    },
+                );
+            }
+            let fake = factory.adapters.lock().unwrap().last().cloned().unwrap();
+            fake.finish(TurnOutcome::Completed, Some("done"));
+            let done = terminal(&s, &submission.task_id).await;
+            assert_eq!(done.state, TaskState::Completed);
+        }
+        let state = s.inner.state.lock().unwrap();
+        assert!(state.evicted_tasks);
+        assert!(
+            !state.tasks.contains_key(&first_task),
+            "terminal task with only a native-steer record must be evictable"
+        );
+        assert!(!state.controls.contains_key("ctrl-steer-1"));
+        drop(state);
+        s.shutdown().await.unwrap();
     }
 }

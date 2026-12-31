@@ -1355,7 +1355,12 @@ impl RegistryRuntime {
                     // not a replacement of a previously trusted identity.
                     let previous_untrusted_initial = previous.status == DiscoveryStatus::Untrusted
                         && previous.executable_sha256.is_none();
-                    let changed = if !previously_installed || !currently_installed {
+                    let changed = if !previously_installed && currently_installed {
+                        // First installation after import/trust: there was no
+                        // executable identity to replace, so this discovery is
+                        // the initial grant rather than a trust violation.
+                        false
+                    } else if previously_installed && !currently_installed {
                         true
                     } else if previous_untrusted_initial {
                         // Untrusted discovery never hashes the binary; the first
@@ -3196,5 +3201,29 @@ permission_enforcement = "agent_native"
             .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
             .unwrap();
         std::env::remove_var("AGENTGATE_TEST_TRUST_PROBE_BIN");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn first_install_after_trusted_import_is_not_treated_as_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("trust-demo-bin");
+        std::env::set_var("AGENTGATE_TEST_TRUST_FIRST_INSTALL", &script);
+        let (_d, registry) = registry();
+        registry
+            .import_manifest_bytes(&trust_manifest("AGENTGATE_TEST_TRUST_FIRST_INSTALL"))
+            .unwrap();
+        registry.refresh_discovery().await.unwrap();
+        let enabled = registry.set_enabled("trust-demo", true).unwrap();
+        assert!(enabled.trusted);
+        write_script(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi\n",
+        );
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .expect("first installation after trust must run without a second enable");
+        std::env::remove_var("AGENTGATE_TEST_TRUST_FIRST_INSTALL");
     }
 }

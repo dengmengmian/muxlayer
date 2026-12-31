@@ -28,6 +28,13 @@ pub trait TaskStore: Send + Sync {
             format!("store does not support deleting task {task_id}"),
         ))
     }
+    /// 回滚首次提交失败时刚写入的空 Session 行。
+    fn delete_session(&self, session_id: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            ErrorCode::Storage,
+            format!("store does not support deleting session {session_id}"),
+        ))
+    }
     fn update_task(&self, task: &TaskRecord) -> Result<(), AgentError>;
     /// 原子完成：终态结果与 Session 占位清空在同一事务里提交。
     /// 不允许先写半个结果再宣布 Completed。
@@ -716,6 +723,16 @@ impl TaskStore for SqliteStore {
             params![task_id],
         )
         .map_err(|e| store_error("delete rolled back task", e))?;
+        Ok(())
+    }
+
+    fn delete_session(&self, session_id: &str) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM agent_sessions WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| store_error("delete rolled back session", e))?;
         Ok(())
     }
 
@@ -1620,6 +1637,10 @@ impl TaskStore for MemoryStore {
             .lock()
             .unwrap()
             .retain(|_, request| request.task_id != task_id);
+        Ok(())
+    }
+    fn delete_session(&self, session_id: &str) -> Result<(), AgentError> {
+        self.sessions.lock().unwrap().remove(session_id);
         Ok(())
     }
     fn update_task(&self, task: &TaskRecord) -> Result<(), AgentError> {
