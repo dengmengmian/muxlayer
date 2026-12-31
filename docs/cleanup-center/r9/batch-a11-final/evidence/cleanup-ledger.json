@@ -8,11 +8,12 @@
   "code_candidate_tree": "b086833623a8f21139bc4ac7162e60f2f7c470a5",
   "main_before": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
   "main_after": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
-  "final_head": "RECORDED_IN_FINAL_LEDGER_COMMIT",
-  "final_tree": "RECORDED_IN_FINAL_LEDGER_COMMIT",
+  "final_head": "HEAD after final ledger commit (see final delivery reply / git rev-parse HEAD)",
+  "final_tree": "tree after final ledger commit (see final delivery reply)",
   "local_commits": [
     "feat(cleanup): migrate developer and smart scans to shared inventory with consistent 128-bit identity",
-    "docs(cleanup): record batch A.1.1 final acceptance and evidence"
+    "docs(cleanup): record batch A.1.1 final acceptance and evidence",
+    "docs(cleanup): record final batch A.1.1 git ledger"
   ],
   "temporary_resources_cleaned": [
     "/tmp/a11-final-a.log",
@@ -33,5 +34,7 @@
   "push": "NOT_EXECUTED",
   "tag": "NOT_EXECUTED",
   "release": "NOT_EXECUTED",
-  "main_modified": false
+  "main_modified": false,
+  "final_acceptance_commit": "73e817cf13e01670dcc86f0923f933275acf2749",
+  "final_acceptance_tree": "2a6b6270b74c84a4670a2ca539e325633e5f6189"
 }
