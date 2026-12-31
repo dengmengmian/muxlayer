@@ -53,7 +53,10 @@ export function ApprovalCard({
           {approval.agent_id}
         </span>
         <code className="rounded bg-input px-1.5 py-0.5 font-mono text-[11px]">
-          {t(`agents.approval_operation.${approval.operation}`, approval.operation)}
+          {t(
+            `agents.approval_operation.${approval.operation}`,
+            approval.operation
+          )}
         </code>
         <span className="text-xs text-text-secondary">
           {t(`agents.risk.${approval.risk_level}`, approval.risk_level)}
@@ -101,7 +104,11 @@ export function ApprovalCard({
           <Button busy={busy} onClick={() => void respond("deny")}>
             {t("agents.approvals.deny")}
           </Button>
-          <Button kind="danger" busy={busy} onClick={() => void respond("cancel_task")}>
+          <Button
+            kind="danger"
+            busy={busy}
+            onClick={() => void respond("cancel_task")}
+          >
             {t("agents.approvals.cancel_task")}
           </Button>
         </div>

@@ -175,7 +175,10 @@ export const agents = {
   "agents.approval_status.expired": ["已过期", "Expired"],
   "agents.approval_operation.command_execution": ["执行命令", "Run command"],
   "agents.approval_operation.file_change": ["修改文件", "Modify files"],
-  "agents.approval_operation.permissions": ["申请额外权限", "Request permissions"],
+  "agents.approval_operation.permissions": [
+    "申请额外权限",
+    "Request permissions",
+  ],
   "agents.risk.high": ["高风险", "High risk"],
   "agents.risk.medium": ["中风险", "Medium risk"],
   "agents.risk.low": ["低风险", "Low risk"],
@@ -589,14 +592,23 @@ export const agents = {
   "agents.new_task": ["新建任务", "New task"],
   "agents.new_task.title": ["交给一个 Agent 做事", "Give an agent a task"],
   "agents.new_task.agent": ["执行 Agent", "Agent"],
-  "agents.new_task.cwd": ["工作目录（绝对路径）", "Working directory (absolute path)"],
+  "agents.new_task.cwd": [
+    "工作目录（绝对路径）",
+    "Working directory (absolute path)",
+  ],
   "agents.new_task.prompt": ["任务内容", "Task prompt"],
   "agents.new_task.permission": ["权限", "Permission"],
   "agents.new_task.permission.read_only": ["只读", "Read-only"],
-  "agents.new_task.permission.workspace_write": ["工作区开发（可写文件/执行命令）", "Workspace write (edit files / run commands)"],
+  "agents.new_task.permission.workspace_write": [
+    "工作区开发（可写文件/执行命令）",
+    "Workspace write (edit files / run commands)",
+  ],
   "agents.new_task.workspace_mode": ["工作区隔离", "Workspace isolation"],
   "agents.new_task.workspace_mode.current": ["当前目录", "Current directory"],
-  "agents.new_task.workspace_mode.isolated_worktree": ["隔离 Git Worktree", "Isolated git worktree"],
+  "agents.new_task.workspace_mode.isolated_worktree": [
+    "隔离 Git Worktree",
+    "Isolated git worktree",
+  ],
   "agents.new_task.model": ["模型（可选）", "Model (optional)"],
   "agents.new_task.provider": ["Provider（可选）", "Provider (optional)"],
   "agents.new_task.effort": ["思考强度（可选）", "Reasoning effort (optional)"],
@@ -613,9 +625,15 @@ export const agents = {
   "agents.task.waiting_approval": ["等待审批", "Waiting for approval"],
   "agents.task.controls": ["运行中追加要求", "Send instruction while running"],
   "agents.task.steer_mode": ["送达方式", "Mode"],
-  "agents.task.steer_mode.auto": ["自动（优先 Steer，否则下一轮）", "Auto (steer, else next turn)"],
+  "agents.task.steer_mode.auto": [
+    "自动（优先 Steer，否则下一轮）",
+    "Auto (steer, else next turn)",
+  ],
   "agents.task.steer_mode.steer": ["原生 Steer", "Native steer"],
-  "agents.task.steer_mode.follow_up": ["下一轮 Follow-up", "Follow-up next turn"],
+  "agents.task.steer_mode.follow_up": [
+    "下一轮 Follow-up",
+    "Follow-up next turn",
+  ],
   "agents.task.steer_send": ["发送要求", "Send instruction"],
   "agents.task.steer_queued": ["已接收：{status}", "Accepted: {status}"],
   "agents.task.steer_accepted": ["已接收：{status}", "Accepted: {status}"],
@@ -623,11 +641,20 @@ export const agents = {
   "agents.control_status.delivered": ["已送达", "Delivered"],
   "agents.control_status.rejected": ["已拒绝", "Rejected"],
   "agents.task.continue": ["继续原 Session", "Continue this session"],
-  "agents.task.continue_placeholder": ["补充要求或返工说明…", "Follow-up or rework instruction…"],
+  "agents.task.continue_placeholder": [
+    "补充要求或返工说明…",
+    "Follow-up or rework instruction…",
+  ],
   "agents.task.continue_send": ["继续执行", "Continue"],
-  "agents.task.continue_created": ["已在原 Session 创建新任务", "New task created in the same session"],
+  "agents.task.continue_created": [
+    "已在原 Session 创建新任务",
+    "New task created in the same session",
+  ],
   "agents.task.changes": ["文件修改", "File changes"],
-  "agents.task.changes.empty": ["没有检测到文件修改", "No file changes detected"],
+  "agents.task.changes.empty": [
+    "没有检测到文件修改",
+    "No file changes detected",
+  ],
   "agents.task.show_diff": ["查看 Diff", "Show diff"],
   "agents.task.hide_diff": ["收起 Diff", "Hide diff"],
   "agents.task.events": ["执行事件", "Events"],
@@ -641,12 +668,30 @@ export const agents = {
   "agents.task.info.depth": ["委派深度", "Delegation depth"],
   "agents.task.info.model": ["模型", "Model"],
   "agents.task.info.provider": ["Provider", "Provider"],
-  "agents.task.approval_pending": ["这个任务在等待审批", "This task is waiting for approval"],
-  "agents.task_err.permission_denied": ["当前权限不允许这个操作。", "The current permission does not allow this operation."],
-  "agents.task_err.workspace_busy": ["工作区正被另一个写任务占用。", "Another write task holds this workspace."],
-  "agents.task_err.budget_exceeded": ["已超过任务预算上限。", "The task budget limit was reached."],
-  "agents.task_err.recursion_detected": ["委派层级或递归超过上限。", "Delegation depth or recursion limit reached."],
-  "agents.task_err.approval_expired": ["审批请求已过期。", "The approval request expired."],
+  "agents.task.approval_pending": [
+    "这个任务在等待审批",
+    "This task is waiting for approval",
+  ],
+  "agents.task_err.permission_denied": [
+    "当前权限不允许这个操作。",
+    "The current permission does not allow this operation.",
+  ],
+  "agents.task_err.workspace_busy": [
+    "工作区正被另一个写任务占用。",
+    "Another write task holds this workspace.",
+  ],
+  "agents.task_err.budget_exceeded": [
+    "已超过任务预算上限。",
+    "The task budget limit was reached.",
+  ],
+  "agents.task_err.recursion_detected": [
+    "委派层级或递归超过上限。",
+    "Delegation depth or recursion limit reached.",
+  ],
+  "agents.task_err.approval_expired": [
+    "审批请求已过期。",
+    "The approval request expired.",
+  ],
   "agents.task_err.task_cancelled": [
     "任务已按请求取消，已产生的修改会保留在下方。",
     "The task was cancelled as requested; any changes already made are kept below.",
@@ -661,6 +706,6 @@ export const agents = {
   "agents.changes.binary": ["二进制", "binary"],
   "agents.task.diff_truncated": [
     "Diff 已截断：这里只显示前一部分；完整修改仍在工作区中。",
-    "Diff truncated: only part of the changes are shown; full changes remain in the workspace."
+    "Diff truncated: only part of the changes are shown; full changes remain in the workspace.",
   ],
 } satisfies MessageTable;

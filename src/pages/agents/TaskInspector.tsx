@@ -249,7 +249,9 @@ export function TaskInspector({
       )}
 
       {task.error &&
-        !(task.state === "cancelled" && task.error.code === "task_cancelled") && (
+        !(
+          task.state === "cancelled" && task.error.code === "task_cancelled"
+        ) && (
           <InspectorSection title={t("agents.task.error")}>
             <p>{t(taskErrorKey(task.error))}</p>
             <Technical lines={[task.error.message]} />
@@ -290,7 +292,11 @@ export function TaskInspector({
                   </span>
                   <code
                     className="min-w-0 truncate font-mono"
-                    title={file.old_path ? `${file.path} ← ${file.old_path}` : file.path}
+                    title={
+                      file.old_path
+                        ? `${file.path} ← ${file.old_path}`
+                        : file.path
+                    }
                   >
                     {file.path}
                     {file.old_path ? ` ← ${file.old_path}` : ""}
@@ -345,9 +351,7 @@ export function TaskInspector({
                 value={steerMode}
                 onChange={(event) => setSteerMode(event.target.value)}
               >
-                <option value="auto">
-                  {t("agents.task.steer_mode.auto")}
-                </option>
+                <option value="auto">{t("agents.task.steer_mode.auto")}</option>
                 <option value="steer">
                   {t("agents.task.steer_mode.steer")}
                 </option>
@@ -457,9 +461,7 @@ export function TaskInspector({
               value: `${t(
                 `agents.workspace_mode.${task.workspace_mode ?? "current"}`,
                 task.workspace_mode ?? "current"
-              )}${
-                task.workspace_id ? ` · ${task.workspace_id}` : ""
-              }`,
+              )}${task.workspace_id ? ` · ${task.workspace_id}` : ""}`,
             },
             ...(task.worktree_path
               ? [
@@ -496,7 +498,12 @@ export function TaskInspector({
               ? [{ label: t("agents.task.info.model"), value: task.model }]
               : []),
             ...(task.provider
-              ? [{ label: t("agents.task.info.provider"), value: task.provider }]
+              ? [
+                  {
+                    label: t("agents.task.info.provider"),
+                    value: task.provider,
+                  },
+                ]
               : []),
             {
               label: t("agents.task.created"),
