@@ -245,7 +245,6 @@ mod macos {
             seconds: CFTimeInterval,
             return_after_source_handled: u8,
         ) -> i32;
-        fn CFRunLoopStop(rl: CFRunLoopRef);
         static kCFRunLoopDefaultMode: CFStringRef;
         static kCFAllocatorDefault: CFAllocatorRef;
         static kCFTypeArrayCallBacks: u8;
@@ -272,7 +271,6 @@ mod macos {
         fn FSEventStreamInvalidate(stream: FSEventStreamRef);
         fn FSEventStreamRelease(stream: FSEventStreamRef);
         fn FSEventStreamGetLatestEventId(stream: FSEventStreamRef) -> u64;
-        fn FSEventStreamFlushSync(stream: FSEventStreamRef);
     }
 
     struct CallbackState {
@@ -470,12 +468,6 @@ mod macos {
                 lost_continuity: lost.is_some(),
                 reason: lost,
             }
-        }
-
-        /// Ask FSEvents to flush pending events into the callback queue.
-        pub fn flush(&self) {
-            // No direct stream handle kept; run loop latency (<=0.1s) bounds
-            // delivery. Callers poll `drain()`.
         }
 
         pub fn status(&self) -> FsEventsStatus {

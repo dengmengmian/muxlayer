@@ -220,6 +220,15 @@ pub struct CleanupShared {
     pub scan_snapshot: Mutex<Option<Arc<SharedScanSnapshot>>>,
     /// Single-flight state + cancel flag for shared-snapshot incremental refresh.
     pub scope_refresh: JobSlot<()>,
+    /// Persistent file index connection (writer side). Queries open
+    /// read-only connections so a long scan never blocks UI reads.
+    pub index_db: Mutex<Option<muxlayer_index::db::IndexDb>>,
+    /// Filesystem watchers armed for indexed roots (macOS FSEvents).
+    pub index_watchers: Mutex<Vec<super::unified::RootWatcher>>,
+    /// Unified scan coordinator status (single-flight backend orchestration).
+    pub unified: Mutex<Option<super::unified::UnifiedStatus>>,
+    /// Guard so the background event monitor thread is spawned once.
+    pub index_monitor_started: AtomicBool,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
 }
 
@@ -248,6 +257,10 @@ impl CleanupShared {
             startup: Mutex::new(None),
             scan_snapshot: Mutex::new(None),
             scope_refresh: JobSlot::new(),
+            index_db: Mutex::new(None),
+            index_watchers: Mutex::new(Vec::new()),
+            unified: Mutex::new(None),
+            index_monitor_started: AtomicBool::new(false),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
         }
     }

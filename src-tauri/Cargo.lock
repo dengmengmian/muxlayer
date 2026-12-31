@@ -89,6 +89,7 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "muxlayer-cleanup",
+ "muxlayer-index",
  "muxlayer-network",
  "objc2",
  "objc2-app-kit",
@@ -3981,11 +3982,23 @@ dependencies = [
 name = "muxlayer-cleanup"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "walkdir",
+]
+
+[[package]]
+name = "muxlayer-index"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "muxlayer-cleanup",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

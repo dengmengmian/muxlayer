@@ -218,6 +218,9 @@ pub struct InventoryStats {
     pub metadata_backfills: u64,
     /// Directories that fell back to the std enumerator (unsupported FS/open).
     pub bulk_fallback_dirs: u64,
+    /// Alias directory entries (firmlinks/bind mounts) recorded but not
+    /// descended a second time.
+    pub duplicate_dirs_skipped: u64,
     pub used_bulk: bool,
     /// True when the bulk call also returned APFS clone attributes.
     pub clone_attrs: bool,
@@ -237,6 +240,7 @@ impl InventoryStats {
         self.metadata_calls += o.metadata_calls;
         self.metadata_backfills += o.metadata_backfills;
         self.bulk_fallback_dirs += o.bulk_fallback_dirs;
+        self.duplicate_dirs_skipped += o.duplicate_dirs_skipped;
         self.used_bulk |= o.used_bulk;
         self.clone_attrs |= o.clone_attrs;
         self.cancelled |= o.cancelled;
@@ -277,6 +281,10 @@ struct Hooks<'a, F: ?Sized, C: ?Sized> {
     cancel_flag: Option<&'a AtomicBool>,
     disable_dataless: bool,
     entries_counter: Option<&'a AtomicU64>,
+    /// Directory identities already queued/visited in this walk. Aliases
+    /// (firmlinks / bind mounts) are still recorded as directory entries but
+    /// never descended twice, preventing duplicate file accounting.
+    dir_seen: Option<&'a Mutex<std::collections::HashSet<(u64, u64, u64)>>>,
 }
 
 impl<F: ?Sized, C: Fn() -> bool + ?Sized> Hooks<'_, F, C> {
@@ -471,7 +479,18 @@ fn handle_raw<S: InventorySink, F: ?Sized, C: ?Sized>(
         EntryKind::File => stats.files += 1,
         EntryKind::Dir => {
             stats.dirs += 1;
-            children.push(parent.join(name));
+            let descend = match hooks.dir_seen {
+                Some(seen) if raw.identity_known => seen
+                    .lock()
+                    .map(|mut set| set.insert((raw.dev, raw.ino_hi, raw.ino)))
+                    .unwrap_or(true),
+                _ => true,
+            };
+            if descend {
+                children.push(parent.join(name));
+            } else {
+                stats.duplicate_dirs_skipped += 1;
+            }
         }
         EntryKind::Symlink => stats.symlinks += 1,
         EntryKind::Other => stats.other += 1,
@@ -612,6 +631,7 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
     }
 }
 
+#[cfg(target_os = "macos")]
 impl RawEntry {
     fn complete(&self) -> bool {
         self.kind.is_some()
@@ -888,6 +908,7 @@ pub fn scan_directory_native(
         cancel_flag: None,
         disable_dataless: true,
         entries_counter: None,
+        dir_seen: None,
     };
     let mut buf = AlignedBuf::default();
     let mut sink = DirCollectSink::default();
@@ -904,6 +925,7 @@ pub fn scan_directory_native(
 pub fn walk_inventory_serial<S: InventorySink>(
     opts: &SerialInventoryOptions<'_>,
 ) -> InventoryWalk<S> {
+    let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks: Hooks<'_, dyn Fn(&Path) -> bool, dyn Fn() -> bool> = Hooks {
         same_device: opts.same_device,
         skip: opts.skip,
@@ -911,6 +933,7 @@ pub fn walk_inventory_serial<S: InventorySink>(
         cancel_flag: None,
         disable_dataless: opts.disable_dataless_materialization,
         entries_counter: opts.entries_counter,
+        dir_seen: Some(&dir_seen),
     };
     walk_serial_inner_with_sink(opts.root, &hooks, S::default())
 }
@@ -921,6 +944,7 @@ pub fn walk_inventory_serial_with_sink<S: InventorySink>(
     opts: &SerialInventoryOptions<'_>,
     sink: S,
 ) -> InventoryWalk<S> {
+    let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks: Hooks<'_, dyn Fn(&Path) -> bool, dyn Fn() -> bool> = Hooks {
         same_device: opts.same_device,
         skip: opts.skip,
@@ -928,6 +952,7 @@ pub fn walk_inventory_serial_with_sink<S: InventorySink>(
         cancel_flag: None,
         disable_dataless: opts.disable_dataless_materialization,
         entries_counter: opts.entries_counter,
+        dir_seen: Some(&dir_seen),
     };
     walk_serial_inner_with_sink(opts.root, &hooks, sink)
 }
@@ -1091,6 +1116,7 @@ where
             cancel_flag: None,
             disable_dataless: true,
             entries_counter: None,
+            dir_seen: None,
         };
         return walk_serial_inner_with_sink(root, &hooks, make_sink());
     }
@@ -1129,6 +1155,7 @@ where
                 cancel_flag: Some(cancelled_flag),
                 disable_dataless: true,
                 entries_counter: None,
+                dir_seen: None,
             };
             std::thread::scope(|s| {
                 let mut handles = Vec::new();
@@ -1228,6 +1255,7 @@ where
 
 /// Walk a directory tree with bounded parallel workers.
 pub fn walk_inventory<S: InventorySink>(opts: &InventoryOptions<'_>) -> InventoryWalk<S> {
+    let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks = Hooks::<dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool + Sync> {
         same_device: opts.same_device,
         skip: opts.skip,
@@ -1235,6 +1263,7 @@ pub fn walk_inventory<S: InventorySink>(opts: &InventoryOptions<'_>) -> Inventor
         cancel_flag: None,
         disable_dataless: opts.disable_dataless_materialization,
         entries_counter: opts.entries_counter,
+        dir_seen: Some(&dir_seen),
     };
     run_parallel(opts.root, &hooks, opts.concurrency, S::default)
 }
@@ -1249,6 +1278,7 @@ where
     S: InventorySink,
     M: Fn() -> S + Sync,
 {
+    let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks = Hooks::<dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool + Sync> {
         same_device: opts.same_device,
         skip: opts.skip,
@@ -1256,6 +1286,7 @@ where
         cancel_flag: None,
         disable_dataless: opts.disable_dataless_materialization,
         entries_counter: opts.entries_counter,
+        dir_seen: Some(&dir_seen),
     };
     run_parallel(opts.root, &hooks, opts.concurrency, make_sink)
 }

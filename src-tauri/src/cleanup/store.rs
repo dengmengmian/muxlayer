@@ -1434,6 +1434,7 @@ mod tests {
                 },
             },
             target_lock: None,
+            locks: Vec::new(),
             allocated_bytes: bytes,
             reclaimable_bytes: bytes,
             shared_hardlink_bytes: 0,

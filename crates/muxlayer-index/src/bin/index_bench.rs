@@ -12,7 +12,6 @@ use std::time::Instant;
 
 use muxlayer_index::db::IndexDb;
 use muxlayer_index::query;
-use muxlayer_index::sync::build_full_index;
 use muxlayer_index::writer::{FullScanWriter, ScopeSpec};
 use muxlayer_cleanup::inventory::{DirScanEntry, EntryKind};
 use serde_json::json;

@@ -58,6 +58,22 @@ pub fn load_scope(conn: &Connection, scope_fingerprint: &str) -> Result<Option<S
     ))
 }
 
+pub fn list_scopes(conn: &Connection) -> Result<Vec<ScopeInfo>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT scope_fingerprint FROM index_scopes ORDER BY updated_ms DESC, scope_fingerprint ASC",
+    )?;
+    let fps: Vec<String> = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut out = Vec::new();
+    for fp in fps {
+        if let Some(info) = load_scope(conn, &fp)? {
+            out.push(info);
+        }
+    }
+    Ok(out)
+}
+
 pub fn find_scope_by_root(conn: &Connection, root: &Path) -> Result<Option<ScopeInfo>> {
     let raw = crate::names::encode_path(root);
     let found: Option<String> = conn
@@ -470,12 +486,27 @@ pub fn page_files(
     limit: u32,
     min_bytes: u64,
 ) -> Result<FilePage> {
-    let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM index_file_objects
-         WHERE scope_fingerprint = ?1 AND allocated_bytes >= ?2",
-        params![scope, min_bytes as i64],
-        |r| r.get(0),
-    )?;
+    let total: i64 = if min_bytes == 0 {
+        // Use the generation-cached unique file count instead of a full
+        // index scan for unfiltered pagination.
+        summary(conn, scope)?
+            .map(|s| s.files as i64)
+            .unwrap_or_else(|| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM index_file_objects WHERE scope_fingerprint = ?1",
+                    [scope],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0)
+            })
+    } else {
+        conn.query_row(
+            "SELECT COUNT(*) FROM index_file_objects
+             WHERE scope_fingerprint = ?1 AND allocated_bytes >= ?2",
+            params![scope, min_bytes as i64],
+            |r| r.get(0),
+        )?
+    };
     let mut stmt = conn.prepare_cached(
         "SELECT id, allocated_bytes, logical_bytes, allocated_known, nlink, nlink_known,
                 clone_known, ext_flags, clone_ref_count, mtime_ns

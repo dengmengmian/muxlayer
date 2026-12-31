@@ -344,6 +344,10 @@ impl CleanupManager {
         Ok(manager)
     }
 
+    pub(crate) fn app_handle(&self) -> &AppHandle {
+        &self.app
+    }
+
     /// Retry startup recovery if it failed earlier (e.g. transient DB error).
     /// Serialized with file operations; skipped while a cleanup is running.
     pub fn retry_recovery_if_pending(&self) {

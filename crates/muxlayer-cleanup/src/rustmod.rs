@@ -454,6 +454,9 @@ pub struct RustBase {
     /// Actual `cargo --version` of the pinned toolchain binary that produced
     /// the metadata probe (None when no usable pin or the probe was skipped).
     pub pinned_probe_version: Option<String>,
+    /// Workspace member manifests reported by this probe (canonical paths);
+    /// reused to avoid one `cargo metadata` per workspace member.
+    pub member_manifests: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -842,6 +845,7 @@ pub fn probe_project_cancellable(
         pinned: None,
         pin_key: None,
         pinned_probe_version: None,
+        member_manifests: Vec::new(),
     };
     let env = sanitized_env();
     resolve_pin_for_base(&mut base, &env);
@@ -873,6 +877,7 @@ pub fn probe_project_with_env(
         pinned: None,
         pin_key: None,
         pinned_probe_version: None,
+        member_manifests: Vec::new(),
     };
     resolve_pin_for_base(&mut base, env);
     probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
@@ -976,9 +981,13 @@ fn probe_project_into(
             base.build_dir_from_legacy_default = true;
         }
     }
+    base.member_manifests.clear();
     if let Some(packages) = json.get("packages").and_then(|v| v.as_array()) {
         let mut bins = HashSet::new();
         for pkg in packages {
+            if let Some(mp) = pkg.get("manifest_path").and_then(|v| v.as_str()) {
+                base.member_manifests.push(canon_path(Path::new(mp)));
+            }
             if let Some(targets) = pkg.get("targets").and_then(|v| v.as_array()) {
                 for target in targets {
                     let is_bin = target

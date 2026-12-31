@@ -634,6 +634,39 @@ pub fn restore_quarantined(
     })
 }
 
+/// Detect APFS clone block sharing for a path without following symlinks.
+/// Returns `(shares_all_blocks_with_another_file, may_share_partially)`.
+/// Unknown/unsupported filesystems report `(false, false)` (no clone claim).
+#[cfg(target_os = "macos")]
+fn clone_sharing_of(path: &Path) -> (bool, bool) {
+    let Some(parent) = path.parent() else {
+        return (false, false);
+    };
+    let Some(name) = path.file_name() else {
+        return (false, false);
+    };
+    let Ok(scan) = crate::inventory::scan_directory_native(parent, None) else {
+        return (false, false);
+    };
+    for entry in &scan.entries {
+        if entry.name == name {
+            let shares_all = entry.clone_known
+                && entry.ext_flags & crate::inventory::EF_SHARES_ALL_BLOCKS != 0
+                && entry.clone_ref_count > 1;
+            let maybe = entry.clone_known
+                && entry.ext_flags & crate::inventory::EF_MAY_SHARE_BLOCKS != 0
+                && !shares_all;
+            return (shares_all, maybe);
+        }
+    }
+    (false, false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_sharing_of(_path: &Path) -> (bool, bool) {
+    (false, false)
+}
+
 fn outcome_from_delete(delete: DeleteOutcome) -> PurgeResult {
     PurgeResult {
         status: delete.status,
@@ -707,14 +740,19 @@ pub fn purge_quarantined(
     if kind == "file" {
         let nlink = nlink_of(&st);
         let blocks = blocks_of(&st);
+        let bytes = blocks.saturating_mul(512);
+        let (clone_shared, clone_maybe) = clone_sharing_of(&qpath);
         fs::unlinkat(&qdir_fd, &q_leaf, AtFlags::empty()).map_err(map_errno)?;
-        let freed = if nlink <= 1 {
-            blocks.saturating_mul(512)
+        // APFS clone blocks shared with another file are not released by
+        // deleting this link, and partially-shared clones cannot be quantified
+        // from metadata alone: report 0 freed and count them as shared.
+        let freed = if nlink <= 1 && !clone_shared && !clone_maybe {
+            bytes
         } else {
             0
         };
-        let shared = if nlink > 1 {
-            blocks.saturating_mul(512)
+        let shared = if nlink > 1 || clone_shared || clone_maybe {
+            bytes
         } else {
             0
         };
@@ -742,8 +780,22 @@ pub fn purge_quarantined(
     if snap.dev != expected_dev || snap.ino != expected_ino {
         return Err(FsError::new("changed", "隔离目录身份与记录不一致"));
     }
+    let before_accounting = crate::accounting::walk_accounting(&qpath, 4, None).0;
     let delete = tree::delete_tree(&qpath, &snap, cancel);
-    Ok(outcome_from_delete(delete))
+    let mut out = outcome_from_delete(delete);
+    if out.status == OutcomeStatus::Completed {
+        // Unified accounting already deduplicates hard links and APFS full
+        // clones and excludes objects still referenced outside this tree.
+        out.freed_bytes = before_accounting.estimated_reclaimable_bytes;
+        out.shared_hardlink_bytes = out
+            .shared_hardlink_bytes
+            .max(before_accounting.shared_bytes);
+    } else {
+        out.freed_bytes = out
+            .freed_bytes
+            .min(before_accounting.estimated_reclaimable_bytes);
+    }
+    Ok(out)
 }
 
 /// Delete a confirmed regular file whose identity still matches the plan.
@@ -778,10 +830,12 @@ pub fn delete_confirmed_file(
     }
     let nlink = nlink_of(&st);
     let blocks = blocks_of(&st);
+    let bytes = blocks.saturating_mul(512);
+    let (clone_shared, clone_maybe) = clone_sharing_of(&norm);
     let _ = parent;
     fs::unlinkat(&fd, &leaf, AtFlags::empty()).map_err(map_errno)?;
-    let freed = if nlink <= 1 {
-        blocks.saturating_mul(512)
+    let freed = if nlink <= 1 && !clone_shared && !clone_maybe {
+        bytes
     } else {
         0
     };
@@ -790,8 +844,8 @@ pub fn delete_confirmed_file(
         reason_code: Some("COMPLETED".to_string()),
         reason: Some("已彻底删除".to_string()),
         freed_bytes: freed,
-        shared_hardlink_bytes: if nlink > 1 {
-            blocks.saturating_mul(512)
+        shared_hardlink_bytes: if nlink > 1 || clone_shared || clone_maybe {
+            bytes
         } else {
             0
         },
@@ -833,8 +887,20 @@ pub fn delete_confirmed_tree(
             return Err(FsError::new("changed", "目标目录内容已变化"));
         }
     }
+    let before_accounting = crate::accounting::walk_accounting(&norm, 4, None).0;
     let delete = tree::delete_tree(&norm, &snap, cancel);
-    Ok(outcome_from_delete(delete))
+    let mut out = outcome_from_delete(delete);
+    if out.status == OutcomeStatus::Completed {
+        out.freed_bytes = before_accounting.estimated_reclaimable_bytes;
+        out.shared_hardlink_bytes = out
+            .shared_hardlink_bytes
+            .max(before_accounting.shared_bytes);
+    } else {
+        out.freed_bytes = out
+            .freed_bytes
+            .min(before_accounting.estimated_reclaimable_bytes);
+    }
+    Ok(out)
 }
 
 /// Best-effort removal of empty quarantine subdirectories (plan/entry dirs)

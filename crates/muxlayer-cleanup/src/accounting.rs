@@ -551,8 +551,7 @@ impl UnifiedAccountingSink {
         }
         for (_, (alloc, refcnt, distinct, occurrences, nlink_known)) in &clone_groups {
             allocated = allocated.saturating_add(*alloc);
-            let dedup_aliases = occurrences.saturating_sub(*distinct);
-            clone_aliases = clone_aliases.saturating_add(dedup_aliases);
+            clone_aliases = clone_aliases.saturating_add(distinct.saturating_sub(1));
             if *refcnt > 1 || *distinct > 1 || *occurrences > 1 {
                 shared = shared.saturating_add(*alloc);
             }

@@ -8,7 +8,6 @@
 //! full rebuild (`requires_full_rescan`).
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -1179,11 +1178,6 @@ pub fn enqueue_dirty(
     }
     Ok(inserted)
 }
-
-/// Intermediate helper used by tests and callers to build a single
-/// `DirScanEntry` snapshot for a path (for synthetic incremental cases).
-#[allow(dead_code)]
-fn _unused(_name: &OsStr) {}
 
 /// Full or incremental synchronization entry point used by the coordinator.
 pub fn refresh_scope(

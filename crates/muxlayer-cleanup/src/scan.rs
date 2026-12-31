@@ -9,6 +9,7 @@
 //! runs project scripts or hooks, and never writes to the scanned tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -1267,45 +1268,110 @@ pub fn scan_with_observer(
         .collect();
     stats.rust_projects = rust_targets.len() as u64;
     let mut bases: BTreeMap<PathBuf, RustBase> = BTreeMap::new();
+    let mut actual_probes: Option<u64> = None;
     if !rust_targets.is_empty() {
-        let workers = options.scan_concurrency.clamp(1, 4).min(rust_targets.len());
-        let next_index = AtomicUsize::new(0);
-        let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let tx = tx.clone();
-                let targets_ref = &rust_targets;
-                let next_ref = &next_index;
-                scope.spawn(move || loop {
-                    if cancel() {
-                        break;
-                    }
-                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if i >= targets_ref.len() {
-                        break;
-                    }
-                    let (dir, manifest) = &targets_ref[i];
-                    let base = probe_project_cancellable(dir, manifest, Some(cancel));
-                    if tx.send((i, base)).is_err() {
-                        break;
-                    }
-                });
+        // Probe workspace root manifests first and reuse their
+        // `cargo metadata` result for every member manifest (no per-member
+        // metadata subprocess). Non-workspace targets are still probed
+        // individually.
+        let mut workspace_indices: Vec<usize> = Vec::new();
+        let mut other_indices: Vec<usize> = Vec::new();
+        for (i, (_dir, manifest)) in rust_targets.iter().enumerate() {
+            let is_workspace_root = fs::read_to_string(manifest)
+                .map(|text| {
+                    text.lines()
+                        .any(|line| line.trim_start().starts_with("[workspace"))
+                })
+                .unwrap_or(false);
+            if is_workspace_root {
+                workspace_indices.push(i);
+            } else {
+                other_indices.push(i);
             }
-            drop(tx);
-            for _ in 0..rust_targets.len() {
-                match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok((i, base)) => {
-                        bases.insert(rust_targets[i].0.clone(), base);
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+        }
+        let probe_indices = |indices: &[usize], bases: &mut BTreeMap<PathBuf, RustBase>, probes: &mut u64| {
+            if indices.is_empty() {
+                return;
+            }
+            let workers = options.scan_concurrency.clamp(1, 4).min(indices.len());
+            let next_index = AtomicUsize::new(0);
+            let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let targets_ref = &rust_targets;
+                    let indices_ref = indices;
+                    let next_ref = &next_index;
+                    scope.spawn(move || loop {
                         if cancel() {
                             break;
                         }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        let pos = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if pos >= indices_ref.len() {
+                            break;
+                        }
+                        let i = indices_ref[pos];
+                        let (dir, manifest) = &targets_ref[i];
+                        let base = probe_project_cancellable(dir, manifest, Some(cancel));
+                        if tx.send((i, base)).is_err() {
+                            break;
+                        }
+                    });
                 }
+                drop(tx);
+                for _ in 0..indices.len() {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok((i, base)) => {
+                            bases.insert(rust_targets[i].0.clone(), base);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if cancel() {
+                                break;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+            *probes = probes.saturating_add(indices.len() as u64);
+        };
+        let mut probes = 0u64;
+        probe_indices(&workspace_indices, &mut bases, &mut probes);
+        // Map canonical manifest path -> target index for workspace reuse.
+        let manifest_index: HashMap<PathBuf, usize> = rust_targets
+            .iter()
+            .enumerate()
+            .map(|(i, (_, manifest))| (canon_path(manifest), i))
+            .collect();
+        let mut covered_by_workspace: HashSet<usize> = HashSet::new();
+        for &wi in &workspace_indices {
+            let root_base = bases.get(&rust_targets[wi].0).cloned();
+            let Some(root_base) = root_base else { continue };
+            if root_base.error.is_some() {
+                continue;
             }
-        });
+            for member_manifest in &root_base.member_manifests {
+                let Some(&mi) = manifest_index.get(member_manifest) else {
+                    continue;
+                };
+                if mi == wi || bases.contains_key(&rust_targets[mi].0) {
+                    continue;
+                }
+                let (member_dir, _) = &rust_targets[mi];
+                let mut member_base = root_base.clone();
+                member_base.project_dir = member_dir.clone();
+                member_base.manifest_path = rust_targets[mi].1.clone();
+                bases.insert(member_dir.clone(), member_base);
+                covered_by_workspace.insert(mi);
+            }
+        }
+        let remaining: Vec<usize> = other_indices
+            .iter()
+            .copied()
+            .filter(|i| !covered_by_workspace.contains(i))
+            .collect();
+        probe_indices(&remaining, &mut bases, &mut probes);
+        actual_probes = Some(probes);
     }
     if cancel() {
         cancelled = true;
@@ -1316,7 +1382,7 @@ pub fn scan_with_observer(
             stats.metadata_failures += 1;
         }
     }
-    stats.metadata_probes = rust_targets.len() as u64;
+    stats.metadata_probes = actual_probes.unwrap_or(rust_targets.len() as u64);
     stats.metadata_ms = phase_start.elapsed().as_millis() as u64;
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;

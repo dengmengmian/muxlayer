@@ -79,7 +79,6 @@ pub struct BuildReport {
 #[derive(Debug, Clone, Copy, Default)]
 struct DirMeta {
     identity_known: bool,
-    dev: u64,
     ino_hi: u64,
     ino_lo: u64,
     mtime_ns: Option<i64>,
@@ -127,7 +126,6 @@ fn dir_meta(path: &Path) -> DirMeta {
             .and_then(|v| v.checked_add(meta.ctime_nsec()));
         DirMeta {
             identity_known: meta.ino() != 0,
-            dev: meta.dev(),
             ino_hi: 0,
             ino_lo: meta.ino(),
             mtime_ns,
@@ -154,9 +152,9 @@ fn dir_meta(path: &Path) -> DirMeta {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_nanos() as i64);
+        let _ = serial;
         DirMeta {
             identity_known: lo != 0 || hi != 0,
-            dev: serial,
             ino_hi: hi,
             ino_lo: lo,
             mtime_ns,
@@ -332,6 +330,21 @@ impl<'a> FullScanWriter<'a> {
 
     fn insert_implicit_dir(&mut self, parent_id: i64, name: &OsStr, path: &Path) -> Result<i64> {
         let meta = dir_meta(path);
+        if meta.identity_known {
+            let existing: Option<i64> = self
+                .tx
+                .prepare_cached(
+                    "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
+                )?
+                .query_row(
+                    params![self.scope, meta.ino_hi as i64, meta.ino_lo as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(id) = existing {
+                return Ok(id);
+            }
+        }
         let depth: i64 = self
             .tx
             .prepare_cached("SELECT depth FROM index_directories WHERE id = ?1")?

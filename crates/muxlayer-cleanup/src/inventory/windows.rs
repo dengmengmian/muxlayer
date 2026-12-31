@@ -136,14 +136,6 @@ fn wide_path(path: &Path) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn wide_str(raw: &[u16]) -> Vec<u16> {
-    raw.iter()
-        .copied()
-        .take_while(|c| *c != 0)
-        .chain(std::iter::once(0))
-        .collect()
-}
-
 fn map_win_error(code: Dword) -> InventoryErrorKind {
     match code {
         ERROR_ACCESS_DENIED => InventoryErrorKind::PermissionDenied,

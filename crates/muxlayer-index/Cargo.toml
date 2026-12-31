@@ -21,3 +21,7 @@ tempfile = "3.27.0"
 [[bin]]
 name = "muxlayer-index-bench"
 path = "src/bin/index_bench.rs"
+
+[[bin]]
+name = "muxlayer-index-real"
+path = "src/bin/index_real.rs"

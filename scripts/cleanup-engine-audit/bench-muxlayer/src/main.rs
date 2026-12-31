@@ -539,6 +539,32 @@ fn command_accounting(m: &HashMap<String, String>) {
     );
 }
 
+fn command_accounting_fast(m: &HashMap<String, String>) {
+    let path = get_path(m, "path").unwrap_or_else(|| PathBuf::from("."));
+    let cancel = || false;
+    let started = Instant::now();
+    let summary = muxlayer_cleanup::accounting::summarize_dir_cancellable_fast(
+        &path,
+        Some(&cancel),
+    );
+    let wall_ms = started.elapsed().as_millis() as u64;
+    emit(
+        &json!({
+            "command": "accounting-fast",
+            "path": path,
+            "wallMs": wall_ms,
+            "peakRssKb": peak_rss_kb(),
+            "allocatedBytes": summary.size.allocated_bytes,
+            "logicalBytes": summary.size.logical_bytes,
+            "files": summary.size.files,
+            "symlinks": summary.size.symlinks,
+            "hardlinksDeduped": summary.size.hardlinks_deduped,
+            "error": summary.error,
+        }),
+        get_path(m, "out").as_deref(),
+    );
+}
+
 fn command_smart_scan(m: &HashMap<String, String>) {
     let home = get_path(m, "home").unwrap_or_else(default_home);
     let policy = ProtectionPolicy::new(&[], &[]);
@@ -972,6 +998,7 @@ fn main() {
         "dev-scan" => command_dev_scan(&m),
         "disk-scan" => command_disk_scan(&m),
         "accounting" => command_accounting(&m),
+        "accounting-fast" => command_accounting_fast(&m),
         "smart-scan" => command_smart_scan(&m),
         "dupes-scan" => command_dupes(&m),
         "large-scan" => command_large(&m),
