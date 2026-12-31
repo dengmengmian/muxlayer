@@ -1,0 +1,37 @@
+{
+  "batch": "A.1.1 Final",
+  "repository": "dengmengmian/AgentGate",
+  "branch": "cleanup-engine-r9",
+  "initial_head": "e507c7655a16c5eb2ad47f171db9000ffc2d0ed8",
+  "initial_tree": "4ebea56eb31ee0de7cfb8f82df2f31e23d0b87e1",
+  "code_candidate_commit": "fa72b0536d89691f56e46bab7fb5e4b4fbef0813",
+  "code_candidate_tree": "b086833623a8f21139bc4ac7162e60f2f7c470a5",
+  "main_before": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
+  "main_after": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
+  "final_head": "RECORDED_IN_FINAL_LEDGER_COMMIT",
+  "final_tree": "RECORDED_IN_FINAL_LEDGER_COMMIT",
+  "local_commits": [
+    "feat(cleanup): migrate developer and smart scans to shared inventory with consistent 128-bit identity",
+    "docs(cleanup): record batch A.1.1 final acceptance and evidence"
+  ],
+  "temporary_resources_cleaned": [
+    "/tmp/a11-final-a.log",
+    "/tmp/a11-final-b.log",
+    "/tmp/a11-final-dev.log",
+    "/tmp/a11-final-home.log",
+    "/tmp/a11-final-disk.log",
+    "/tmp/a11-prof.sqlite",
+    "/tmp/a11-prof.sqlite-wal",
+    "/tmp/a11-prof.sqlite-shm",
+    "TempDir fixtures (multi-ecosystem, 100k files, SQLite indexes, WAL/SHM, home/appdata)",
+    "/tmp/muxlayer-go-probe-* (Go isolated probe HOME)"
+  ],
+  "remaining_temporary_worktrees": [],
+  "remaining_temporary_processes": [],
+  "remaining_temp_resources": [],
+  "real_user_data_policy": "real HOME / ~/Develop/app / internal disk read-only; indexes and appdata in temporary directory; no deletion/move/quarantine of real user files",
+  "push": "NOT_EXECUTED",
+  "tag": "NOT_EXECUTED",
+  "release": "NOT_EXECUTED",
+  "main_modified": false
+}
