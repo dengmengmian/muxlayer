@@ -18,8 +18,8 @@ use walkdir::WalkDir;
 
 use crate::ecosystem::{analyze_project_assets, GlobalCacheEnv};
 use crate::inventory::{
-    walk_inventory_serial_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventorySink,
-    SerialInventoryOptions,
+    walk_inventory_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventoryOptions,
+    InventorySink,
 };
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
@@ -481,7 +481,7 @@ struct ProjectSizeSink {
     kinds: Vec<ProjectKind>,
     build_prefixes: Vec<PathBuf>,
     size: ProjectSize,
-    seen_inodes: HashSet<(u64, u64)>,
+    seen_inodes: HashSet<(u64, u64, u64)>,
 }
 
 impl Default for ProjectSizeSink {
@@ -501,7 +501,7 @@ impl InventorySink for ProjectSizeSink {
         if entry.kind != EntryKind::File {
             return;
         }
-        if entry.nlink > 1 && !self.seen_inodes.insert((entry.dev, entry.ino)) {
+        if entry.nlink > 1 && !self.seen_inodes.insert((entry.dev, entry.ino_hi, entry.ino)) {
             return;
         }
         let rel = match parent.strip_prefix(&self.root) {
@@ -563,26 +563,29 @@ fn size_project(
     policy: &ProtectionPolicy,
     cancel: &(dyn Fn() -> bool + Sync),
     entries: &AtomicU64,
+    inner_workers: usize,
 ) -> ProjectSize {
     let skip = |p: &Path| policy.is_excluded(p) || seed.nested_exclude.contains(p);
-    let cancel_fn = || cancel();
-    let opts = SerialInventoryOptions {
+    let opts = InventoryOptions {
         root: &seed.dir,
+        concurrency: inner_workers.max(1),
         same_device: true,
         skip: Some(&skip),
-        cancel: Some(&cancel_fn),
+        cancel: Some(cancel),
         disable_dataless_materialization: true,
         entries_counter: Some(entries),
     };
-    let sink = ProjectSizeSink {
-        root: seed.dir.clone(),
-        kinds: seed.kinds.clone(),
-        build_prefixes: seed.build_prefixes.clone(),
+    let root = seed.dir.clone();
+    let kinds = seed.kinds.clone();
+    let build_prefixes = seed.build_prefixes.clone();
+    let make_sink = move || ProjectSizeSink {
+        root: root.clone(),
+        kinds: kinds.clone(),
+        build_prefixes: build_prefixes.clone(),
         size: ProjectSize::default(),
         seen_inodes: HashSet::new(),
     };
-    let walk = walk_inventory_serial_with_sink(&opts, sink);
-    entries.fetch_add((walk.stats.entries + 1) % 256, Ordering::Relaxed);
+    let walk = walk_inventory_with_sink::<ProjectSizeSink, _>(&opts, make_sink);
     let mut out = walk.sink.size;
     out.total = out
         .build
@@ -1383,6 +1386,13 @@ pub fn scan_with_observer(
     // ---- Phase 4: parallel sizing (bounded by scan_concurrency) ----
     let phase_start = Instant::now();
     let workers = options.scan_concurrency.clamp(1, 4).min(seeds.len().max(1));
+    // Global concurrency budget shared across the outer project workers and
+    // each project's inner directory workers (no nested unbounded pooling).
+    let total_budget = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let inner_workers = (total_budget / workers.max(1)).clamp(1, 4);
     let size_entries = AtomicU64::new(0);
     let next_index = AtomicUsize::new(0);
     let mut sizes: Vec<Option<ProjectSize>> = vec![None; seeds.len()];
@@ -1402,7 +1412,13 @@ pub fn scan_with_observer(
                 if idx >= seeds_ref.len() {
                     break;
                 }
-                let result = size_project(&seeds_ref[idx], policy_ref, cancel, entries_ref);
+                let result = size_project(
+                    &seeds_ref[idx],
+                    policy_ref,
+                    cancel,
+                    entries_ref,
+                    inner_workers,
+                );
                 if tx.send((idx, result)).is_err() {
                     break;
                 }
