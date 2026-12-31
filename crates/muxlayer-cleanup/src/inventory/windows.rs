@@ -35,6 +35,7 @@ const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: Dword = 0x0040_0000;
 const FILE_ID_BOTH_DIR_INFO_CLASS: i32 = 10;
 const FILE_ID_EXTD_DIR_INFO_CLASS: i32 = 19;
 const FILE_STANDARD_INFO_CLASS: i32 = 1;
+const FILE_ID_INFO_CLASS: i32 = 18;
 
 const ERROR_NO_MORE_FILES: Dword = 18;
 const ERROR_INVALID_FUNCTION: Dword = 1;
@@ -92,6 +93,30 @@ extern "system" {
         lpsz_volume_path_name: *mut u16,
         cch_buffer_length: Dword,
     ) -> Bool;
+    fn ReadDirectoryChangesW(
+        h_directory: Handle,
+        lp_buffer: *mut c_void,
+        n_buffer_length: Dword,
+        b_watch_subtree: Bool,
+        dw_notify_filter: Dword,
+        lp_bytes_returned: *mut Dword,
+        lp_overlapped: *mut c_void,
+        lp_completion_routine: *mut c_void,
+    ) -> Bool;
+    fn CreateEventW(
+        lp_event_attributes: *mut c_void,
+        b_manual_reset: Bool,
+        b_initial_state: Bool,
+        lp_name: *const u16,
+    ) -> Handle;
+    fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: Dword) -> Dword;
+    fn GetOverlappedResult(
+        h_file: Handle,
+        lp_overlapped: *mut c_void,
+        lp_number_of_bytes_transferred: *mut Dword,
+        b_wait: Bool,
+    ) -> Bool;
+    fn CancelIoEx(h_file: Handle, lp_overlapped: *mut c_void) -> Bool;
 }
 
 fn wide_path(path: &Path) -> Vec<u16> {
@@ -543,6 +568,49 @@ pub fn file_link_count(path: &Path) -> Option<u64> {
     }
 }
 
+#[repr(C)]
+#[derive(Default, Clone, Copy)]
+struct FileIdInfo {
+    volume_serial_number: u64,
+    file_id: [u8; 16],
+}
+
+/// Stable 128-bit identity for a file or directory via `FileIdInfo`:
+/// returns `(volume_serial, file_id_low, file_id_high)`.
+pub fn file_identity(path: &Path) -> Option<(u64, u64, u64)> {
+    let w = wide_path(path);
+    let handle = unsafe {
+        CreateFileW(
+            w.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut info = FileIdInfo::default();
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FILE_ID_INFO_CLASS,
+            (&mut info as *mut FileIdInfo).cast(),
+            std::mem::size_of::<FileIdInfo>() as u32,
+        )
+    };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 {
+        return None;
+    }
+    let lo = u64::from_le_bytes(info.file_id[0..8].try_into().ok()?);
+    let hi = u64::from_le_bytes(info.file_id[8..16].try_into().ok()?);
+    Some((info.volume_serial_number, lo, hi))
+}
+
 /// Volume serial number for `path` (0 when unavailable).
 pub fn volume_serial(path: &Path) -> Option<u64> {
     let w = wide_path(path);
@@ -912,5 +980,207 @@ pub mod usn {
         }
         unsafe { CloseHandle(handle) };
         Ok(records)
+    }
+}
+
+
+/// Standard-user directory change notifications (`ReadDirectoryChangesW`).
+///
+/// Used when USN Journal access is unavailable (non-NTFS, standard user, or
+/// volume permission denied). It is not persistent across restarts; callers
+/// must perform a full calibration after a gap, and must treat buffer
+/// overflow (`ERROR_NOTIFY_ENUM_DIR`) as lost continuity.
+pub mod notify {
+    use super::*;
+
+    pub const FILE_NOTIFY_CHANGE_FILE_NAME: Dword = 0x1;
+    pub const FILE_NOTIFY_CHANGE_DIR_NAME: Dword = 0x2;
+    pub const FILE_NOTIFY_CHANGE_ATTRIBUTES: Dword = 0x4;
+    pub const FILE_NOTIFY_CHANGE_SIZE: Dword = 0x8;
+    pub const FILE_NOTIFY_CHANGE_LAST_WRITE: Dword = 0x10;
+    pub const FILE_NOTIFY_CHANGE_CREATION: Dword = 0x40;
+    pub const FILE_NOTIFY_CHANGE_SECURITY: Dword = 0x100;
+    const ERROR_NOTIFY_ENUM_DIR: Dword = 1022;
+    const ERROR_IO_PENDING: Dword = 997;
+    const WAIT_OBJECT_0: Dword = 0;
+    const WAIT_TIMEOUT: Dword = 0x102;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NotifyAction {
+        Added,
+        Removed,
+        Modified,
+        RenamedOldName,
+        RenamedNewName,
+        Other(u32),
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct NotifyRecord {
+        pub relative_name: String,
+        pub action: NotifyAction,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    pub struct NotifyBatch {
+        pub records: Vec<NotifyRecord>,
+        /// Buffer overflow: changes were lost; caller must full-rescan.
+        pub overflowed: bool,
+    }
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: Dword,
+        offset_high: Dword,
+        h_event: Handle,
+    }
+
+    /// Block up to `timeout_ms` for changes under `dir` (recursive).
+    /// Returns `Err(win32_error)` on failure; never fabricates an empty batch.
+    pub fn wait_for_changes(
+        dir: &Path,
+        timeout_ms: u32,
+        buffer_size: usize,
+        filter: Dword,
+    ) -> Result<NotifyBatch, Dword> {
+        let w = wide_path(dir);
+        let handle = unsafe {
+            CreateFileW(
+                w.as_ptr(),
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(unsafe { GetLastError() });
+        }
+        let event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            let err = unsafe { GetLastError() };
+            unsafe { CloseHandle(handle) };
+            return Err(err);
+        }
+        let mut ov = Overlapped {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            h_event: event,
+        };
+        let mut buffer = vec![0u8; buffer_size.max(4096)];
+        let mut bytes_returned: Dword = 0;
+        let ok = unsafe {
+            ReadDirectoryChangesW(
+                handle,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as Dword,
+                1,
+                filter,
+                &mut bytes_returned,
+                (&mut ov as *mut Overlapped).cast(),
+                std::ptr::null_mut(),
+            )
+        };
+        let wait = if ok != 0 {
+            WAIT_OBJECT_0
+        } else {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                unsafe { WaitForSingleObject(event, timeout_ms) }
+            } else {
+                unsafe { CloseHandle(event) };
+                unsafe { CloseHandle(handle) };
+                return Err(err);
+            }
+        };
+        if wait == WAIT_TIMEOUT {
+            unsafe {
+                CancelIoEx(handle, (&mut ov as *mut Overlapped).cast());
+                let mut ignored: Dword = 0;
+                GetOverlappedResult(
+                    handle,
+                    (&mut ov as *mut Overlapped).cast(),
+                    &mut ignored,
+                    1,
+                );
+                CloseHandle(event);
+                CloseHandle(handle);
+            }
+            return Ok(NotifyBatch::default());
+        }
+        let mut transferred: Dword = bytes_returned;
+        if wait != WAIT_OBJECT_0 {
+            let err = unsafe { GetLastError() };
+            unsafe {
+                CloseHandle(event);
+                CloseHandle(handle);
+            }
+            return Err(err);
+        }
+        let got = unsafe {
+            GetOverlappedResult(
+                handle,
+                (&mut ov as *mut Overlapped).cast(),
+                &mut transferred,
+                0,
+            )
+        };
+        let io_err = if got == 0 { Some(unsafe { GetLastError() }) } else { None };
+        unsafe {
+            CloseHandle(event);
+            CloseHandle(handle);
+        }
+        if let Some(err) = io_err {
+            if err == ERROR_NOTIFY_ENUM_DIR {
+                return Ok(NotifyBatch {
+                    records: Vec::new(),
+                    overflowed: true,
+                });
+            }
+            return Err(err);
+        }
+        let len = (transferred as usize).min(buffer.len());
+        let mut records = Vec::new();
+        let mut off = 0usize;
+        while off + 12 <= len {
+            let next = unsafe { *(buffer.as_ptr().add(off) as *const u32) } as usize;
+            let action = unsafe { *(buffer.as_ptr().add(off + 4) as *const u32) };
+            let name_len = unsafe { *(buffer.as_ptr().add(off + 8) as *const u32) } as usize;
+            if off + 12 + name_len > len {
+                break;
+            }
+            let mut units = Vec::with_capacity(name_len / 2);
+            for i in 0..name_len / 2 {
+                let lo = buffer[off + 12 + i * 2] as u16;
+                let hi = buffer[off + 12 + i * 2 + 1] as u16;
+                units.push(lo | (hi << 8));
+            }
+            let action = match action {
+                1 => NotifyAction::Added,
+                2 => NotifyAction::Removed,
+                3 => NotifyAction::Modified,
+                4 => NotifyAction::RenamedOldName,
+                5 => NotifyAction::RenamedNewName,
+                other => NotifyAction::Other(other),
+            };
+            records.push(NotifyRecord {
+                relative_name: String::from_utf16_lossy(&units),
+                action,
+            });
+            if next == 0 {
+                break;
+            }
+            off += next;
+        }
+        Ok(NotifyBatch {
+            records,
+            overflowed: false,
+        })
     }
 }

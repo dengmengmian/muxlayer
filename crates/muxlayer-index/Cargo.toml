@@ -1,0 +1,23 @@
+[package]
+name = "muxlayer-index"
+version = "0.1.0"
+edition = "2021"
+description = "MuxLayer Cleanup Center persistent file index, incremental refresh and change watchers"
+publish = false
+license = "UNLICENSED"
+
+[dependencies]
+muxlayer-cleanup = { path = "../muxlayer-cleanup" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[[bin]]
+name = "muxlayer-index-bench"
+path = "src/bin/index_bench.rs"
