@@ -1,0 +1,8 @@
+[package]
+name = "windows-native-scanner-poc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "R9 read-only Windows traversal PoC: Win32 directory enumeration, allocation accounting, optional USN enumeration."
+
+[workspace]

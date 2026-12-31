@@ -79,6 +79,8 @@ fn scan_root(root: &Path) -> ScanSnapshot {
         scan_concurrency: 2,
         active_tasks: vec![(root.join("__none__"), MANAGED_QUERY_SENTINEL.to_string())],
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, ScanState::Completed);

@@ -47,6 +47,8 @@ fn scan_emits_skeletons_before_ready_projects_and_finishes_consistently() {
         scan_concurrency: 3,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let mut events: Vec<String> = Vec::new();
     let mut skeleton_seen_before_ready = false;
@@ -106,6 +108,8 @@ fn scan_cancels_promptly_mid_sizing() {
         scan_concurrency: 1,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let flag = Arc::new(AtomicBool::new(false));
     let flag2 = flag.clone();
@@ -143,6 +147,8 @@ fn scoped_scan_authorizes_full_roots_while_walking_subset() {
         scan_concurrency: 2,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, ScanState::Completed);

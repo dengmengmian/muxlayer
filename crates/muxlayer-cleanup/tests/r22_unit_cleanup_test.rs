@@ -102,6 +102,8 @@ fn scan_root(root: &Path) -> ScanSnapshot {
         scan_concurrency: 2,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, ScanState::Completed);
@@ -956,6 +958,8 @@ fn protecting_a_fingerprint_unit_keeps_the_whole_unit_protected() {
         scan_concurrency: 2,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     let asset = snap

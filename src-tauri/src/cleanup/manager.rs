@@ -184,6 +184,20 @@ struct PartialScanState {
     projects: BTreeMap<String, Project>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct DevSummary {
+    pub loaded: bool,
+    pub stale: bool,
+    pub state: String,
+    pub last_scan_at_ms: Option<i64>,
+    pub project_count: u32,
+    pub project_bytes: u64,
+    /// Default-selectable, regenerable project/global cache bytes.
+    pub recommended_bytes: u64,
+    pub protected_projects: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanPartialView {
@@ -204,6 +218,16 @@ struct ActiveScan {
 struct CurrentScan {
     snapshot: Arc<ScanSnapshot>,
     stale: bool,
+}
+
+/// Resolved configuration for one development scan. Whole-disk default scans
+/// derive their cleanup authorization from discovered projects, never `/`.
+#[derive(Debug, Clone)]
+struct DevScanPlan {
+    roots: Vec<PathBuf>,
+    authorized_roots: Option<Vec<PathBuf>>,
+    discover_authorized: bool,
+    rules: Vec<ProtectionRule>,
 }
 
 /// Scope of a local refresh; only the affected projects/repos/caches are
@@ -385,13 +409,17 @@ impl CleanupManager {
                 return;
             }
         };
-        let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
+        let roots_json = self.dev_scan_config_key(&settings);
         let valid = stored.scanner_version == CLEANUP_SCANNER_VERSION
             && stored.rules_fp == rules_fingerprint(&rules, settings.keep_days)
             && stored.roots_json == roots_json
             && snapshot.state == ScanState::Completed
             && stored.scan_id == snapshot.scan_id;
-        snapshot.authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        // Whole-disk scans persist the discovered project/repository roots;
+        // only legacy/explicit dev_roots configs replace them.
+        if !settings.dev_roots.is_empty() || snapshot.authorized_roots.is_empty() {
+            snapshot.authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        }
         snapshot.historical = true;
         snapshot.stale = !valid;
         let status = ScanStatusView {
@@ -458,7 +486,7 @@ impl CleanupManager {
                 return;
             }
         };
-        let roots_json = serde_json::to_string(&settings.dev_roots).unwrap_or_default();
+        let roots_json = self.dev_scan_config_key(settings);
         let fp = rules_fingerprint(rules, settings.keep_days);
         if let Err(e) = store::save_scan_snapshot(
             &conn,
@@ -899,9 +927,7 @@ impl CleanupManager {
 
     pub fn start_scan(self: &Arc<Self>) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
-        if settings.dev_roots.is_empty() {
-            return Err(AppError::new("INVALID_INPUT", "请先添加开发目录"));
-        }
+        let plan = self.dev_scan_plan(&settings, rules.clone())?;
         let mut st = self.lock()?;
         if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
@@ -954,6 +980,7 @@ impl CleanupManager {
                 scan_id_for_task,
                 generation,
                 settings,
+                plan,
                 rules,
                 cancel,
                 partial,
@@ -961,6 +988,118 @@ impl CleanupManager {
             );
         });
         Ok(scan_id)
+    }
+
+    /// Resolve the scan roots for a development scan. Explicit `dev_roots`
+    /// remain a user-configured restriction; otherwise the unified ScanScope
+    /// (default: Entire Mac) applies and authorization is derived from the
+    /// discovered projects.
+    fn dev_scan_plan(
+        &self,
+        settings: &CleanupSettings,
+        rules: Vec<ProtectionRule>,
+    ) -> Result<DevScanPlan, AppError> {
+        if !settings.dev_roots.is_empty() {
+            let roots = Self::authorized_roots(&settings.dev_roots);
+            if roots.is_empty() {
+                return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
+            }
+            return Ok(DevScanPlan {
+                roots: roots.clone(),
+                authorized_roots: Some(roots),
+                discover_authorized: false,
+                rules,
+            });
+        }
+        let scope = super::scope_api::parse_scope(&settings.scan_scope_json)?;
+        let resolved = super::scope_api::resolve_for_shared(&self.shared, &scope)?;
+        let roots: Vec<PathBuf> = resolved.roots.iter().map(PathBuf::from).collect();
+        if roots.is_empty() {
+            return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
+        }
+        let mut merged_rules = rules;
+        for (i, ex) in resolved.exclusions.iter().enumerate() {
+            merged_rules.push(ProtectionRule {
+                id: format!("scope-exclude:{i}"),
+                kind: "exclude".to_string(),
+                value: ex.clone(),
+                note: Some("扫描范围排除".to_string()),
+            });
+        }
+        Ok(DevScanPlan {
+            roots,
+            authorized_roots: None,
+            discover_authorized: true,
+            rules: merged_rules,
+        })
+    }
+
+    /// Stable key describing the effective development scan scope, used to
+    /// mark persisted snapshots stale when settings change.
+    pub(crate) fn dev_scan_config_key(&self, settings: &CleanupSettings) -> String {
+        if !settings.dev_roots.is_empty() {
+            return serde_json::to_string(&settings.dev_roots).unwrap_or_default();
+        }
+        let scope = super::scope_api::parse_scope(&settings.scan_scope_json)
+            .unwrap_or_else(|_| muxlayer_cleanup::scope::ScanScope::entire_mac());
+        match super::scope_api::resolve_for_shared(&self.shared, &scope) {
+            Ok(resolved) => format!("scope:{}", resolved.fingerprint),
+            Err(_) => "scope:unresolved".to_string(),
+        }
+    }
+
+    /// Lightweight summary for the cleanup overview (no snapshot cloning).
+    pub fn dev_summary(&self) -> DevSummary {
+        let (state, last_scan_at_ms) = match self.state.lock() {
+            Ok(st) => (
+                st.status
+                    .as_ref()
+                    .map(|s| scan_state_str(s.state).to_string())
+                    .unwrap_or_else(|| "idle".to_string()),
+                st.status.as_ref().map(|s| s.started_at_ms),
+            ),
+            Err(_) => ("idle".to_string(), None),
+        };
+        let current = match self.state.lock() {
+            Ok(st) => st.current.clone(),
+            Err(_) => None,
+        };
+        let Some(current) = current else {
+            return DevSummary {
+                loaded: false,
+                stale: false,
+                state,
+                last_scan_at_ms,
+                ..DevSummary::default()
+            };
+        };
+        let snap = &current.snapshot;
+        let mut recommended: u64 = 0;
+        for c in snap.candidates.values() {
+            if c.default_selected {
+                recommended = recommended.saturating_add(c.reclaimable_bytes);
+            }
+        }
+        for a in snap.asset_candidates.values() {
+            if a.cleanable && a.default_selected && a.scope == "project" {
+                recommended = recommended.saturating_add(a.reclaimable_bytes);
+            }
+        }
+        for g in &snap.global_caches {
+            if g.cleanable && g.candidate_id.is_some() && !g.requires_network {
+                recommended = recommended.saturating_add(g.reclaimable_bytes);
+            }
+        }
+        DevSummary {
+            loaded: snap.state == ScanState::Completed,
+            stale: current.stale,
+            state,
+            last_scan_at_ms: last_scan_at_ms.or(Some(snap.created_at_ms)),
+            project_count: snap.projects.len() as u32,
+            project_bytes: snap.totals.total_bytes,
+            recommended_bytes: recommended,
+            protected_projects: snap.totals.protected_projects as u32,
+        }
     }
 
     fn record_progress(
@@ -1000,18 +1139,20 @@ impl CleanupManager {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_scan(
         self: Arc<Self>,
         scan_id: String,
         generation: u64,
         settings: CleanupSettings,
+        plan: DevScanPlan,
         rules: Vec<ProtectionRule>,
         cancel: Arc<AtomicBool>,
         partial: Arc<Mutex<PartialScanState>>,
         config_epoch: u64,
     ) {
         let started = Instant::now();
-        let roots: Vec<PathBuf> = settings.dev_roots.iter().map(PathBuf::from).collect();
+        let roots: Vec<PathBuf> = plan.roots.clone();
         let raw_env = self.raw_env();
         let cancel_flag_env = cancel.clone();
         let global_cache_env = Some(resolve_global_cache_env(&raw_env, &|| {
@@ -1022,14 +1163,16 @@ impl CleanupManager {
             scan_id: scan_id.clone(),
             generation,
             roots,
-            authorized_roots: None,
-            user_rules: rules.clone(),
+            authorized_roots: plan.authorized_roots.clone(),
+            user_rules: plan.rules.clone(),
             extra_protected: self.extra_protected.clone(),
             keep_days: settings.keep_days,
             now_ms: now_ms(),
             scan_concurrency: settings.scan_concurrency as usize,
             active_tasks,
             global_cache_env,
+            discover_authorized_roots: plan.discover_authorized,
+            home_dir: Some(self.shared.home.clone()),
         };
         let cancel_for_cb = cancel.clone();
         let cancel_for_scan = cancel.clone();
@@ -1336,7 +1479,11 @@ impl CleanupManager {
             return Err(AppError::new("NOT_FOUND", "扫描结果不可用，请重新扫描"));
         }
         let policy = self.build_policy(&rules);
-        let authorized_roots = Self::authorized_roots(&settings.dev_roots);
+        let authorized_roots = if current.snapshot.authorized_roots.is_empty() {
+            Self::authorized_roots(&settings.dev_roots)
+        } else {
+            current.snapshot.authorized_roots.clone()
+        };
         if authorized_roots.is_empty() {
             return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新扫描"));
         }
@@ -1424,7 +1571,6 @@ impl CleanupManager {
         // miss a rule added just before confirmation.
         let (settings, rules) = self.load_settings_and_rules()?;
         let policy = self.build_policy(&rules);
-        let authorized_roots = Self::authorized_roots(&settings.dev_roots);
         let current = st.current.clone();
         let snapshot_plan = st
             .plans
@@ -1436,6 +1582,11 @@ impl CleanupManager {
                 "PLAN_EXPIRED",
                 "清理计划对应的扫描结果已失效，请重新扫描",
             ));
+        };
+        let authorized_roots = if current.snapshot.authorized_roots.is_empty() {
+            Self::authorized_roots(&settings.dev_roots)
+        } else {
+            current.snapshot.authorized_roots.clone()
         };
         if current.stale
             || current.snapshot.historical
@@ -1918,7 +2069,17 @@ impl CleanupManager {
         }
         let canon = std::fs::canonicalize(&norm).unwrap_or(norm);
         let settings = self.load_settings_and_rules()?.0;
-        let roots = Self::authorized_roots(&settings.dev_roots);
+        let snap_roots = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|st| st.current.as_ref().map(|c| c.snapshot.authorized_roots.clone()))
+            .unwrap_or_default();
+        let roots = if snap_roots.is_empty() {
+            Self::authorized_roots(&settings.dev_roots)
+        } else {
+            snap_roots
+        };
         let allowed = roots.iter().any(|r| canon.starts_with(r));
         if !allowed {
             return Err(AppError::new("PROTECTED", "仅支持在已授权的开发目录中定位"));
@@ -2066,6 +2227,8 @@ impl CleanupManager {
             scan_concurrency: settings.scan_concurrency as usize,
             active_tasks: self.active_agent_tasks(),
             global_cache_env: None,
+            discover_authorized_roots: false,
+            home_dir: Some(self.shared.home.clone()),
         };
         let scoped = scan(&options, &cancel, &mut |_| {});
         if scoped.state != ScanState::Completed {
@@ -2110,11 +2273,7 @@ impl CleanupManager {
     pub fn refresh_json(&self, scope: RefreshScope) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
         let policy = self.build_policy(&rules);
-        let authorized = Self::authorized_roots(&settings.dev_roots);
-        if authorized.is_empty() {
-            return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
-        }
-        let (current, next_generation, config_epoch) = {
+        let (current, next_generation, config_epoch, authorized) = {
             let mut st = self.lock()?;
             if st.active_scan.is_some() || st.refreshing {
                 return Err(AppError::new(
@@ -2137,8 +2296,21 @@ impl CleanupManager {
                     "历史或已过期的快照请先重新扫描完整刷新",
                 ));
             }
+            let authorized = if cur.snapshot.authorized_roots.is_empty() {
+                Self::authorized_roots(&settings.dev_roots)
+            } else {
+                cur.snapshot.authorized_roots.clone()
+            };
+            if authorized.is_empty() {
+                return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
+            }
             st.refreshing = true;
-            (cur, st.generation.wrapping_add(1).max(1), st.config_epoch)
+            (
+                cur,
+                st.generation.wrapping_add(1).max(1),
+                st.config_epoch,
+                authorized,
+            )
         };
         let result = self.do_refresh(
             &scope,

@@ -567,6 +567,8 @@ fn full_scan_leaves_untrusted_projects_and_toolchain_state_unchanged() {
         scan_concurrency: 2,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, muxlayer_cleanup::types::ScanState::Completed);

@@ -48,6 +48,12 @@ pub struct ScanOptions {
     /// Resolved global cache environment; `None` skips global cache probing
     /// (unit tests / minimal scans).
     pub global_cache_env: Option<GlobalCacheEnv>,
+    /// When true (whole-disk default scope), the cleanup authorization roots
+    /// are derived from the discovered projects/repositories/worktrees instead
+    /// of the scan roots (never `/`).
+    pub discover_authorized_roots: bool,
+    /// Current user home, used to prune noise directories for whole-disk scans.
+    pub home_dir: Option<PathBuf>,
 }
 
 /// Incremental results emitted while a scan is still running.
@@ -203,10 +209,110 @@ struct RootDiscovery {
     cancelled: bool,
 }
 
+const HOME_NOISE_DIRS: &[&str] = &[
+    ".cache",
+    ".npm",
+    ".pnpm-store",
+    ".yarn",
+    ".rustup",
+    ".cargo",
+    ".gradle",
+    ".m2",
+    ".nvm",
+    ".pyenv",
+    ".rbenv",
+    ".local",
+    ".Trash",
+    "Applications",
+    "Music",
+    "Movies",
+    "Pictures",
+    "Public",
+];
+
+/// Whole-disk discovery only descends /Users. A worktree registered under a
+/// scanned repo must live in that visible tree (never /Volumes, /opt, system
+/// paths, shared folders or home Library/cache noise) to be auto-authorized.
+fn authorize_full_disk_worktree(path: &Path, home: Option<&Path>) -> bool {
+    if !crate::rustmod::path_within_roots(path, &[PathBuf::from("/Users")]) {
+        return false;
+    }
+    let raw = path.to_string_lossy();
+    if raw == "/Users/Shared" || raw.starts_with("/Users/Shared/") {
+        return false;
+    }
+    if let Some(home) = home {
+        if let Ok(rel) = path.strip_prefix(home) {
+            if let Some(std::path::Component::Normal(first)) = rel.components().next() {
+                let name = first.to_string_lossy();
+                if name == "Library" || HOME_NOISE_DIRS.contains(&name.as_ref()) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+fn skip_discovery_dir(
+    path: &Path,
+    name: &str,
+    root: &Path,
+    home: Option<&Path>,
+    prune_home_noise: bool,
+) -> bool {
+    if DISCOVERY_PRUNE_DIRS.contains(&name) {
+        return true;
+    }
+    if prune_home_noise && HOME_NOISE_DIRS.contains(&name) {
+        return true;
+    }
+    if name == "Library" {
+        if path == Path::new("/Library") || home.map(|h| path == h.join("Library")).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    if root == Path::new("/") {
+        // Whole-disk scan: descend only into /Users (per-user homes); system,
+        // private, virtual and volume mount trees are skipped explicitly.
+        let rel = path.strip_prefix("/").ok();
+        let first = rel
+            .and_then(|r| r.components().next())
+            .map(|c| c.as_os_str());
+        if first != Some(std::ffi::OsStr::new("Users")) {
+            return true;
+        }
+    }
+    let raw = path.to_string_lossy();
+    if matches!(
+        raw.as_ref(),
+        "/System"
+            | "/Library"
+            | "/Applications"
+            | "/usr"
+            | "/bin"
+            | "/sbin"
+            | "/dev"
+            | "/private"
+            | "/cores"
+            | "/Volumes"
+            | "/opt"
+            | "/Network"
+            | "/.Spotlight-V100"
+            | "/.fseventsd"
+            | "/Users/Shared"
+    ) {
+        return true;
+    }
+    false
+}
+
 fn discover_root(
     root: &Path,
     policy: &ProtectionPolicy,
     cancel: &(dyn Fn() -> bool + Sync),
+    home: Option<&Path>,
 ) -> RootDiscovery {
     let mut out = RootDiscovery {
         entries: 0,
@@ -217,6 +323,10 @@ fn discover_root(
     };
     let projects = &mut out.projects;
     let repo_dirs = &mut out.repo_dirs;
+    // Home noise pruning only applies when the walk starts at "/" or at the
+    // user's whole home; explicit project/subdirectory roots keep projects
+    // even if a directory happens to share a common cache folder name.
+    let prune_home_noise = root == Path::new("/") || home.map(|h| root == h).unwrap_or(false);
     // `root` is already canonical (effective_roots) and symlinks are never
     // followed, so walked paths stay canonical without per-entry canonicalize.
     let walker = WalkDir::new(root)
@@ -249,7 +359,7 @@ fn discover_root(
                 return false;
             }
             if file_type.is_dir() {
-                if DISCOVERY_PRUNE_DIRS.contains(&name.as_ref()) {
+                if skip_discovery_dir(path, &name, root, home, prune_home_noise) {
                     return false;
                 }
                 return true;
@@ -969,13 +1079,15 @@ pub fn scan_with_observer(
         None => roots.clone(),
     };
     let policy = ProtectionPolicy::new(&options.user_rules, &options.extra_protected);
+    let mut authorized = authorized.clone();
 
     let finish = |state: ScanState,
                   projects: Vec<Project>,
                   worktrees: Vec<crate::types::WorktreeInfo>,
                   candidates: HashMap<String, Candidate>,
                   errors: ErrorCollector,
-                  stats: &ScanStats|
+                  stats: &ScanStats,
+                  authorized: &[PathBuf]|
      -> ScanSnapshot {
         let mut snap = ScanSnapshot {
             scan_id: options.scan_id.clone(),
@@ -1000,21 +1112,23 @@ pub fn scan_with_observer(
             global_caches: Vec::new(),
             candidates,
             asset_candidates: HashMap::new(),
-            authorized_roots: authorized.clone(),
+            authorized_roots: authorized.to_vec(),
         };
-        recompute_totals(&mut snap, &policy, &authorized);
+        recompute_totals(&mut snap, &policy, authorized);
         snap
     };
-    let empty_cancelled = |errors: ErrorCollector, stats: &ScanStats| -> ScanSnapshot {
-        finish(
-            ScanState::Cancelled,
-            Vec::new(),
-            Vec::new(),
-            HashMap::new(),
-            errors,
-            stats,
-        )
-    };
+    let empty_cancelled =
+        |errors: ErrorCollector, stats: &ScanStats, authorized: &[PathBuf]| -> ScanSnapshot {
+            finish(
+                ScanState::Cancelled,
+                Vec::new(),
+                Vec::new(),
+                HashMap::new(),
+                errors,
+                stats,
+                authorized,
+            )
+        };
 
     let mut discovery_entries = 0u64;
     let mut marks: BTreeMap<PathBuf, FoundMark> = BTreeMap::new();
@@ -1028,7 +1142,7 @@ pub fn scan_with_observer(
             cancelled = true;
             break;
         }
-        let found = discover_root(root, &policy, cancel);
+        let found = discover_root(root, &policy, cancel, options.home_dir.as_deref());
         discovery_entries += found.entries;
         errors.merge(&found.errors);
         for (path, mark) in found.projects {
@@ -1061,7 +1175,16 @@ pub fn scan_with_observer(
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
+    }
+    if options.discover_authorized_roots {
+        // Whole-disk default scope: authorize only the discovered project
+        // directories + repositories, never the scan root `/`.
+        let mut auto: Vec<PathBuf> = marks.keys().cloned().collect();
+        auto.extend(repo_dirs.iter().cloned());
+        auto.sort();
+        auto.dedup();
+        authorized = auto;
     }
     // Emit project skeletons immediately so the UI can render progress before
     // heavy sizing/analysis completes.
@@ -1142,7 +1265,7 @@ pub fn scan_with_observer(
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
     }
 
     // Workspace members merge into their root project (if the root is in scope).
@@ -1281,7 +1404,7 @@ pub fn scan_with_observer(
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
     }
     for slot in sizes.iter_mut() {
         if slot.is_none() {
@@ -1301,9 +1424,27 @@ pub fn scan_with_observer(
     });
     let phase_start = Instant::now();
     let mut wt_errors: Vec<String> = Vec::new();
+    // For whole-disk scans the walk roots stay the visibility boundary so
+    // linked worktrees are not misclassified as outside roots; authorization
+    // is narrowed to discovered project/repository/worktree paths below.
+    let whole_disk = roots.iter().any(|r| r == Path::new("/"));
+    let wt_roots: Vec<PathBuf> = if options.discover_authorized_roots {
+        roots
+            .iter()
+            .map(|r| {
+                if r == Path::new("/") {
+                    PathBuf::from("/Users")
+                } else {
+                    r.clone()
+                }
+            })
+            .collect()
+    } else {
+        authorized.clone()
+    };
     let raw_repos: Vec<RawRepo> = discover_worktrees_parallel(
         &repo_dirs,
-        &authorized,
+        &wt_roots,
         &policy,
         &options.active_tasks,
         cancel,
@@ -1313,11 +1454,28 @@ pub fn scan_with_observer(
     for msg in wt_errors {
         errors.record("other", None, msg);
     }
+    if options.discover_authorized_roots {
+        for repo in &raw_repos {
+            for wt in &repo.worktrees {
+                if wt.outside_roots || policy.is_excluded(&wt.path) {
+                    continue;
+                }
+                if whole_disk
+                    && !authorize_full_disk_worktree(&wt.path, options.home_dir.as_deref())
+                {
+                    continue;
+                }
+                if !authorized.contains(&wt.path) {
+                    authorized.push(wt.path.clone());
+                }
+            }
+        }
+    }
     stats.worktrees_ms = phase_start.elapsed().as_millis() as u64;
     if cancel() {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
     }
 
     // ---- Phase 6: parallel Rust/ecosystem analysis + project models ----
@@ -1435,7 +1593,7 @@ pub fn scan_with_observer(
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
     }
 
     let mut projects: Vec<Project> = Vec::new();
@@ -1488,7 +1646,7 @@ pub fn scan_with_observer(
     if cancel() {
         stats.total_ms = started.elapsed().as_millis() as u64;
         stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
-        return empty_cancelled(errors, &stats);
+        return empty_cancelled(errors, &stats, &authorized);
     }
 
     // ---- Phase 7: attach worktree sizes / identity ----
@@ -1562,6 +1720,7 @@ pub fn scan_with_observer(
         candidates,
         errors,
         &stats,
+        &authorized,
     );
     snap.asset_candidates = asset_candidates;
     snap.assets = assets;

@@ -138,7 +138,11 @@ def diff_sentinel(before, after):
 
 def clean_test_artifacts(home: Path):
     """Delete ONLY this acceptance build's isolated bundle-id artifacts."""
-    if TEST_ID == PROD_ID or "cleanup-r7-acceptance" not in TEST_ID:
+    if (
+        TEST_ID == PROD_ID
+        or not TEST_ID.startswith("com.mengmian.agentgate.cleanup-r")
+        or not TEST_ID.endswith("-acceptance")
+    ):
         raise RuntimeError(f"refusing to clean non-test artifacts for {TEST_ID}")
     removed = []
     for p in test_artifact_paths(home):

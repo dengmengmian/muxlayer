@@ -3,6 +3,13 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
+func copyAttr(_ el: AXUIElement, _ attr: String) -> AnyObject? {
+    var value: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(el, attr as CFString, &value)
+    if err != .success { return nil }
+    return value
+}
+
 func windowBounds(_ pid: pid_t) -> CGRect? {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let list = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -64,6 +71,19 @@ let args = CommandLine.arguments
 guard args.count >= 4, let pid = pid_t(args[2]) else {
     print("usage: r3win size <pid> | r3win resize <pid> <w> <h>")
     exit(2)
+}
+if args[1] == "move", args.count >= 6, let x = Double(args[3]), let y = Double(args[4]) {
+    let appEl = AXUIElementCreateApplication(pid)
+    if let ws = copyAttr(appEl, kAXWindowsAttribute) as? [AXUIElement], let w = ws.first {
+        var pt = CGPoint(x: x, y: y)
+        if let val = AXValueCreate(.cgPoint, &pt) {
+            let err = AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, val)
+            print(err == .success ? "moved" : "failed")
+            exit(err == .success ? 0 : 1)
+        }
+    }
+    print("failed")
+    exit(1)
 }
 if args[1] == "size" {
     if let b = windowBounds(pid) {

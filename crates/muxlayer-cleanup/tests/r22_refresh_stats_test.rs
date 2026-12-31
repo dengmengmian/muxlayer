@@ -34,6 +34,8 @@ fn opts(
         scan_concurrency: 2,
         active_tasks: Vec::new(),
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     }
 }
 

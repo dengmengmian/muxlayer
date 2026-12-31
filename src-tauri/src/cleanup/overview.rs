@@ -36,12 +36,20 @@ pub struct OverviewView {
     pub smart_selectable_bytes: u64,
     pub smart_default_count: u32,
     pub smart_item_count: u32,
+    pub dev: ModuleStatus,
+    pub dev_project_count: u32,
+    pub dev_project_bytes: u64,
+    pub dev_recommended_bytes: u64,
+    pub dev_protected_projects: u32,
+    /// Safe, default-selectable bytes across smart + developer cleanup.
+    pub recommended_cleanup_bytes: u64,
     pub disk_scan: ModuleStatus,
     pub disk_root: Option<String>,
     pub disk_total_allocated_bytes: u64,
     pub disk_inaccessible: u64,
     pub large: ModuleStatus,
     pub large_total_found: u32,
+    pub large_total_bytes: u64,
     pub dupes: ModuleStatus,
     pub dupes_groups: u32,
     pub dupes_reclaimable_bytes: u64,
@@ -66,6 +74,13 @@ pub fn overview(manager: &Arc<CleanupManager>) -> Result<OverviewView, AppError>
         .ok()
         .flatten()
         .map(|s| s.saved_at);
+    let dev_summary = manager.dev_summary();
+    let dev = ModuleStatus {
+        loaded: dev_summary.loaded,
+        stale: dev_summary.stale,
+        last_scan_at_ms: dev_summary.last_scan_at_ms,
+        state: dev_summary.state.clone(),
+    };
     let protections_count = shared.load_rules().map(|r| r.len() as u32).unwrap_or(0);
 
     // Apps
@@ -81,14 +96,13 @@ pub fn overview(manager: &Arc<CleanupManager>) -> Result<OverviewView, AppError>
         },
     };
 
-    // Smart
-    let smart_view = super::smart_api::smart_view(shared)?;
-    let smart_scan = smart_view.scan.as_ref();
+    // Smart (lightweight summary; never clones the full item list)
+    let smart_info = super::smart_api::smart_summary(shared)?;
     let smart = ModuleStatus {
-        loaded: smart_scan.is_some(),
-        stale: smart_view.stale,
-        last_scan_at_ms: smart_scan.map(|s| s.scanned_at_ms),
-        state: smart_view.job.state.clone(),
+        loaded: smart_info.loaded,
+        stale: smart_info.stale,
+        last_scan_at_ms: smart_info.last_scan_at_ms,
+        state: smart_info.state.clone(),
     };
 
     // Disk
@@ -102,6 +116,7 @@ pub fn overview(manager: &Arc<CleanupManager>) -> Result<OverviewView, AppError>
 
     // Large
     let large_view = super::largej::large_view(shared, None)?;
+    let large_total_bytes = large_view.query.all_total_bytes;
     let large = ModuleStatus {
         loaded: large_view.loaded,
         stale: large_view.stale,
@@ -161,12 +176,25 @@ pub fn overview(manager: &Arc<CleanupManager>) -> Result<OverviewView, AppError>
         apps,
         apps_count: apps_view.apps.len() as u32,
         smart,
-        smart_default_bytes: smart_scan.map(|s| s.default_bytes).unwrap_or(0),
-        smart_selectable_bytes: smart_scan.map(|s| s.selectable_bytes).unwrap_or(0),
-        smart_default_count: smart_scan
-            .map(|s| s.items.iter().filter(|i| i.default_selected).count() as u32)
-            .unwrap_or(0),
-        smart_item_count: smart_scan.map(|s| s.items.len() as u32).unwrap_or(0),
+        smart_default_bytes: smart_info.default_bytes,
+        smart_selectable_bytes: smart_info.selectable_bytes,
+        smart_default_count: smart_info.default_count,
+        smart_item_count: smart_info.item_count,
+        dev,
+        dev_project_count: dev_summary.project_count,
+        dev_project_bytes: dev_summary.project_bytes,
+        dev_recommended_bytes: dev_summary.recommended_bytes,
+        dev_protected_projects: dev_summary.protected_projects,
+        recommended_cleanup_bytes: if smart_info.stale {
+            0
+        } else {
+            smart_info.default_bytes
+        }
+        .saturating_add(if dev_summary.stale {
+            0
+        } else {
+            dev_summary.recommended_bytes
+        }),
         disk_scan,
         disk_root: disk_state.meta.as_ref().map(|m| m.root.clone()),
         disk_total_allocated_bytes: disk_state
@@ -181,6 +209,7 @@ pub fn overview(manager: &Arc<CleanupManager>) -> Result<OverviewView, AppError>
             .unwrap_or(0),
         large,
         large_total_found: large_view.total_found,
+        large_total_bytes,
         dupes,
         dupes_groups: dupes_view.total_groups as u32,
         dupes_reclaimable_bytes: dupes_view.reclaimable_estimated_bytes,
