@@ -1,0 +1,28 @@
+{
+  "note": "Observed values from automated diagnostic tests; production full-scan counters not collected in a live coordinator run.",
+  "derive_test": {
+    "disk_derivation_directory_enumeration_sessions": 0,
+    "snapshot_derivation_directory_enumeration_sessions": 0,
+    "large_from_derived_snapshot_directory_enumeration_sessions": 0,
+    "dupes_from_derived_snapshot_directory_enumeration_sessions": 0,
+    "index_rows_read": " > 0 (asserted)"
+  },
+  "access_metrics_test": {
+    "inventory_unique_directories": 3,
+    "inventory_directory_sessions": 3,
+    "inventory_base_factor": 1.0,
+    "disk_reenumeration_sessions_separate_consumer": 1
+  },
+  "instrumentation": {
+    "contexts": [
+      "inventory walk",
+      "disk walk",
+      "scan discovery",
+      "smart rules read_dir",
+      "accounting inventory summaries",
+      "ecosystem read_dir",
+      "external process spawn"
+    ],
+    "diagnostic_mode": "MUXLAYER_SCAN_DIAG=1 or access::set_diagnostic(true); production default only atomic counters"
+  }
+}

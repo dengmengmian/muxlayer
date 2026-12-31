@@ -1,0 +1,36 @@
+{
+  "fixture": "root/{a,b,c}: a/dup1.txt, b/dup2.txt (same content 1024B), a/note.md, c/large.bin 8192B, c/dup1-link.txt hardlink, a/link symlink",
+  "derived_disk": {
+    "nodes": 4,
+    "total_files": 4,
+    "total_dirs": 3,
+    "symlinks": 1,
+    "hardlink_alias_not_double_counted": true
+  },
+  "derived_snapshot": {
+    "files": 5,
+    "dirs": 4,
+    "validated_by": "cleanup::snapshot::validate_snapshot"
+  },
+  "large_from_snapshot": {
+    "min_bytes": 4096,
+    "files": 1,
+    "matched": "c/large.bin"
+  },
+  "dupes_from_snapshot": {
+    "groups": 1,
+    "copies": 2,
+    "hardlink_alias_reported_as_alias": true
+  },
+  "threshold_test": {
+    "min_record_bytes": 2048,
+    "snapshot_files": 1,
+    "disk_total_files_still": 4
+  },
+  "package_and_system_metadata": {
+    "package_node_visible_leaf": true,
+    "package_child_dirs_not_materialized": true,
+    "system_metadata_subtree_skipped": true,
+    "package_and_system_metadata_excluded_from_snapshot": true
+  }
+}

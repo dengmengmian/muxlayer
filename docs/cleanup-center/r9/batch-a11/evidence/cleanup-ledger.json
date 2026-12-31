@@ -1,0 +1,9 @@
+{
+  "created_resources": [
+    "/tmp/a11-cleanup-tests.log",
+    "/tmp/a11-index-tests.log"
+  ],
+  "tests_use_tempdir": true,
+  "real_user_data": "read-only only; no real files modified",
+  "remaining": "none (logs removed; tests use TempDir; no worktrees/servers left)"
+}

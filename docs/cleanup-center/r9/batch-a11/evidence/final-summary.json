@@ -1,0 +1,44 @@
+{
+  "batch": "A.1.1",
+  "candidate_status": "PARTIAL",
+  "completed": [
+    "cross-module access instrumentation (access.rs) with consumer tags and optional diagnostic unique-directory tracking",
+    "index-derived disk snapshot and shared snapshot (muxlayer-index::derive) with zero filesystem directory enumeration",
+    "large/dupes consume derived shared snapshot; coordinator uses derived-only entry points that refuse fallback full scan",
+    "coordinator derives disk/shared snapshot after inventory sync; disk/large/dupes modules no longer re-walk",
+    "background index refresh bumps shared generation, clears shared snapshot and marks dev stale; frontend listens cleanupIndexUpdated (debounced refresh)",
+    "scope-bound dev/smart cache reuse; crash child exit code assertion fixed"
+  ],
+  "not_completed": [
+    "developer discovery/sizing still independent WalkDir + per-project inventory walk (R9-006)",
+    "smart cleanup rules still independent targeted traversal (R9-029)",
+    "base enumeration factor <=1.2x not achieved",
+    "single-module legacy commands can still run legacy scans (compat paths)",
+    "real production coordinator end-to-end benchmark and real Desktop validation not executed",
+    "Windows index cross compile still blocked by bundled SQLite/MSVC toolchain"
+  ],
+  "statuses": {
+    "UNIFIED_INVENTORY": "PARTIAL",
+    "SINGLE_PASS_SCANNING": "FAIL",
+    "DISK_MIGRATION": "PASS",
+    "LARGE_MIGRATION": "PASS",
+    "DUPLICATE_CANDIDATE_MIGRATION": "PASS",
+    "DEVELOPER_DISCOVERY_MIGRATION": "FAIL",
+    "DEVELOPER_SIZING_MIGRATION": "FAIL",
+    "SMART_MIGRATION": "FAIL",
+    "GENERATION_CONSISTENCY": "PARTIAL",
+    "CACHE_INVALIDATION": "PARTIAL",
+    "SCAN_SCOPE_CONSISTENCY": "PASS",
+    "RESULT_PARITY": "PASS (disk/large/dupes)",
+    "DATA_SAFETY": "PASS",
+    "MACOS_NATIVE_VALIDATION": "PARTIAL (automated fixtures; no real scan rerun)",
+    "WINDOWS_ARCHITECTURE": "PARTIAL",
+    "WINDOWS_COMPILE": "PARTIAL (cleanup PASS, index BLOCKED)",
+    "WINDOWS_NATIVE_RUNTIME": "BLOCKED",
+    "AUTOMATED_TESTS": "PASS (scoped)",
+    "INDEPENDENT_REVIEW": "see independent-review.md",
+    "RESOURCE_CLEANUP": "PASS",
+    "BATCH_A1_1_OVERALL": "PARTIAL",
+    "READY_FOR_BATCH_A1_2": "PARTIAL"
+  }
+}

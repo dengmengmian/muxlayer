@@ -1,0 +1,25 @@
+{
+  "environment": "Apple M3 / 16 GiB / macOS 26.6.2 / APFS / 8 logical cores",
+  "note": "Batch A.1 baseline (b45bf42) as recorded in docs/cleanup-center/r9/batch-a1; no pre-change worktree rerun in this batch.",
+  "batchA1": {
+    "home_index_build_ms": 46191,
+    "full_disk_index_build_ms": 85847,
+    "home_dev_scan_ms": 49306,
+    "dev_subprocess_commands": 555,
+    "dev_cargo_metadata": 49,
+    "index_100k_write_ms": 800.9,
+    "index_1m_write_ms": 8915.4,
+    "index_5m_write_ms": 76434.6,
+    "home_index_bytes": 816300032,
+    "disk_index_bytes": 1216147456,
+    "wal_peak_5m_bytes": 22326312
+  },
+  "baseline_architecture": {
+    "disk": "independent read_dir/lstat full traversal via diskj::start_disk_scan",
+    "large": "reuses disk shared snapshot; independent scan if snapshot unavailable",
+    "dupes": "reuses disk shared snapshot; independent scan if snapshot unavailable",
+    "developer": "WalkDir discovery + per-project inventory walk sizing (independent traversal)",
+    "smart": "rules read_dir/summarize_dir/WalkDir targeted traversal (independent)"
+  },
+  "metric_schema": "muxlayer_cleanup::access (ScanConsumer x AccessKind counters; optional diagnostic unique directory set)"
+}
