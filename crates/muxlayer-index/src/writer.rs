@@ -858,7 +858,16 @@ impl<'a> FullScanWriter<'a> {
                 self.counters.files += 1;
             }
             EntryKind::Symlink => {
-                self.upsert_entry(parent_id, &name_bytes, EntryKind::Symlink, None, None)?;
+                // Store symlink identity/mtime as a file object (kind=2) so
+                // inventory-derived tree snapshots can be verified at deletion.
+                let object_id = self.upsert_file_object(entry)?;
+                self.upsert_entry(
+                    parent_id,
+                    &name_bytes,
+                    EntryKind::Symlink,
+                    Some(object_id),
+                    None,
+                )?;
                 self.counters.symlinks += 1;
             }
             EntryKind::Other => {
@@ -1205,7 +1214,7 @@ pub fn compute_accounting_for_scope(
                 clone_ref_count,
                 nlink_known,
                 nlink
-             FROM index_file_objects NOT INDEXED WHERE scope_fingerprint = ?1",
+             FROM index_file_objects NOT INDEXED WHERE scope_fingerprint = ?1 AND kind = 0",
         )?;
         let rows = stmt.query_map([scope], |r| {
             Ok((
@@ -1267,7 +1276,7 @@ pub fn compute_accounting_for_scope(
                     (SELECT COUNT(*) FROM index_directory_entries e
                       WHERE e.scope_fingerprint = ?1 AND e.file_object_id = f.id)
              FROM index_file_objects f
-             WHERE f.scope_fingerprint = ?1
+             WHERE f.scope_fingerprint = ?1 AND f.kind = 0
                AND f.allocated_known = 1 AND f.nlink_known = 1 AND f.nlink > 1
                AND NOT (f.clone_known = 1 AND (f.ext_flags & 64) != 0 AND f.clone_ref_count > 1)",
         )?;
@@ -1300,7 +1309,7 @@ pub fn compute_accounting_for_scope(
         let mut stmt = conn.prepare_cached(
             "SELECT COUNT(*), MIN(allocated_bytes), MAX(clone_ref_count)
              FROM index_file_objects
-             WHERE scope_fingerprint = ?1 AND allocated_known = 1 AND clone_known = 1
+             WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_known = 1 AND clone_known = 1
                AND (ext_flags & 64) != 0 AND clone_ref_count > 1
              GROUP BY volume_id, clone_id",
         )?;

@@ -21,9 +21,12 @@ use muxlayer_cleanup::fs_safety::normalize_absolute;
 use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
+use muxlayer_cleanup::inventory_source::InventorySource;
 use muxlayer_cleanup::scan::{
-    recompute_totals, scan, scan_with_observer, ScanOptions, ScanPartialEvent,
+    recompute_totals, scan, scan_with_source, ScanOptions, ScanPartialEvent,
 };
+use muxlayer_index::db::IndexDb;
+use muxlayer_index::inventory_source::IndexInventorySource;
 use muxlayer_cleanup::types::{
     AssetView, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState,
     PlanView, Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
@@ -262,7 +265,7 @@ struct ManagerState {
 }
 
 pub struct CleanupManager {
-    app: AppHandle,
+    app: Option<AppHandle>,
     db: crate::storage::db::DbPool,
     extra_protected: Vec<PathBuf>,
     state: Mutex<ManagerState>,
@@ -288,6 +291,24 @@ impl ManagerState {
 impl CleanupManager {
     pub fn new(
         app: AppHandle,
+        db: crate::storage::db::DbPool,
+        app_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, AppError> {
+        Self::new_with_app(Some(app), db, app_data_dir)
+    }
+
+    /// Headless production service used by benchmarks/integration tests. It
+    /// owns the exact same coordinator, modules, index, settings and cleanup
+    /// pipeline as the desktop app; only UI event emission is skipped.
+    pub fn new_headless(
+        db: crate::storage::db::DbPool,
+        app_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, AppError> {
+        Self::new_with_app(None, db, app_data_dir)
+    }
+
+    fn new_with_app(
+        app: Option<AppHandle>,
         db: crate::storage::db::DbPool,
         app_data_dir: PathBuf,
     ) -> Result<Arc<Self>, AppError> {
@@ -344,8 +365,13 @@ impl CleanupManager {
         Ok(manager)
     }
 
-    pub(crate) fn app_handle(&self) -> &AppHandle {
-        &self.app
+    /// Shared runtime state accessor for headless benchmark/test harnesses.
+    pub fn shared_state(&self) -> &Arc<CleanupShared> {
+        &self.shared
+    }
+
+    pub(crate) fn app_handle(&self) -> Option<&AppHandle> {
+        self.app.as_ref()
     }
 
     /// Retry startup recovery if it failed earlier (e.g. transient DB error).
@@ -942,6 +968,9 @@ impl CleanupManager {
     ) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
         let plan = self.dev_scan_plan_with(&settings, rules.clone(), resolved)?;
+        // Fail early when a persisted index exists but the resolved roots have
+        // no published scope; never silently fall back to an independent walk.
+        let _ = self.dev_inventory_source(&plan.roots)?;
         let mut st = self.lock()?;
         if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
@@ -1162,6 +1191,35 @@ impl CleanupManager {
         }
     }
 
+    fn dev_inventory_source(&self, roots: &[PathBuf]) -> Result<Option<IndexInventorySource>, AppError> {
+        let path = super::unified::index_db_path(&self.shared);
+        if !path.exists() {
+            return Err(AppError::new(
+                "INVENTORY_NOT_READY",
+                "共享清单尚未就绪，请先完成统一扫描",
+            ));
+        }
+        let conn = IndexDb::open_reader(&path)
+            .map_err(|e| AppError::internal(format!("无法读取共享清单索引：{e}")))?;
+        let mut fps: Vec<String> = Vec::new();
+        for root in roots {
+            let scope = muxlayer_index::query::find_scope_by_root(&conn, root)
+                .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?
+                .ok_or_else(|| {
+                    AppError::new("INVENTORY_NOT_READY", "共享清单尚未就绪，请先完成统一扫描")
+                })?;
+            if !fps.contains(&scope.scope_fingerprint) {
+                fps.push(scope.scope_fingerprint);
+            }
+        }
+        if fps.is_empty() {
+            return Ok(None);
+        }
+        IndexInventorySource::new(conn, &fps)
+            .map(Some)
+            .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scan(
         self: Arc<Self>,
@@ -1197,6 +1255,12 @@ impl CleanupManager {
             discover_authorized_roots: plan.discover_authorized,
             home_dir: Some(self.shared.home.clone()),
         };
+        let index_source_res = self.dev_inventory_source(&options.roots);
+        let source_error = index_source_res.as_ref().err().map(|e| e.message.clone());
+        let index_source = index_source_res.ok().flatten();
+        let inventory_version = index_source
+            .as_ref()
+            .and_then(|s| s.inventory_version());
         let cancel_for_cb = cancel.clone();
         let cancel_for_scan = cancel.clone();
         let manager = self.clone();
@@ -1223,8 +1287,10 @@ impl CleanupManager {
                     errors_total: p.errors_total,
                     elapsed_ms: elapsed,
                 };
-                if let Err(e) = payload.emit(&app) {
-                    eprintln!("[cleanup] scan progress emit failed: {e}");
+                if let Some(app) = &app {
+                    if let Err(e) = payload.emit(app) {
+                        eprintln!("[cleanup] scan progress emit failed: {e}");
+                    }
                 }
             }
         };
@@ -1244,25 +1310,63 @@ impl CleanupManager {
                 }
             }
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan_with_observer(
-                &options,
-                &move || cancel_for_scan.load(Ordering::Relaxed),
-                &mut progress,
-                &mut observer,
-            )
-        }));
+        let outcome = if let Some(err) = source_error.clone() {
+            eprintln!("[cleanup] developer inventory unavailable: {err}");
+            None
+        } else {
+            Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let source_ref = index_source.as_ref().map(|s| s as &dyn InventorySource);
+                scan_with_source(
+                    &options,
+                    source_ref,
+                    &move || cancel_for_scan.load(Ordering::Relaxed),
+                    &mut progress,
+                    &mut observer,
+                )
+            })))
+        };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let finished_ms = now_ms();
+        let version_changed = inventory_version
+            .as_ref()
+            .map(|v| !super::unified::verify_inventory_version_for(&self.shared, v))
+            .unwrap_or(false);
 
-        let (state, snapshot, error_message) = match outcome {
-            Ok(snapshot) => (snapshot.state, Some(snapshot), None),
-            Err(_) => (
-                ScanState::Failed,
-                None,
-                Some("扫描任务发生内部错误，请重试".to_string()),
-            ),
+        let (state, snapshot, error_message) = if let Some(err) = source_error {
+            (ScanState::Failed, None, Some(err))
+        } else {
+            match outcome.unwrap() {
+                Ok(_snapshot) if version_changed => (
+                    ScanState::Failed,
+                    None,
+                    Some("扫描期间共享清单版本已变化，请重新扫描".to_string()),
+                ),
+                Ok(snapshot) => (snapshot.state, Some(snapshot), None),
+                Err(_) => (
+                    ScanState::Failed,
+                    None,
+                    Some("扫描任务发生内部错误，请重试".to_string()),
+                ),
+            }
         };
+        if std::env::var_os("MUXLAYER_SCAN_TIMING").is_some() {
+            if let Some(snap) = snapshot.as_ref() {
+                eprintln!(
+                    "[scan-timing] discovery={} sizing={} analysis={} worktrees={} global={} metadata={} total={} projects={} rust={} entries_disc={} entries_sized={}",
+                    snap.stats.discovery_ms,
+                    snap.stats.sizing_ms,
+                    snap.stats.analysis_ms,
+                    snap.stats.worktrees_ms,
+                    snap.stats.global_ms,
+                    snap.stats.metadata_ms,
+                    snap.stats.total_ms,
+                    snap.projects.len(),
+                    snap.stats.rust_projects,
+                    snap.stats.entries_discovered,
+                    snap.stats.entries_sized,
+                );
+            }
+        }
         let projects = snapshot
             .as_ref()
             .map(|s| s.projects.len() as u32)
@@ -1360,8 +1464,10 @@ impl CleanupManager {
                 elapsed_ms,
                 error_message,
             };
-            if let Err(e) = payload.emit(&self.app) {
-                eprintln!("[cleanup] scan finish emit failed: {e}");
+            if let Some(app) = &self.app {
+                if let Err(e) = payload.emit(app) {
+                    eprintln!("[cleanup] scan finish emit failed: {e}");
+                }
             }
         }
     }
@@ -1785,8 +1891,10 @@ impl CleanupManager {
                 current_project: p.current_project,
                 current_path: p.current_path,
             };
-            if let Err(e) = payload.emit(&app) {
-                eprintln!("[cleanup] plan progress emit failed: {e}");
+            if let Some(app) = &app {
+                if let Err(e) = payload.emit(app) {
+                    eprintln!("[cleanup] plan progress emit failed: {e}");
+                }
             }
         };
         let cancel_fn = || cancel.load(Ordering::Relaxed);
@@ -1896,8 +2004,10 @@ impl CleanupManager {
             history_error,
             error_message,
         };
-        if let Err(e) = payload.emit(&self.app) {
-            eprintln!("[cleanup] plan finish emit failed: {e}");
+        if let Some(app) = &self.app {
+            if let Err(e) = payload.emit(app) {
+                eprintln!("[cleanup] plan finish emit failed: {e}");
+            }
         }
     }
 

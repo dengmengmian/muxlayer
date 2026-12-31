@@ -9,12 +9,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use muxlayer_cleanup::access::{self, ScanConsumer};
 use muxlayer_cleanup::disk::{self, DiskNode, DiskScanSnapshot, CATEGORY_COUNT};
 use muxlayer_cleanup::scope::is_system_metadata_dir;
+use muxlayer_cleanup::types::{InventoryScopeVersion, InventoryVersion};
 use muxlayer_cleanup::snapshot::{
     child_dir_flags, PermissionDeniedGroup, ScanCounters, ScanCoverage, ScanSnapshot,
     ScanSnapshotMeta, SnapDir, SnapFile, DIR_HAS_GIT, DIR_HIDDEN, FILE_DATALESS, FILE_HIDDEN,
@@ -71,19 +72,21 @@ pub struct DerivedViews {
     pub disk: DiskScanSnapshot,
     pub snapshot: ScanSnapshot,
     pub stats: DeriveStats,
+    /// Legacy `(scope_fingerprint, active_generation)` pairs.
     pub generations: Vec<(String, i64)>,
+    /// Exact persisted input version captured inside the same read
+    /// transaction as the derived rows. Publication must verify this version
+    /// is still current instead of re-reading a later generation.
+    pub inventory_version: InventoryVersion,
 }
 
 struct RawDir {
     id: i64,
     parent_id: i64,
-    depth: i64,
-    name_bytes: Vec<u8>,
     name: String,
-    identity_known: bool,
+    ino_hi: u64,
     ino_lo: u64,
     mtime_ns: Option<i64>,
-    ctime_ns: Option<i64>,
 }
 
 struct LocalDir {
@@ -105,6 +108,7 @@ fn parse_dev(volume_id: &str) -> u64 {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0)
 }
+
 
 fn ns_to_ms(ns: i64) -> i64 {
     ns.div_euclid(1_000_000)
@@ -141,6 +145,29 @@ pub fn derive_views(
     opts: &DeriveOptions,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<DerivedViews> {
+    // All queries (scope key, directory rows, .git markers, entries/objects)
+    // must observe one immutable SQLite snapshot. A deferred read transaction
+    // pins the WAL snapshot at the first SELECT; an already-open transaction
+    // is reused (caller owns commit/rollback).
+    if conn.is_autocommit() {
+        let tx = rusqlite::Transaction::new_unchecked(
+            conn,
+            rusqlite::TransactionBehavior::Deferred,
+        )?;
+        let out = derive_views_inner(&tx, scopes, opts, cancel)?;
+        tx.commit()?;
+        Ok(out)
+    } else {
+        derive_views_inner(conn, scopes, opts, cancel)
+    }
+}
+
+fn derive_views_inner(
+    conn: &Connection,
+    scopes: &[DeriveScope],
+    opts: &DeriveOptions,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<DerivedViews> {
     let started = std::time::Instant::now();
     let multi = scopes.len() > 1;
     let mut stats = DeriveStats {
@@ -151,7 +178,13 @@ pub fn derive_views(
     let mut snap_dirs: Vec<SnapDir> = Vec::new();
     let mut snap_files: Vec<SnapFile> = Vec::new();
     let mut nodes: Vec<DiskNode> = Vec::new();
-    let mut seen_hardlinks: HashSet<(usize, u64, u64)> = HashSet::new();
+    // Cross-scope physical object dedup: the same volume+object may appear
+    // under multiple roots (hardlink); every path stays visible in the
+    // snapshot, while physical bytes/count are attributed once globally.
+    // The volume string is part of the key so even an unknown/zero device id
+    // cannot merge objects from two different volumes.
+    let mut seen_hardlinks: HashSet<(String, u64, u64)> = HashSet::new();
+    let mut inventory_scopes: Vec<InventoryScopeVersion> = Vec::with_capacity(scopes.len());
     if multi {
         nodes.push(empty_node(0, String::new(), "多目录".to_string(), None, 0));
     }
@@ -164,6 +197,20 @@ pub fn derive_views(
         let scope_info = query::load_scope(conn, &ds.scope_fingerprint)?
             .ok_or_else(|| IndexError::Invalid("no_active_index".to_string()))?;
         generations.push((ds.scope_fingerprint.clone(), scope_info.active_generation));
+        let storage_key = if scope_info.storage_key.is_empty() {
+            data_scope.clone()
+        } else {
+            scope_info.storage_key.clone()
+        };
+        inventory_scopes.push(InventoryScopeVersion {
+            scope_fingerprint: ds.scope_fingerprint.clone(),
+            root: ds.root.clone(),
+            volume_id: scope_info.volume_id.clone(),
+            storage_key,
+            generation: scope_info.active_generation.max(0) as u64,
+            root_dir_id: scope_info.root_dir_id,
+            coverage_partial: opts.coverage_partial,
+        });
         let dev = parse_dev(&scope_info.volume_id);
         let root_dir_id = scope_info.root_dir_id;
 
@@ -171,7 +218,7 @@ pub fn derive_views(
         let mut raw: Vec<RawDir> = Vec::new();
         {
             let mut stmt = conn.prepare_cached(
-                "SELECT id, parent_id, depth, name, identity_known, identity_lo, mtime_ns, ctime_ns
+                "SELECT id, parent_id, name, identity_hi, identity_lo, mtime_ns
                  FROM index_directories
                  WHERE scope_fingerprint = ?1
                  ORDER BY depth ASC, id ASC",
@@ -180,26 +227,23 @@ pub fn derive_views(
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, Vec<u8>>(3)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                    r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, Option<i64>>(6)?,
-                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(5)?,
                 ))
             })?;
             for row in rows {
-                let (id, parent_id, depth, name_bytes, ik, lo, mtime, ctime) = row?;
+                let (id, parent_id, name_bytes, hi, lo, mtime) = row?;
                 raw.push(RawDir {
                     id,
                     parent_id,
-                    depth,
                     name: display_name(&name_bytes),
-                    name_bytes,
-                    identity_known: ik != 0,
-                    ino_lo: lo.max(0) as u64,
+                    // SQLite INTEGER is signed 64-bit; cast back bit-for-bit
+                    // so u64 values with the high bit set are preserved.
+                    ino_hi: hi as u64,
+                    ino_lo: lo as u64,
                     mtime_ns: mtime,
-                    ctime_ns: ctime,
                 });
             }
         }
@@ -285,6 +329,7 @@ pub fn derive_views(
                     mtime_nsec: ns_to_subsec(rd.mtime_ns.unwrap_or(0)),
                     dev,
                     ino: rd.ino_lo,
+                    ino_hi: rd.ino_hi,
                     removed: false,
                 });
                 Some(idx)
@@ -369,7 +414,7 @@ pub fn derive_views(
         let mut stmt = conn.prepare_cached(
             "SELECT e.dir_id, e.name, e.kind,
                     f.logical_bytes, f.allocated_bytes, f.allocated_known,
-                    f.mtime_ns, f.ctime_ns, f.identity_known, f.identity_lo,
+                    f.mtime_ns, f.ctime_ns, f.identity_known, f.identity_hi, f.identity_lo,
                     f.nlink, f.nlink_known, f.dataless
              FROM index_directory_entries e
              LEFT JOIN index_file_objects f
@@ -391,6 +436,7 @@ pub fn derive_views(
                 r.get::<_, Option<i64>>(10)?,
                 r.get::<_, Option<i64>>(11)?,
                 r.get::<_, Option<i64>>(12)?,
+                r.get::<_, Option<i64>>(13)?,
             ))
         })?;
         let mut scope_files = 0u64;
@@ -405,6 +451,7 @@ pub fn derive_views(
                 mtime_ns,
                 ctime_ns,
                 ik,
+                ihi,
                 ilo,
                 nlink,
                 nlink_known,
@@ -436,12 +483,13 @@ pub fn derive_views(
                 0
             };
             let identity_known = ik.unwrap_or(0) != 0;
-            let ino = ilo.unwrap_or(0).max(0) as u64;
+            let ino_hi = ihi.unwrap_or(0) as u64;
+            let ino = ilo.unwrap_or(0) as u64;
             let nlink_val = nlink.unwrap_or(1).max(1) as u64;
             let nlink_known = nlink_known.unwrap_or(0) != 0;
             let hardlinked = nlink_known && nlink_val > 1;
             let counted = if hardlinked && identity_known {
-                seen_hardlinks.insert((scope_index, dev, ino))
+                seen_hardlinks.insert((scope_info.volume_id.clone(), ino_hi, ino))
             } else {
                 true
             };
@@ -493,6 +541,7 @@ pub fn derive_views(
                             ctime_ms: ns_to_ms(ctime),
                             dev,
                             ino,
+                            ino_hi,
                             nlink: if identity_known && nlink_known {
                                 nlink_val as u32
                             } else {
@@ -709,6 +758,11 @@ pub fn derive_views(
     };
     let recorded_allocated: u64 = snap_files.iter().map(|f| f.allocated).sum();
     let recorded_logical: u64 = snap_files.iter().map(|f| f.size).sum();
+    let inventory_version = InventoryVersion {
+        scopes: inventory_scopes,
+        protection_revision: 0,
+        configuration_revision: 0,
+    };
     let meta = ScanSnapshotMeta {
         snapshot_id: opts.snapshot_id.clone(),
         generation: opts.generation,
@@ -745,6 +799,7 @@ pub fn derive_views(
         permission_groups,
         denied_samples: Vec::new(),
         coverage_notes: vec!["derived_from_index".to_string()],
+        inventory_version: Some(inventory_version.clone()),
     };
     stats.elapsed_ms = started.elapsed().as_millis() as u64;
     stats.permission_denied = opts.permission_denied;
@@ -758,5 +813,45 @@ pub fn derive_views(
         },
         stats,
         generations,
+        inventory_version,
     })
+}
+
+/// Verify that every scope in `version` is still the published generation and
+/// storage key in the index. Used before publishing derived business results
+/// and when validating cached shared snapshots.
+pub fn verify_inventory_version(
+    conn: &Connection,
+    version: &InventoryVersion,
+) -> Result<bool> {
+    if version.scopes.is_empty() {
+        return Ok(false);
+    }
+    for expected in &version.scopes {
+        let row: Option<(i64, String, String, i64)> = conn
+            .query_row(
+                "SELECT active_generation, storage_key, volume_id, root_dir_id
+                 FROM index_scopes WHERE scope_fingerprint = ?1",
+                [&expected.scope_fingerprint],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((active, storage_key, volume_id, root_dir_id)) = row else {
+            return Ok(false);
+        };
+        let storage_key = if storage_key.is_empty() {
+            expected.scope_fingerprint.clone()
+        } else {
+            storage_key
+        };
+        if active <= 0
+            || active.max(0) as u64 != expected.generation
+            || storage_key != expected.storage_key
+            || volume_id != expected.volume_id
+            || root_dir_id != expected.root_dir_id
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

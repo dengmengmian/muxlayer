@@ -21,6 +21,7 @@ use crate::accounting::{stat_file, summarize_dir_fast};
 use crate::platform::meta_mtime_ms;
 use crate::plist_min::{read_plist, PlValue};
 use crate::proc::run_command;
+use crate::inventory_source::{FsInventorySource, InventorySource};
 use crate::protection::ProtectionPolicy;
 use crate::util::{compact_name, fnv1a_hex, is_reverse_dns, slugify};
 
@@ -1857,44 +1858,6 @@ pub struct LeftoverInput<'a> {
 const MAX_LEFTOVERS: usize = 500;
 
 #[allow(clippy::too_many_arguments)]
-fn leftover_item_from_path(
-    path: &Path,
-    category: &str,
-    evidence: &str,
-    confidence: &str,
-    risk: &str,
-    system_level: bool,
-    reason: &str,
-    notes: Vec<String>,
-) -> LeftoverItem {
-    let base = item_from_path(
-        path, category, evidence, confidence, "D", risk, reason, notes,
-    );
-    LeftoverItem {
-        id: fnv1a_hex(&["leftover", &base.path]),
-        path: base.path,
-        label: base.label,
-        category: base.category,
-        evidence: base.evidence,
-        confidence: base.confidence,
-        risk: base.risk,
-        kind: base.kind,
-        size_known: base.size_known,
-        accessible: base.accessible,
-        allocated_bytes: base.allocated_bytes,
-        logical_bytes: base.logical_bytes,
-        files: base.files,
-        mtime_ms: base.mtime_ms,
-        selectable: base.selectable && !system_level && !base.protected,
-        shared: base.shared,
-        protected: base.protected,
-        protected_reason: base.protected_reason,
-        system_level,
-        reason: base.reason,
-        notes: base.notes,
-    }
-}
-
 fn looks_like_app_owned_name(name: &str, installed: &HashSet<String>) -> bool {
     let lower = name.to_ascii_lowercase();
     if !is_reverse_dns(name) {
@@ -1917,7 +1880,62 @@ fn looks_like_app_owned_name(name: &str, installed: &HashSet<String>) -> bool {
     !SYSTEM_PREFIXES.iter().any(|p| lower == *p)
 }
 
+fn leftover_item_from_source(
+    source: &dyn InventorySource,
+    path: &Path,
+    category: &str,
+    evidence: &str,
+    confidence: &str,
+    risk: &str,
+    system_level: bool,
+    reason: &str,
+    notes: Vec<String>,
+) -> LeftoverItem {
+    let label = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+    let path_str = path.to_string_lossy().into_owned();
+    let facts = source.summary(path);
+    let mut item = LeftoverItem {
+        id: fnv1a_hex(&["leftover", &path_str]),
+        path: path_str,
+        label,
+        category: category.to_string(),
+        evidence: evidence.to_string(),
+        confidence: confidence.to_string(),
+        risk: risk.to_string(),
+        kind: if facts.kind.is_empty() { "file".to_string() } else { facts.kind.clone() },
+        size_known: facts.size_known,
+        accessible: facts.accessible,
+        allocated_bytes: facts.allocated_bytes,
+        logical_bytes: facts.logical_bytes,
+        files: facts.files,
+        mtime_ms: facts.mtime_ms,
+        selectable: facts.accessible && facts.kind != "symlink",
+        shared: false,
+        protected: false,
+        protected_reason: None,
+        system_level,
+        reason: reason.to_string(),
+        notes,
+    };
+    if !item.accessible {
+        item.selectable = false;
+        if let Some(err) = facts.error {
+            if err != "symlink" && item.reason != "app_not_found" {
+                item.reason = "permission_denied".to_string();
+            }
+        }
+    }
+    if system_level {
+        item.selectable = false;
+    }
+    item
+}
+
 fn orphan_launch_item(
+    source: &dyn InventorySource,
     plist_path: &Path,
     plist: &AgentPlist,
     system_level: bool,
@@ -1931,10 +1949,14 @@ fn orphan_launch_item(
     let mut orphan_reasons: Vec<String> = Vec::new();
     if let Some(prog) = plist.program.as_deref() {
         if let Some(bundle) = bundle_from_program_path(prog) {
-            if !bundle.exists() {
+            let f = source.summary(&bundle);
+            if f.kind.is_empty() && f.error.as_deref() != Some("out_of_scope") && f.error.as_deref() != Some("not_in_inventory") {
                 orphan_reasons.push(format!("宿主应用不存在：{}", bundle.display()));
             }
-        } else if !Path::new(prog).exists() {
+        } else if {
+            let f = source.summary(Path::new(prog));
+            f.kind.is_empty() && f.error.as_deref() != Some("out_of_scope") && f.error.as_deref() != Some("not_in_inventory")
+        } {
             orphan_reasons.push(format!("程序路径不存在：{prog}"));
         }
     }
@@ -1965,7 +1987,8 @@ fn orphan_launch_item(
     notes.push(
         "移出 plist 不会停止已加载的后台服务；系统级条目需要管理员权限，仅只读展示".to_string(),
     );
-    let mut item = leftover_item_from_path(
+    let mut item = leftover_item_from_source(
+        source,
         plist_path,
         category,
         evidence,
@@ -1985,6 +2008,17 @@ fn orphan_launch_item(
 /// installed. Never scans user documents; never lists `group.*` containers;
 /// every candidate is default-unselected and quarantined on cleanup.
 pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
+    let source = FsInventorySource;
+    scan_leftovers_with_source(input, &source)
+}
+
+/// Inventory-backed leftover discovery: all directory listings and size
+/// summaries come from `source`; only container metadata plist content is
+/// read for evidence.
+pub fn scan_leftovers_with_source(
+    input: &LeftoverInput<'_>,
+    source: &dyn InventorySource,
+) -> LeftoverScan {
     let lib = input.home.join("Library");
     let installed = input.installed_bundle_ids;
     let mut items: Vec<LeftoverItem> = Vec::new();
@@ -2002,18 +2036,15 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
         ("Containers", "container"),
     ];
     for (dir, category) in exact_dirs {
-        let Ok(rd) = fs::read_dir(lib.join(dir)) else {
+        let Ok(entries) = source.list_dir(&lib.join(dir)) else {
             continue;
         };
-        let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        entries.sort();
-        for path in entries {
-            let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-                continue;
-            };
+        for entry in entries {
+            let name = entry.name.clone();
             if name.starts_with('.') || !looks_like_app_owned_name(&name, installed) {
                 continue;
             }
+            let path = entry.path.clone();
             let ps = path.to_string_lossy().into_owned();
             if !seen.insert(ps.clone()) {
                 continue;
@@ -2033,7 +2064,8 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
                     notes.push("未能读取容器元数据".to_string());
                 }
             }
-            let mut item = leftover_item_from_path(
+            let mut item = leftover_item_from_source(
+                source,
                 &path,
                 category,
                 evidence,
@@ -2043,7 +2075,7 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
                 "app_not_found",
                 notes,
             );
-            if !item.selectable && item.accessible && !item.protected {
+            if !item.selectable && item.accessible && !item.protected && item.kind != "symlink" {
                 item.selectable = true; // default-unselected but manually selectable
             }
             if item.protected || !item.accessible {
@@ -2053,21 +2085,22 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
         }
     }
     // Saved Application State
-    if let Ok(rd) = fs::read_dir(lib.join("Saved Application State")) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+    if let Ok(entries) = source.list_dir(&lib.join("Saved Application State")) {
+        for entry in entries {
+            let name = entry.name.clone();
             let Some(stem) = name.strip_suffix(".savedState") else {
                 continue;
             };
             if !looks_like_app_owned_name(stem, installed) {
                 continue;
             }
-            let path = entry.path();
+            let path = entry.path.clone();
             let ps = path.to_string_lossy().into_owned();
             if !seen.insert(ps.clone()) {
                 continue;
             }
-            items.push(leftover_item_from_path(
+            items.push(leftover_item_from_source(
+                source,
                 &path,
                 "saved_state",
                 "exact_bundle_id",
@@ -2080,21 +2113,22 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
         }
     }
     // Preferences plists (top-level only; ByHost variants are host-level and skipped)
-    if let Ok(rd) = fs::read_dir(lib.join("Preferences")) {
-        for entry in rd.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
+    if let Ok(entries) = source.list_dir(&lib.join("Preferences")) {
+        for entry in entries {
+            let name = entry.name.clone();
             let Some(stem) = name.strip_suffix(".plist") else {
                 continue;
             };
             if !looks_like_app_owned_name(stem, installed) {
                 continue;
             }
-            let path = entry.path();
+            let path = entry.path.clone();
             let ps = path.to_string_lossy().into_owned();
             if !seen.insert(ps.clone()) {
                 continue;
             }
-            items.push(leftover_item_from_path(
+            items.push(leftover_item_from_source(
+                source,
                 &path,
                 "preferences",
                 "exact_bundle_id",
@@ -2111,11 +2145,11 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
         (lib.join("LaunchAgents"), false),
         (PathBuf::from("/Library/LaunchAgents"), true),
     ] {
-        let Ok(rd) = fs::read_dir(&dir) else {
+        let Ok(entries) = source.list_dir(&dir) else {
             continue;
         };
-        for entry in rd.flatten() {
-            let path = entry.path();
+        for entry in entries {
+            let path = entry.path.clone();
             if path.extension().map(|e| e != "plist").unwrap_or(true) {
                 continue;
             }
@@ -2123,7 +2157,7 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
                 warnings.push(format!("无法解析启动配置：{}", path.display()));
                 continue;
             };
-            if let Some(item) = orphan_launch_item(&path, &plist, system_level, installed) {
+            if let Some(item) = orphan_launch_item(source, &path, &plist, system_level, installed) {
                 let ps = item.path.clone();
                 if seen.insert(ps) {
                     items.push(item);
@@ -2132,9 +2166,9 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
         }
     }
     // LaunchDaemons (/Library only; system-level read-only)
-    if let Ok(rd) = fs::read_dir("/Library/LaunchDaemons") {
-        for entry in rd.flatten() {
-            let path = entry.path();
+    if let Ok(entries) = source.list_dir(Path::new("/Library/LaunchDaemons")) {
+        for entry in entries {
+            let path = entry.path.clone();
             if path.extension().map(|e| e != "plist").unwrap_or(true) {
                 continue;
             }
@@ -2142,7 +2176,7 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
                 warnings.push(format!("无法解析启动配置：{}", path.display()));
                 continue;
             };
-            if let Some(item) = orphan_launch_item(&path, &plist, true, installed) {
+            if let Some(item) = orphan_launch_item(source, &path, &plist, true, installed) {
                 let ps = item.path.clone();
                 if seen.insert(ps) {
                     items.push(item);
@@ -2180,7 +2214,6 @@ pub fn scan_leftovers(input: &LeftoverInput<'_>) -> LeftoverScan {
     }
 }
 
-/// Convenience: bundle ids used for leftover exclusion (lowercased).
 pub fn installed_bundle_id_set(apps: &[AppInfo]) -> HashSet<String> {
     apps.iter()
         .filter_map(|a| a.bundle_id.as_ref().map(|b| b.to_ascii_lowercase()))

@@ -9,6 +9,7 @@
 pub mod db;
 pub mod derive;
 pub mod incremental;
+pub mod inventory_source;
 pub mod names;
 pub mod query;
 pub mod schema;

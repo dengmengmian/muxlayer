@@ -619,10 +619,24 @@ impl<'a> IncrementalWriter<'a> {
                     } else {
                         self.report.entries_added += 1;
                     }
-                    self.upsert_entry_row(dir_id, &name_bytes, entry.kind, None, None, generation)?;
+                    let object_id = if entry.kind == EntryKind::Symlink {
+                        Some(self.upsert_object(entry, generation)?)
+                    } else {
+                        None
+                    };
+                    self.upsert_entry_row(
+                        dir_id,
+                        &name_bytes,
+                        entry.kind,
+                        object_id,
+                        None,
+                        generation,
+                    )?;
                     if let Some((_, old_fobj, old_cdir)) = old {
                         if let Some(obj) = old_fobj {
-                            self.delete_orphan_object(obj)?;
+                            if Some(obj) != object_id {
+                                self.delete_orphan_object(obj)?;
+                            }
                         }
                         if let Some(c) = old_cdir {
                             self.pending_dir_deletions.push((dir_id, c));

@@ -319,6 +319,25 @@ pub fn scan_app_associations(
     })
 }
 
+fn scan_leftovers_with_inventory(
+    shared: &CleanupShared,
+    installed: &std::collections::HashSet<String>,
+    policy: &muxlayer_cleanup::protection::ProtectionPolicy,
+) -> muxlayer_cleanup::app::LeftoverScan {
+    let input = muxlayer_cleanup::app::LeftoverInput {
+        home: &shared.home,
+        installed_bundle_ids: installed,
+        policy,
+    };
+    let path = super::unified::index_db_path(shared);
+    if path.exists() {
+        if let Ok(source) = super::smart_api::open_all_inventory(shared) {
+            return muxlayer_cleanup::app::scan_leftovers_with_source(&input, &source);
+        }
+    }
+    scan_leftovers(&input)
+}
+
 /// Leftovers scan from the cached apps snapshot (no app scan running implies
 /// apps snapshot exists; otherwise error asking to refresh apps first).
 pub fn scan_leftovers_view(manager: &Arc<CleanupManager>) -> Result<LeftoverView, AppError> {
@@ -326,11 +345,7 @@ pub fn scan_leftovers_view(manager: &Arc<CleanupManager>) -> Result<LeftoverView
     let snap = ensure_apps(shared)?;
     let policy = shared.try_policy_now()?;
     let installed = muxlayer_cleanup::app::installed_bundle_id_set(&snap.apps);
-    let scan = scan_leftovers(&muxlayer_cleanup::app::LeftoverInput {
-        home: &shared.home,
-        installed_bundle_ids: &installed,
-        policy: &policy,
-    });
+    let scan = scan_leftovers_with_inventory(shared, &installed, &policy);
     let generation = shared.generation();
     let stale = shared.is_stale(snap.generation);
     Ok(LeftoverView {
@@ -572,11 +587,7 @@ pub fn create_leftovers_plan(
     }
     let policy = shared.try_policy_now()?;
     let installed = muxlayer_cleanup::app::installed_bundle_id_set(&snap.apps);
-    let scan = scan_leftovers(&muxlayer_cleanup::app::LeftoverInput {
-        home: &shared.home,
-        installed_bundle_ids: &installed,
-        policy: &policy,
-    });
+    let scan = scan_leftovers_with_inventory(shared, &installed, &policy);
     let mut specs: Vec<FilePlanItemSpec> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for id in &item_ids {

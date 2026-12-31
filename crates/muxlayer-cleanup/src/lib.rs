@@ -18,6 +18,7 @@ pub mod fileops;
 pub mod fs_safety;
 pub mod fsmeta;
 pub mod inventory;
+pub mod inventory_source;
 pub mod large;
 pub mod plan;
 pub mod platform;

@@ -379,7 +379,7 @@ pub fn top_files(conn: &Connection, scope: &str, limit: u32) -> Result<Vec<Index
         "SELECT id, allocated_bytes, logical_bytes, allocated_known, nlink, nlink_known,
                 clone_known, ext_flags, clone_ref_count, mtime_ns
          FROM index_file_objects
-         WHERE scope_fingerprint = ?1
+         WHERE scope_fingerprint = ?1 AND kind = 0
          ORDER BY allocated_bytes DESC, id ASC
          LIMIT ?2",
     )?;
@@ -569,7 +569,7 @@ pub fn page_files(
             .map(|s| s.files as i64)
             .unwrap_or_else(|| {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM index_file_objects WHERE scope_fingerprint = ?1",
+                    "SELECT COUNT(*) FROM index_file_objects WHERE scope_fingerprint = ?1 AND kind = 0",
                     [&scope],
                     |r| r.get(0),
                 )
@@ -578,7 +578,7 @@ pub fn page_files(
     } else {
         conn.query_row(
             "SELECT COUNT(*) FROM index_file_objects
-             WHERE scope_fingerprint = ?1 AND allocated_bytes >= ?2",
+             WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_bytes >= ?2",
             params![&scope, min_bytes as i64],
             |r| r.get(0),
         )?
@@ -587,7 +587,7 @@ pub fn page_files(
         "SELECT id, allocated_bytes, logical_bytes, allocated_known, nlink, nlink_known,
                 clone_known, ext_flags, clone_ref_count, mtime_ns
          FROM index_file_objects
-         WHERE scope_fingerprint = ?1 AND allocated_bytes >= ?2
+         WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_bytes >= ?2
          ORDER BY allocated_bytes DESC, id ASC
          LIMIT ?3 OFFSET ?4",
     )?;

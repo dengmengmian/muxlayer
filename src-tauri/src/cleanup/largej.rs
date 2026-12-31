@@ -465,6 +465,7 @@ pub fn create_large_plan(
             scan_identity: Some(ScanIdentity {
                 dev: f.dev,
                 ino: f.ino,
+                ino_hi: f.ino_hi,
                 size: f.logical_bytes,
                 blocks: f.blocks,
                 mtime_ms: f.mtime_ms,

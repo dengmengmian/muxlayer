@@ -1257,6 +1257,7 @@ pub fn regen_roots_for_worktree(
                     crate::rustmod::cargo_version_cancellable(Some(cancel)).unwrap_or_default();
                 let verified = crate::rustmod::is_verified_cargo_version(&cargo_version);
                 let ctx = crate::rustmod::AnalyzeContext {
+                    source: None,
                     project_id: "worktree-live",
                     project_name: "worktree",
                     root: roots.first().map(|p| p.as_path()).unwrap_or(worktree),

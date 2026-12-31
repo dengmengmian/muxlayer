@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
-use crate::ecosystem::{analyze_project_assets, GlobalCacheEnv};
+use crate::ecosystem::{analyze_project_assets, analyze_project_assets_with_source, GlobalCacheEnv};
+use crate::inventory_source::{InventorySource, ProjectSizeRequest};
 use crate::inventory::{
     walk_inventory_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventoryOptions,
     InventorySink,
@@ -406,6 +407,111 @@ fn discover_root(
     out
 }
 
+const SOURCE_MARKERS: &[&str] = &[
+    "Cargo.toml",
+    "package.json",
+    "go.mod",
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "Package.swift",
+    ".git",
+];
+
+fn source_path_allowed(
+    path: &Path,
+    root: &Path,
+    policy: &ProtectionPolicy,
+    home: Option<&Path>,
+    prune_home_noise: bool,
+) -> bool {
+    if path != root && !path.starts_with(root) {
+        return false;
+    }
+    let mut cur = path.to_path_buf();
+    loop {
+        if policy.is_excluded(&cur) {
+            return false;
+        }
+        if cur == root {
+            return true;
+        }
+        if let Some(name) = cur.file_name().map(|n| n.to_string_lossy().to_string()) {
+            if skip_discovery_dir(&cur, &name, root, home, prune_home_noise) {
+                return false;
+            }
+        }
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent.to_path_buf(),
+            _ => return false,
+        }
+    }
+}
+
+/// Discover projects/worktrees from the shared inventory marker index.
+/// No filesystem directory is enumerated; marker paths come from one SQL
+/// query per scope and are pruned with the same rules as the direct walker.
+fn discover_root_from_source(
+    root: &Path,
+    source: &dyn InventorySource,
+    policy: &ProtectionPolicy,
+    cancel: &(dyn Fn() -> bool + Sync),
+    home: Option<&Path>,
+) -> RootDiscovery {
+    let mut out = RootDiscovery {
+        entries: 0,
+        projects: BTreeMap::new(),
+        repo_dirs: Vec::new(),
+        errors: ErrorCollector::default(),
+        cancelled: false,
+    };
+    let prune_home_noise = root == Path::new("/") || home.map(|h| root == h).unwrap_or(false);
+    let hits = match source.find_markers(root, SOURCE_MARKERS) {
+        Ok(h) => h,
+        Err(_) => {
+            out.errors
+                .record("other", Some(root), "共享清单标记查询失败".to_string());
+            return out;
+        }
+    };
+    for hit in hits {
+        if cancel() {
+            out.cancelled = true;
+            break;
+        }
+        out.entries += 1;
+        let Some(parent) = hit.path.parent() else {
+            continue;
+        };
+        if !source_path_allowed(parent, root, policy, home, prune_home_noise) {
+            continue;
+        }
+        if hit.name == ".git" {
+            // `.git` may be a directory (normal repo) or a file (linked
+            // worktree); both mark the parent. Other directory entries merely
+            // named like a manifest file are not projects.
+            let mark = out.projects.entry(parent.to_path_buf()).or_default();
+            mark.is_git = true;
+            if !out.repo_dirs.iter().any(|d| d == parent) {
+                out.repo_dirs.push(parent.to_path_buf());
+            }
+            continue;
+        }
+        if hit.is_dir {
+            continue;
+        }
+        if let Some(kind) = marker_kind(&hit.name) {
+            out.projects
+                .entry(parent.to_path_buf())
+                .or_default()
+                .kinds
+                .insert(kind.to_string());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 struct SizeSeed {
     dir: PathBuf,
@@ -712,6 +818,7 @@ fn skeleton_project(path: &Path, mark: &FoundMark, authorized: &[PathBuf]) -> Pr
 }
 
 struct AnalyzeRefs<'a> {
+    source: Option<&'a dyn InventorySource>,
     seeds: &'a [SizeSeed],
     sizes: &'a [ProjectSize],
     bases: &'a BTreeMap<PathBuf, RustBase>,
@@ -805,6 +912,7 @@ fn analyze_one(
             cargo_version: r.cargo_ver,
             cargo_verified: r.cargo_verified,
             cancel: Some(cancel),
+            source: r.source,
         };
         let (analysis, cands, profile_assets) = analyze_rust(base, &ctx);
         project.cleanable_bytes = analysis
@@ -889,19 +997,35 @@ fn analyze_one(
     let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
     let eco_assets = crate::access::with_consumer(
         crate::access::ScanConsumer::Developer,
-        || analyze_project_assets(
-        &project.id,
-        &project.name,
-        &seed.dir,
-        &root_for_project,
-        &project.kinds,
-        &nested_list,
-        r.policy,
-        r.authorized,
-        r.options.keep_days,
-        r.options.now_ms,
-        Some(cancel),
-    ),
+        || match r.source {
+            Some(source) => analyze_project_assets_with_source(
+                source,
+                &project.id,
+                &project.name,
+                &seed.dir,
+                &root_for_project,
+                &project.kinds,
+                &nested_list,
+                r.policy,
+                r.authorized,
+                r.options.keep_days,
+                r.options.now_ms,
+                Some(cancel),
+            ),
+            None => analyze_project_assets(
+                &project.id,
+                &project.name,
+                &seed.dir,
+                &root_for_project,
+                &project.kinds,
+                &nested_list,
+                r.policy,
+                r.authorized,
+                r.options.keep_days,
+                r.options.now_ms,
+                Some(cancel),
+            ),
+        },
     );
     let mut any_eco_cleanable = false;
     let mut build_cleanable = project.cleanable_bytes;
@@ -1170,6 +1294,20 @@ pub fn scan_with_observer(
     progress: &mut dyn FnMut(ScanProgress),
     observer: &mut dyn FnMut(ScanPartialEvent),
 ) -> ScanSnapshot {
+    scan_with_source(options, None, cancel, progress, observer)
+}
+
+/// Inventory-backed developer scan. When `source` is supplied, project
+/// discovery and per-project sizing are derived from the shared inventory;
+/// only Cargo/Git probes, manifest content reads and the safety analysis keep
+/// their explicit read-only access.
+pub fn scan_with_source(
+    options: &ScanOptions,
+    source: Option<&dyn InventorySource>,
+    cancel: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(ScanProgress),
+    observer: &mut dyn FnMut(ScanPartialEvent),
+) -> ScanSnapshot {
     let started = Instant::now();
     let commands_start = crate::proc::commands_executed();
     let mut stats = ScanStats::default();
@@ -1244,7 +1382,16 @@ pub fn scan_with_observer(
             break;
         }
         let found = crate::access::with_consumer(crate::access::ScanConsumer::Developer, || {
-            discover_root(root, &policy, cancel, options.home_dir.as_deref())
+            match source {
+                Some(src) => discover_root_from_source(
+                    root,
+                    src,
+                    &policy,
+                    cancel,
+                    options.home_dir.as_deref(),
+                ),
+                None => discover_root(root, &policy, cancel, options.home_dir.as_deref()),
+            }
         });
         discovery_entries += found.entries;
         errors.merge(&found.errors);
@@ -1508,75 +1655,136 @@ pub fn scan_with_observer(
     let size_entries = AtomicU64::new(0);
     let next_index = AtomicUsize::new(0);
     let mut sizes: Vec<Option<ProjectSize>> = vec![None; seeds.len()];
-    let (tx, rx) = mpsc::channel::<(usize, ProjectSize)>();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let tx = tx.clone();
-            let seeds_ref = &seeds;
-            let policy_ref = &policy;
-            let next_ref = &next_index;
-            let entries_ref = &size_entries;
-            scope.spawn(move || loop {
-                if cancel() {
-                    break;
+    if let Some(src) = source {
+        let requests: Vec<ProjectSizeRequest> = seeds
+            .iter()
+            .map(|seed| ProjectSizeRequest {
+                root: seed.dir.clone(),
+                kinds: seed.kinds.clone(),
+                build_prefixes: seed.build_prefixes.clone(),
+                nested_exclude: seed.nested_exclude.clone(),
+            })
+            .collect();
+        match src.size_projects(&requests, &policy, cancel) {
+            Ok(results) => {
+                for (idx, res) in results.into_iter().enumerate() {
+                    if idx >= sizes.len() {
+                        break;
+                    }
+                    let mut size = ProjectSize {
+                        total: res.total,
+                        build: res.build,
+                        source: res.source,
+                        deps: res.deps,
+                        other: res.other,
+                        activity_ms: res.activity_ms,
+                        errors: ErrorCollector::default(),
+                    };
+                    for (kind, path, msg) in res.errors {
+                        size.errors.record(&kind, Some(&path), msg);
+                    }
+                    errors.merge(&size.errors);
+                    sizes[idx] = Some(size);
                 }
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= seeds_ref.len() {
-                    break;
-                }
-                let result = size_project(
-                    &seeds_ref[idx],
-                    policy_ref,
-                    cancel,
-                    entries_ref,
-                    inner_workers,
+                progress(ScanProgress {
+                    phase: "sizing",
+                    entries_scanned: discovery_entries,
+                    projects_found: seeds.len() as u64,
+                    candidates_found: 0,
+                    permission_denied: errors.permission_denied,
+                    errors_total: errors.total(),
+                });
+            }
+            Err(e) => {
+                // An inventory-backed source is authoritative: never fall
+                // back to an independent filesystem sizing walk.
+                errors.record("other", None, format!("共享清单项目统计失败：{e}"));
+                stats.sizing_ms = phase_start.elapsed().as_millis() as u64;
+                stats.total_ms = started.elapsed().as_millis() as u64;
+                stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+                return finish(
+                    ScanState::Failed,
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    errors,
+                    &stats,
+                    &authorized,
                 );
-                if tx.send((idx, result)).is_err() {
-                    break;
-                }
-            });
+            }
         }
-        drop(tx);
-        let mut last_progress = Instant::now();
-        let mut cancelled_here = false;
-        loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok((idx, result)) => {
-                    errors.merge(&result.errors);
-                    sizes[idx] = Some(result);
-                    if last_progress.elapsed() >= Duration::from_millis(100) {
-                        last_progress = Instant::now();
+    }
+    if source.is_none() {
+        let (tx, rx) = mpsc::channel::<(usize, ProjectSize)>();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let seeds_ref = &seeds;
+                let policy_ref = &policy;
+                let next_ref = &next_index;
+                let entries_ref = &size_entries;
+                scope.spawn(move || loop {
+                    if cancel() {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= seeds_ref.len() {
+                        break;
+                    }
+                    let result = size_project(
+                        &seeds_ref[idx],
+                        policy_ref,
+                        cancel,
+                        entries_ref,
+                        inner_workers,
+                    );
+                    if tx.send((idx, result)).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            let mut last_progress = Instant::now();
+            let mut cancelled_here = false;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok((idx, result)) => {
+                        errors.merge(&result.errors);
+                        sizes[idx] = Some(result);
+                        if last_progress.elapsed() >= Duration::from_millis(100) {
+                            last_progress = Instant::now();
+                            progress(ScanProgress {
+                                phase: "sizing",
+                                entries_scanned: discovery_entries
+                                    + size_entries.load(Ordering::Relaxed),
+                                projects_found: seeds.len() as u64,
+                                candidates_found: 0,
+                                permission_denied: errors.permission_denied,
+                                errors_total: errors.total(),
+                            });
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel() {
+                            cancelled_here = true;
+                        }
                         progress(ScanProgress {
                             phase: "sizing",
-                            entries_scanned: discovery_entries
-                                + size_entries.load(Ordering::Relaxed),
+                            entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
                             projects_found: seeds.len() as u64,
                             candidates_found: 0,
                             permission_denied: errors.permission_denied,
                             errors_total: errors.total(),
                         });
                     }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if cancel() {
-                        cancelled_here = true;
-                    }
-                    progress(ScanProgress {
-                        phase: "sizing",
-                        entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
-                        projects_found: seeds.len() as u64,
-                        candidates_found: 0,
-                        permission_denied: errors.permission_denied,
-                        errors_total: errors.total(),
-                    });
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
-        if cancelled_here && cancel() {
-            cancelled = true;
-        }
-    });
+            if cancelled_here && cancel() {
+                cancelled = true;
+            }
+        });
+    }
     if cancel() {
         cancelled = true;
     }
@@ -1692,6 +1900,7 @@ pub fn scan_with_observer(
         }
     }
     let refs = AnalyzeRefs {
+        source,
         seeds: &seeds,
         sizes: &sizes,
         bases: &bases,
@@ -1811,16 +2020,26 @@ pub fn scan_with_observer(
     let phase_start = Instant::now();
     let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     if let Some(env) = &options.global_cache_env {
+        let fs_source = crate::inventory_source::FsInventorySource;
         let (infos, global_assets) = crate::access::with_consumer(
             crate::access::ScanConsumer::Developer,
-            || {
-                crate::ecosystem::scan_global_caches_cancellable(
+            || match source {
+                Some(src) => crate::ecosystem::scan_global_caches_with_source(
                     env,
                     &policy,
                     options.keep_days,
                     options.now_ms,
                     cancel,
-                )
+                    src,
+                ),
+                None => crate::ecosystem::scan_global_caches_with_source(
+                    env,
+                    &policy,
+                    options.keep_days,
+                    options.now_ms,
+                    cancel,
+                    &fs_source,
+                ),
             },
         );
         for a in global_assets {

@@ -106,6 +106,7 @@ pub fn stat_to_identity(stat: &Stat) -> FileIdentity {
     FileIdentity {
         dev: dev_of(stat),
         ino: ino_of(stat),
+        ino_hi: 0,
         size: stat.st_size.max(0) as u64,
         mtime_ns: mtime_ns(stat),
         nlink: nlink_of(stat),

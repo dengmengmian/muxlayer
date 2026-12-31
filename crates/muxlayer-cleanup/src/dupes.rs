@@ -247,6 +247,7 @@ fn identity_from_meta(meta: &fs::Metadata) -> FileIdentity {
     FileIdentity {
         dev: meta.dev(),
         ino: meta.ino(),
+        ino_hi: 0,
         size: meta.len(),
         mtime_ns: mtime,
         nlink: meta.nlink(),
@@ -527,7 +528,7 @@ pub fn verify_duplicate_keep(keep: &DupKeepRef, cancel: &dyn Fn() -> bool) -> Re
     verify_duplicate_copy(Path::new(&keep.path), &keep.identity, &keep.sha256, cancel)
 }
 
-type HardlinkMap = HashMap<(u64, u64), Vec<(String, u64, u64)>>;
+type HardlinkMap = HashMap<(u64, u64, u64), Vec<(String, u64, u64)>>;
 
 struct DupAnalyzeInput {
     candidates: Vec<Candidate>,
@@ -792,7 +793,7 @@ fn analyze_duplicates(
             .map(|&idx| {
                 let c = &candidates[idx];
                 let hardlink_paths = hardlinks
-                    .get(&(c.identity.dev, c.identity.ino))
+                    .get(&(c.identity.dev, c.identity.ino_hi, c.identity.ino))
                     .map(|paths| {
                         paths
                             .iter()
@@ -866,7 +867,7 @@ fn analyze_duplicates(
     let mut hardlink_groups: Vec<DupHardlinkGroup> = hardlinks
         .iter()
         .filter(|(_, paths)| paths.len() >= 2)
-        .map(|((dev, ino), paths)| {
+        .map(|((dev, _hi, ino), paths)| {
             let size = paths[0].1;
             let alloc = paths[0].2;
             DupHardlinkGroup {
@@ -1131,7 +1132,7 @@ fn enumerate_candidates(
                 }
                 let nlink = meta.nlink();
                 if nlink > 1 {
-                    let key = (meta.dev(), meta.ino());
+                    let key = (meta.dev(), 0u64, meta.ino());
                     let first_link = !hardlinks.contains_key(&key);
                     hardlinks.entry(key).or_default().push((
                         path.to_string_lossy().into_owned(),
@@ -1440,7 +1441,7 @@ pub fn scan_duplicates_from_snapshot(
             continue;
         }
         if sf.nlink > 1 {
-            let key = (sf.dev, sf.ino);
+            let key = (sf.dev, sf.ino_hi, sf.ino);
             let first_link = !hardlinks.contains_key(&key);
             hardlinks.entry(key).or_default().push((
                 path.to_string_lossy().into_owned(),
@@ -1458,6 +1459,7 @@ pub fn scan_duplicates_from_snapshot(
         let identity = FileIdentity {
             dev: sf.dev,
             ino: sf.ino,
+            ino_hi: sf.ino_hi,
             size: sf.size,
             mtime_ns: (sf.mtime_ms / 1000)
                 .saturating_mul(1_000_000_000)

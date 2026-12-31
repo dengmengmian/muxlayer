@@ -535,6 +535,7 @@ pub fn create_dupes_plan(
                 scan_identity: Some(ScanIdentity {
                     dev: copy.identity.dev,
                     ino: copy.identity.ino,
+                    ino_hi: copy.identity.ino_hi,
                     size: copy.identity.size,
                     blocks: copy.identity.blocks,
                     mtime_ms: copy.identity.mtime_ns.div_euclid(1_000_000),

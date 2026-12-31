@@ -322,12 +322,21 @@ fn identity_matches_entry(entry: &TreeEntry, st: &Stat) -> bool {
     // hardlink (e.g. an incremental cache file linked into deps/) changes it
     // while the inode, content timestamp and blocks stay identical. Freed-space
     // accounting below reads the live nlink at unlink time instead.
-    kind_ok
-        && dev_of(st) == entry.dev
-        && ino_of(st) == entry.ino
-        && st.st_size.max(0) as u64 == entry.size
-        && mtime_ns(st) == entry.mtime_ns
-        && blocks_of(st) == entry.blocks
+    if !kind_ok
+        || dev_of(st) != entry.dev
+        || ino_of(st) != entry.ino
+        || mtime_ns(st) != entry.mtime_ns
+    {
+        return false;
+    }
+    if entry.kind == "file" {
+        // File content evidence is exact. Directory/symlink size and block
+        // counts are filesystem allocation metadata not persisted by the
+        // index; identity + mtime still detect replacement or entry changes.
+        st.st_size.max(0) as u64 == entry.size && blocks_of(st) == entry.blocks
+    } else {
+        true
+    }
 }
 
 /// Compare snapshots while tolerating hardlink reference-count changes caused
@@ -346,10 +355,17 @@ pub fn tree_snapshots_match(current: &TreeSnapshot, planned: &TreeSnapshot) -> b
             || a.kind != b.kind
             || a.dev != b.dev
             || a.ino != b.ino
-            || a.size != b.size
-            || a.mtime_ns != b.mtime_ns
-            || a.blocks != b.blocks
         {
+            return false;
+        }
+        if a.kind == "file" {
+            if a.size != b.size || a.mtime_ns != b.mtime_ns || a.blocks != b.blocks {
+                return false;
+            }
+        } else if a.mtime_ns != b.mtime_ns {
+            // Directory/symlink size and block counts depend on filesystem
+            // allocation and are not stored in the persistent index; identity
+            // plus modification time still detects replacement/content change.
             return false;
         }
     }

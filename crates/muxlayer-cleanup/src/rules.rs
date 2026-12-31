@@ -14,14 +14,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
-use crate::accounting::{stat_file, summarize_dir_cancellable_fast, summarize_dir_fast};
 use crate::app::{
-    is_browser_bundle, is_sensitive_bundle, scan_leftovers, AppInfo, LeftoverInput, RunningApp,
+    is_browser_bundle, is_sensitive_bundle, scan_leftovers_with_source, AppInfo, LeftoverInput,
+    RunningApp,
 };
 use crate::fileops::{capture_target, delete_confirmed_file, delete_confirmed_tree, PlanTarget};
-use crate::platform::meta_mtime_ms;
+use crate::inventory_source::{
+    FsInventorySource, InventorySource, PathFacts, SourceEntry,
+};
 use crate::protection::ProtectionPolicy;
 use crate::types::{OutcomeStatus, ScanIdentity};
 use crate::util::{fnv1a_hex, is_reverse_dns, now_ms};
@@ -367,106 +368,7 @@ fn path_display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn scan_identity_from_meta(meta: &fs::Metadata, regular: bool) -> ScanIdentity {
-    #[cfg(unix)]
-    let (dev, ino, blocks) = {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino(), meta.blocks())
-    };
-    #[cfg(not(unix))]
-    let (dev, ino, blocks) = (0u64, 0u64, 0u64);
-    ScanIdentity {
-        dev,
-        ino,
-        size: if regular { meta.len() } else { 0 },
-        blocks: if regular { blocks } else { 0 },
-        mtime_ms: meta_mtime_ms(meta),
-        regular,
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-struct PathSize {
-    identity: Option<ScanIdentity>,
-    size_known: bool,
-    accessible: bool,
-    allocated_bytes: u64,
-    logical_bytes: u64,
-    files: u64,
-    mtime_ms: Option<i64>,
-    kind: String,
-    error: Option<String>,
-}
-
-fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return PathSize {
-            error: Some("unreadable".to_string()),
-            ..Default::default()
-        };
-    };
-    if meta.file_type().is_symlink() {
-        return PathSize {
-            kind: "symlink".to_string(),
-            size_known: true,
-            accessible: false,
-            mtime_ms: Some(meta_mtime_ms(&meta)),
-            error: Some("symlink".to_string()),
-            ..Default::default()
-        };
-    }
-    let identity = scan_identity_from_meta(&meta, meta.is_file());
-    if meta.is_dir() {
-        let summary = summarize_dir_cancellable_fast(path, Some(cancel));
-        if summary.error.is_some() {
-            return PathSize {
-                identity: Some(identity),
-                kind: "dir".to_string(),
-                size_known: false,
-                accessible: false,
-                files: summary.size.files,
-                mtime_ms: summary.newest_mtime_ms.or(Some(meta_mtime_ms(&meta))),
-                error: summary.error,
-                ..Default::default()
-            };
-        }
-        return PathSize {
-            identity: Some(identity),
-            kind: "dir".to_string(),
-            size_known: true,
-            accessible: true,
-            allocated_bytes: summary.size.allocated_bytes,
-            logical_bytes: summary.size.logical_bytes,
-            files: summary.size.files + summary.size.symlinks,
-            mtime_ms: summary.newest_mtime_ms.or(Some(meta_mtime_ms(&meta))),
-            error: None,
-        };
-    }
-    if meta.is_file() {
-        let s = stat_file(path);
-        return PathSize {
-            identity: Some(identity),
-            kind: "file".to_string(),
-            size_known: s.is_some(),
-            accessible: true,
-            allocated_bytes: s.map(|x| x.allocated_bytes).unwrap_or(0),
-            logical_bytes: s.map(|x| x.logical_bytes).unwrap_or(0),
-            files: 1,
-            mtime_ms: Some(meta_mtime_ms(&meta)),
-            error: None,
-        };
-    }
-    PathSize {
-        identity: None,
-        kind: "other".to_string(),
-        accessible: false,
-        error: Some("unsupported_kind".to_string()),
-        ..Default::default()
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn make_item(
+fn make_item_with_facts(
     rule_id: &str,
     path: &Path,
     category: &str,
@@ -481,10 +383,9 @@ fn make_item(
     guard: &str,
     app_bundle_id: Option<&str>,
     notes: Vec<String>,
-    cancel: &dyn Fn() -> bool,
+    ps: PathFacts,
 ) -> SmartItem {
     let def = rule_def(rule_id);
-    let ps = inspect_path(path, cancel);
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -529,6 +430,53 @@ fn make_item(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn make_item(
+    source: &dyn InventorySource,
+    rule_id: &str,
+    path: &Path,
+    category: &str,
+    tier: &str,
+    risk: &str,
+    evidence: &str,
+    confidence: &str,
+    default_selected: bool,
+    batch_allowed: bool,
+    reason: &str,
+    impact: &str,
+    guard: &str,
+    app_bundle_id: Option<&str>,
+    notes: Vec<String>,
+    _cancel: &dyn Fn() -> bool,
+) -> SmartItem {
+    let ps = source.summary(path);
+    make_item_with_facts(
+        rule_id,
+        path,
+        category,
+        tier,
+        risk,
+        evidence,
+        confidence,
+        default_selected,
+        batch_allowed,
+        reason,
+        impact,
+        guard,
+        app_bundle_id,
+        notes,
+        ps,
+    )
+}
+
+fn entry_facts(entry: &SourceEntry) -> PathFacts {
+    let mut f = entry.facts.clone();
+    if f.mtime_ms.is_none() {
+        f.mtime_ms = entry.mtime_ms;
+    }
+    f
+}
+
 fn apply_policy_and_block(item: &mut SmartItem, policy: &ProtectionPolicy) {
     let path = Path::new(&item.path);
     if let Some(reason) = policy
@@ -571,23 +519,25 @@ fn is_app_running(app: &AppInfo, running: &[RunningApp]) -> bool {
 
 fn collect_app_caches(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     cancel: &dyn Fn() -> bool,
 ) {
     let caches_root = input.home.join("Library/Caches");
-    let Ok(rd) = crate::access::read_dir_counted(&caches_root) else {
-        return;
+    let entries = match source.list_dir(&caches_root) {
+        Ok(e) => e,
+        Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
+            warnings.push("应用缓存目录不在已索引范围或不可访问，已跳过".to_string());
+            return;
+        }
+        Err(_) => return,
     };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+    for entry in entries {
+        if entry.is_symlink() || !entry.is_dir() {
             continue;
         }
+        let path = entry.path.clone();
         let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
@@ -610,6 +560,7 @@ fn collect_app_caches(
             continue; // browser caches use conservative browser rules
         }
         let mut item = make_item(
+            source,
             "smart.app_cache.v1",
             &path,
             "app_cache",
@@ -660,17 +611,16 @@ fn collect_app_caches(
 
 fn collect_generic_caches(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
-    cancel: &dyn Fn() -> bool,
+    _cancel: &dyn Fn() -> bool,
 ) {
     let path = input.home.join("Library/Caches/Homebrew");
-    let Ok(meta) = fs::symlink_metadata(&path) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    let facts = source.summary(&path);
+    if facts.kind != "dir" {
         return;
     }
-    let mut item = make_item(
+    let mut item = make_item_with_facts(
         "smart.cache_generic.v1",
         &path,
         "cache_generic",
@@ -685,7 +635,7 @@ fn collect_generic_caches(
         "user_confirm",
         None,
         vec!["Homebrew 缓存，清理后需要时会在下次安装时重新下载".to_string()],
-        cancel,
+        facts,
     );
     apply_policy_and_block(&mut item, input.policy);
     items.push(item);
@@ -693,25 +643,27 @@ fn collect_generic_caches(
 
 fn collect_app_logs(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
-    cancel: &dyn Fn() -> bool,
+    _cancel: &dyn Fn() -> bool,
 ) {
     let logs_root = input.home.join("Library/Logs");
-    let Ok(rd) = crate::access::read_dir_counted(&logs_root) else {
-        return;
+    let entries = match source.list_dir(&logs_root) {
+        Ok(e) => e,
+        Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
+            warnings.push("应用日志目录不在已索引范围或不可访问，已跳过".to_string());
+            return;
+        }
+        Err(_) => return,
     };
     let cutoff = input.now_ms - i64::from(input.log_min_age_days) * DAY_MS;
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
     let mut added = 0usize;
-    for dir in entries {
-        let Ok(meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_dir() {
+    for dir_entry in entries {
+        if dir_entry.is_symlink() || !dir_entry.is_dir() {
             continue;
         }
+        let dir = dir_entry.path;
         let Some(name) = dir.file_name().map(|n| n.to_string_lossy().to_string()) else {
             continue;
         };
@@ -730,30 +682,24 @@ fn collect_app_logs(
             continue;
         };
         let running = input.running_known && is_app_running(app, input.running);
-        for entry in WalkDir::new(&dir)
-            .max_depth(3)
-            .follow_links(false)
-            .into_iter()
-            .flatten()
-        {
-            if entry.depth() == 0 || added >= 800 {
+        let files = source
+            .files_below(&dir, 3, 800)
+            .unwrap_or_default();
+        for entry in files {
+            if added >= 800 {
+                break;
+            }
+            if !entry.is_file() {
                 continue;
             }
-            let ft = entry.file_type();
-            if !ft.is_file() {
-                continue;
-            }
-            let Ok(m) = entry.metadata() else {
-                continue;
-            };
-            let mtime = meta_mtime_ms(&m);
+            let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
             if mtime > cutoff {
                 continue; // recently written / active log stays untouched
             }
-            let path = entry.path();
-            let mut item = make_item(
+            let path = entry.path.clone();
+            let mut item = make_item_with_facts(
                 "smart.app_logs.v1",
-                path,
+                &path,
                 "logs",
                 "A",
                 "low",
@@ -766,7 +712,7 @@ fn collect_app_logs(
                 "app_not_running",
                 app.bundle_id.as_deref(),
                 vec!["早于保留期的历史日志".to_string()],
-                cancel,
+                entry_facts(&entry),
             );
             apply_policy_and_block(&mut item, input.policy);
             if item.selectable {
@@ -792,23 +738,20 @@ fn collect_app_logs(
 
 fn collect_crash_reports(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
-    cancel: &dyn Fn() -> bool,
+    _cancel: &dyn Fn() -> bool,
 ) {
     let dir = input.home.join("Library/Logs/DiagnosticReports");
-    let Ok(rd) = crate::access::read_dir_counted(&dir) else {
+    let Ok(entries) = source.list_dir(&dir) else {
         return;
     };
     let cutoff = input.now_ms - i64::from(input.crash_min_age_days) * DAY_MS;
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
+    for entry in entries {
+        if entry.is_symlink() || !entry.is_file() {
             continue;
         }
+        let path = entry.path.clone();
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -816,10 +759,10 @@ fn collect_crash_reports(
         if !matches!(ext.as_str(), "ips" | "crash" | "diag" | "spin" | "hang") {
             continue;
         }
-        if meta_mtime_ms(&meta) > cutoff {
+        if entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0) > cutoff {
             continue;
         }
-        let mut item = make_item(
+        let mut item = make_item_with_facts(
             "smart.crash_reports.v1",
             &path,
             "crash_reports",
@@ -834,7 +777,7 @@ fn collect_crash_reports(
             "user_confirm",
             None,
             vec!["崩溃与诊断报告，若正在排查问题建议保留".to_string()],
-            cancel,
+            entry_facts(&entry),
         );
         apply_policy_and_block(&mut item, input.policy);
         items.push(item);
@@ -853,6 +796,7 @@ fn shared_temp_guard(input: &SmartInput<'_>) -> bool {
 
 fn collect_temp(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     cancel: &dyn Fn() -> bool,
@@ -861,26 +805,27 @@ fn collect_temp(
         warnings.push("跳过共享临时目录 /tmp 或无效的临时目录范围".to_string());
         return;
     }
-    let Ok(rd) = crate::access::read_dir_counted(input.temp_dir) else {
-        return;
+    let entries = match source.list_dir(input.temp_dir) {
+        Ok(e) => e,
+        Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
+            warnings.push("临时目录不在已索引范围或不可访问，已跳过（未执行独立遍历）".to_string());
+            return;
+        }
+        Err(_) => return,
     };
     let file_cutoff = input.now_ms - i64::from(input.temp_min_age_days) * DAY_MS;
     let dir_cutoff = input.now_ms - i64::from(input.temp_dir_min_age_days) * DAY_MS;
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
+    for entry in entries {
+        if entry.is_symlink() {
             continue; // never follow or delete symlinks in temp
         }
-        let mtime = meta_mtime_ms(&meta);
-        if meta.is_file() {
+        let path = entry.path.clone();
+        let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
+        if entry.is_file() {
             if mtime > file_cutoff {
                 continue;
             }
-            let mut item = make_item(
+            let mut item = make_item_with_facts(
                 "smart.user_temp.files.v1",
                 &path,
                 "temp",
@@ -895,18 +840,18 @@ fn collect_temp(
                 "user_confirm",
                 None,
                 vec!["属于当前用户的临时目录；是否仍被其他进程引用无法确认".to_string()],
-                cancel,
+                entry_facts(&entry),
             );
             apply_policy_and_block(&mut item, input.policy);
             if !item.blocked && item.selectable {
                 item.batch_allowed = false;
             }
             items.push(item);
-        } else if meta.is_dir() {
+        } else if entry.is_dir() {
             if mtime > dir_cutoff {
                 continue;
             }
-            let ps = inspect_path(&path, cancel);
+            let ps = source.summary(&path);
             if !ps.accessible {
                 continue;
             }
@@ -916,7 +861,7 @@ fn collect_temp(
             if ps.files == 0 {
                 continue;
             }
-            let mut item = make_item(
+            let mut item = make_item_with_facts(
                 "smart.user_temp.dirs.v1",
                 &path,
                 "temp",
@@ -931,12 +876,13 @@ fn collect_temp(
                 "user_confirm",
                 None,
                 vec!["超过过期阈值的临时目录；默认不选，逐项确认".to_string()],
-                cancel,
+                ps,
             );
             apply_policy_and_block(&mut item, input.policy);
             items.push(item);
         }
     }
+    let _ = cancel;
 }
 
 struct BrowserVendor {
@@ -1006,6 +952,7 @@ const VENDORS: &[BrowserVendor] = &[
 
 fn collect_browser_caches(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     cancel: &dyn Fn() -> bool,
@@ -1030,27 +977,25 @@ fn collect_browser_caches(
             .join("Library")
             .join(vendor.base_rel)
             .join(vendor.profiles_rel);
-        let Ok(rd) = crate::access::read_dir_counted(&base) else {
-            continue;
-        };
-        let mut profiles: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        profiles.sort();
-        for profile in profiles {
-            let Ok(pm) = fs::symlink_metadata(&profile) else {
+        let profiles = match source.list_dir(&base) {
+            Ok(p) => p,
+            Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
+                warnings.push(format!("{} 缓存目录不在已索引范围，已跳过", vendor.name));
                 continue;
-            };
-            if pm.file_type().is_symlink() || !pm.is_dir() {
+            }
+            Err(_) => continue,
+        };
+        for profile in profiles {
+            if profile.is_symlink() || !profile.is_dir() {
                 continue;
             }
             for cache_dir in vendor.cache_dirs {
-                let path = profile.join(cache_dir);
-                let Ok(cm) = fs::symlink_metadata(&path) else {
-                    continue;
-                };
-                if cm.file_type().is_symlink() || !cm.is_dir() {
+                let path = profile.path.join(cache_dir);
+                let facts = source.summary(&path);
+                if facts.kind != "dir" {
                     continue;
                 }
-                let mut item = make_item(
+                let mut item = make_item_with_facts(
                     vendor.rule_id,
                     &path,
                     "browser_cache",
@@ -1068,7 +1013,7 @@ fn collect_browser_caches(
                         "{} · 仅磁盘/代码缓存，浏览器配置与用户数据不在此范围",
                         vendor.name
                     )],
-                    cancel,
+                    facts,
                 );
                 apply_policy_and_block(&mut item, input.policy);
                 if item.selectable {
@@ -1090,26 +1035,24 @@ fn collect_browser_caches(
             }
         }
     }
+    let _ = cancel;
 }
 
 fn collect_installers(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
-    cancel: &dyn Fn() -> bool,
+    _cancel: &dyn Fn() -> bool,
 ) {
     let downloads = input.home.join("Downloads");
-    let Ok(rd) = crate::access::read_dir_counted(&downloads) else {
+    let Ok(entries) = source.list_dir(&downloads) else {
         return;
     };
-    let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for path in entries {
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() || !meta.is_file() {
+    for entry in entries {
+        if entry.is_symlink() || !entry.is_file() {
             continue;
         }
+        let path = entry.path.clone();
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -1117,7 +1060,7 @@ fn collect_installers(
         if !matches!(ext.as_str(), "dmg" | "pkg" | "mpkg") {
             continue;
         }
-        let mut item = make_item(
+        let mut item = make_item_with_facts(
             "smart.installers.v1",
             &path,
             "installers",
@@ -1135,7 +1078,7 @@ fn collect_installers(
                 "安装包属于用户资产：默认不选，需逐项确认；ZIP 等其他归档不识别为安装包"
                     .to_string(),
             ],
-            cancel,
+            entry_facts(&entry),
         );
         apply_policy_and_block(&mut item, input.policy);
         items.push(item);
@@ -1144,24 +1087,28 @@ fn collect_installers(
 
 fn collect_leftovers(
     input: &SmartInput<'_>,
+    source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
-    cancel: &dyn Fn() -> bool,
+    _cancel: &dyn Fn() -> bool,
 ) {
     let installed: HashSet<String> = input
         .installed_apps
         .iter()
         .filter_map(|a| a.bundle_id.as_ref().map(|b| b.to_ascii_lowercase()))
         .collect();
-    let scan = scan_leftovers(&LeftoverInput {
-        home: input.home,
-        installed_bundle_ids: &installed,
-        policy: input.policy,
-    });
+    let scan = scan_leftovers_with_source(
+        &LeftoverInput {
+            home: input.home,
+            installed_bundle_ids: &installed,
+            policy: input.policy,
+        },
+        source,
+    );
     for l in scan.items {
         if l.system_level {
             continue;
         }
-        let ps = inspect_path(Path::new(&l.path), cancel);
+        let ps = source.summary(Path::new(&l.path));
         let leftover_reason = l.reason.clone();
         items.push(SmartItem {
             id: fnv1a_hex(&["smart", "smart.leftovers.v1", &l.path]),
@@ -1215,31 +1162,43 @@ pub fn scan_smart(input: &SmartInput<'_>) -> SmartScan {
 /// returns true the in-flight directory measurement stops early; the caller
 /// must discard the partial result.
 pub fn scan_smart_cancellable(input: &SmartInput<'_>, cancel: &dyn Fn() -> bool) -> SmartScan {
+    let source = FsInventorySource;
+    scan_smart_with_source(input, &source, cancel)
+}
+
+/// Inventory-backed smart scan: rule discovery and directory summaries come
+/// from `source` (the shared persisted inventory in production), never from
+/// independent filesystem traversal by this module.
+pub fn scan_smart_with_source(
+    input: &SmartInput<'_>,
+    source: &dyn InventorySource,
+    cancel: &dyn Fn() -> bool,
+) -> SmartScan {
     let mut items: Vec<SmartItem> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     if input.scope.app_cache && !cancel() {
-        collect_app_caches(input, &mut items, &mut warnings, cancel);
+        collect_app_caches(input, source, &mut items, &mut warnings, cancel);
     }
     if input.scope.cache_generic && !cancel() {
-        collect_generic_caches(input, &mut items, cancel);
+        collect_generic_caches(input, source, &mut items, cancel);
     }
     if input.scope.logs && !cancel() {
-        collect_app_logs(input, &mut items, &mut warnings, cancel);
+        collect_app_logs(input, source, &mut items, &mut warnings, cancel);
     }
     if input.scope.crash_reports && !cancel() {
-        collect_crash_reports(input, &mut items, cancel);
+        collect_crash_reports(input, source, &mut items, cancel);
     }
     if input.scope.temp && !cancel() {
-        collect_temp(input, &mut items, &mut warnings, cancel);
+        collect_temp(input, source, &mut items, &mut warnings, cancel);
     }
     if input.scope.browser_cache && !cancel() {
-        collect_browser_caches(input, &mut items, &mut warnings, cancel);
+        collect_browser_caches(input, source, &mut items, &mut warnings, cancel);
     }
     if input.scope.installers && !cancel() {
-        collect_installers(input, &mut items, cancel);
+        collect_installers(input, source, &mut items, cancel);
     }
     if input.scope.leftovers && !cancel() {
-        collect_leftovers(input, &mut items, cancel);
+        collect_leftovers(input, source, &mut items, cancel);
     }
     if cancel() {
         warnings.push("已取消".to_string());
@@ -1315,7 +1274,7 @@ pub fn scan_smart_cancellable(input: &SmartInput<'_>, cancel: &dyn Fn() -> bool)
     let protected_count = items.iter().filter(|i| i.protected).count() as u32;
     let inaccessible_count = items.iter().filter(|i| !i.accessible).count() as u32;
     let blocked_count = items.iter().filter(|i| i.blocked).count() as u32;
-    let trash = trash_info(input.home);
+    let trash = trash_info_with_source(source, input.home);
     let scanned_at_ms = now_ms();
     SmartScan {
         scan_id: fnv1a_hex(&["smartscan", &scanned_at_ms.to_string()]),
@@ -1340,9 +1299,15 @@ pub fn scan_smart_cancellable(input: &SmartInput<'_>, cancel: &dyn Fn() -> bool)
 // ---------------------------------------------------------------------------
 
 pub fn trash_info(home: &Path) -> TrashInfo {
+    let source = FsInventorySource;
+    trash_info_with_source(&source, home)
+}
+
+pub fn trash_info_with_source(source: &dyn InventorySource, home: &Path) -> TrashInfo {
     let path = home.join(".Trash");
     let path_str = path_display(&path);
-    let Ok(meta) = fs::symlink_metadata(&path) else {
+    let facts = source.summary(&path);
+    if facts.kind.is_empty() {
         return TrashInfo {
             path: path_str,
             exists: false,
@@ -1353,8 +1318,8 @@ pub fn trash_info(home: &Path) -> TrashInfo {
             files: 0,
             warning: None,
         };
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    }
+    if facts.kind != "dir" {
         return TrashInfo {
             path: path_str,
             exists: true,
@@ -1366,16 +1331,15 @@ pub fn trash_info(home: &Path) -> TrashInfo {
             warning: Some("废纸篓不是可访问的目录".to_string()),
         };
     }
-    let summary = summarize_dir_fast(&path);
     TrashInfo {
         path: path_str,
         exists: true,
-        size_known: summary.error.is_none(),
-        accessible: summary.error.is_none(),
-        allocated_bytes: summary.size.allocated_bytes,
-        logical_bytes: summary.size.logical_bytes,
-        files: summary.size.files + summary.size.symlinks,
-        warning: summary.error,
+        size_known: facts.accessible && facts.size_known,
+        accessible: facts.accessible,
+        allocated_bytes: facts.allocated_bytes,
+        logical_bytes: facts.logical_bytes,
+        files: facts.files,
+        warning: facts.error,
     }
 }
 

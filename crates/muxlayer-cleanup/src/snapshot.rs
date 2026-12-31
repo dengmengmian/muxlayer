@@ -234,6 +234,10 @@ pub struct ScanSnapshotMeta {
     pub permission_groups: Vec<PermissionDeniedGroup>,
     pub denied_samples: Vec<String>,
     pub coverage_notes: Vec<String>,
+    /// Actual persisted inventory version this snapshot was derived from.
+    /// Absent for legacy direct-walk snapshots.
+    #[serde(default)]
+    pub inventory_version: Option<crate::types::InventoryVersion>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -247,6 +251,9 @@ pub struct SnapDir {
     pub mtime_nsec: i64,
     pub dev: u64,
     pub ino: u64,
+    /// High 64 bits of the 128-bit file object identity (Windows).
+    #[serde(default)]
+    pub ino_hi: u64,
     #[serde(default)]
     pub removed: bool,
 }
@@ -263,6 +270,9 @@ pub struct SnapFile {
     pub ctime_ms: i64,
     pub dev: u64,
     pub ino: u64,
+    /// High 64 bits of the 128-bit file object identity (Windows).
+    #[serde(default)]
+    pub ino_hi: u64,
     pub nlink: u32,
     pub flags: u32,
 }
@@ -573,6 +583,7 @@ impl SnapshotBuilder {
             mtime_nsec: meta.mtime_nsec(),
             dev: meta.dev(),
             ino: meta.ino(),
+            ino_hi: 0,
             removed: false,
         });
         Some(idx)
@@ -626,6 +637,7 @@ impl SnapshotBuilder {
             ctime_ms: meta.ctime_ms(),
             dev: meta.dev(),
             ino: meta.ino(),
+            ino_hi: 0,
             nlink: meta.nlink() as u32,
             flags,
         });
@@ -731,6 +743,7 @@ impl SnapshotBuilder {
             permission_groups,
             denied_samples: self.denied_samples,
             coverage_notes,
+            inventory_version: None,
         };
         ScanSnapshot {
             meta,
@@ -949,6 +962,7 @@ fn plan_walk_new_dir(
         mtime_nsec: meta.mtime_nsec(),
         dev: meta.dev(),
         ino: meta.ino(),
+        ino_hi: 0,
         removed: false,
     });
     let slot = (idx - old_dir_len) as usize;
@@ -1049,6 +1063,7 @@ fn plan_walk_new_dir(
                     ctime_ms: m.ctime_ms(),
                     dev: m.dev(),
                     ino: m.ino(),
+                    ino_hi: 0,
                     nlink: m.nlink() as u32,
                     flags: fflags,
                 },
@@ -1082,6 +1097,7 @@ fn updated_record(cur: &SnapFile, m: &fs::Metadata, dataless: bool) -> SnapFile 
         ctime_ms: m.ctime_ms(),
         dev: m.dev(),
         ino: m.ino(),
+        ino_hi: cur.ino_hi,
         nlink: m.nlink() as u32,
         flags,
     }
@@ -1327,6 +1343,7 @@ pub fn plan_incremental_refresh(
                                 ctime_ms: meta.ctime_ms(),
                                 dev: meta.dev(),
                                 ino: meta.ino(),
+                                ino_hi: 0,
                                 nlink: meta.nlink() as u32,
                                 flags: fflags,
                             },

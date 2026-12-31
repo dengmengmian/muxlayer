@@ -22,7 +22,9 @@ use muxlayer_index::names::fnv1a_hex;
 use muxlayer_index::query::{
     self, IndexedDirRow, IndexedFileRow, ScopeInfo,
 };
-use muxlayer_index::derive::{derive_views, DeriveOptions, DeriveScope, DerivedViews};
+use muxlayer_index::derive::{
+    derive_views, verify_inventory_version, DeriveOptions, DeriveScope, DerivedViews,
+};
 use muxlayer_index::sync::{sync_scope, CoverageContext, SyncOutcome, SyncRequest};
 use muxlayer_index::writer::{CursorUpdate, ScopeSpec, WalkSummary};
 use muxlayer_cleanup::accounting::AccountingSummary;
@@ -72,6 +74,14 @@ pub struct ScanMetrics {
     pub external_subprocess_count: u64,
     pub modules_skipped_unchanged: bool,
     pub disk_derived_from_index: bool,
+    /// First time any valid module result (disk) became available, measured
+    /// from coordinator start.
+    #[serde(default)]
+    pub first_result_ms: Option<u64>,
+    /// Observed per-module start→terminal durations (overlapping modules run
+    /// concurrently; each duration is its own wall time).
+    #[serde(default)]
+    pub module_ms: BTreeMap<String, u64>,
     pub filesystem_access: Option<serde_json::Value>,
     pub phase_ms: BTreeMap<String, i64>,
 }
@@ -292,6 +302,20 @@ fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec, current_roots: &
             !(w.root == keep.root && stale.contains(&w.scope_fingerprint))
         });
     }
+}
+
+/// Check the persisted index still matches an exact inventory version. Opens
+/// a fresh read-only connection so a cached snapshot cannot validate against
+/// stale in-memory state after a background index update.
+pub(crate) fn verify_inventory_version_for(
+    shared: &CleanupShared,
+    version: &muxlayer_cleanup::types::InventoryVersion,
+) -> bool {
+    let path = index_db_path(shared);
+    let Ok(conn) = IndexDb::open_reader(&path) else {
+        return false;
+    };
+    verify_inventory_version(&conn, version).unwrap_or(false)
 }
 
 pub fn index_db_path(shared: &CleanupShared) -> PathBuf {
@@ -1043,7 +1067,7 @@ fn module_cache_reusable(
 ) -> bool {
     let fp = &resolved.fingerprint;
     let gen = shared.generation();
-    let gcd = shared.generation();
+    let gcd = gen;
     let disk_ok = shared
         .disk
         .lock()
@@ -1144,6 +1168,7 @@ struct ModuleRuntime {
     started: bool,
     terminal: bool,
     failed: bool,
+    started_at: Option<std::time::Instant>,
 }
 
 impl ModuleRuntime {
@@ -1153,6 +1178,7 @@ impl ModuleRuntime {
             started: false,
             terminal: false,
             failed: false,
+            started_at: None,
         }
     }
 }
@@ -1243,6 +1269,8 @@ fn derive_inventory_views(
     shared: &CleanupShared,
     resolved: &ResolvedScope,
     sync_info: &IndexSyncInfo,
+    generation: u64,
+    min_floor_override: Option<u64>,
     cancel: &(dyn Fn() -> bool + Sync),
 ) -> Result<DerivedViews, AppError> {
     let path = index_db_path(shared);
@@ -1270,9 +1298,12 @@ fn derive_inventory_views(
     let settings = shared.load_settings().unwrap_or_default();
     let large_bytes = u64::from(settings.large_file_threshold_mb).saturating_mul(1024 * 1024);
     let dupes_bytes = u64::from(settings.duplicate_min_size_mb).saturating_mul(1024 * 1024);
-    let floor = large_bytes
+    let mut floor = large_bytes
         .min(dupes_bytes)
         .min(muxlayer_cleanup::snapshot::SNAPSHOT_MIN_RECORD_BYTES);
+    if let Some(override_bytes) = min_floor_override {
+        floor = floor.min(override_bytes);
+    }
     let mut permission_denied = 0u64;
     let mut partial_reason: Option<String> = None;
     for cov in &sync_info.coverage {
@@ -1312,7 +1343,7 @@ fn derive_inventory_views(
         volume_ids: resolved.volume_ids.clone(),
         exclusions: resolved.exclusions.clone(),
         home: Some(shared.home.clone()),
-        generation: shared.generation(),
+        generation,
         snapshot_min_bytes: floor,
         record_limit: muxlayer_cleanup::snapshot::SNAPSHOT_MAX_RECORDED_FILES,
         snapshot_id: format!("idx-{}", now),
@@ -1332,9 +1363,22 @@ fn run_coordinator(
     scope_json: String,
     force_full: bool,
 ) {
+    let coordinator_start = std::time::Instant::now();
     let shared = Arc::clone(&manager.shared);
     let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let cancelled = || cancel.load(Ordering::SeqCst);
+    // Installed-app discovery is a session-level cache used by Smart rules,
+    // not part of the cleanup filesystem scan. Warm it before resetting scan
+    // access counters so it cannot masquerade as scan-wide directory
+    // enumeration or subprocess cost.
+    {
+        let apps_ready = super::apps_api::apps_view(&shared)
+            .map(|v| v.loaded && !v.stale)
+            .unwrap_or(false);
+        if !apps_ready {
+            let _ = super::apps_api::refresh_apps(&manager);
+        }
+    }
     let commands_before = muxlayer_cleanup::proc::commands_executed();
     muxlayer_cleanup::access::reset();
     let mut metrics = ScanMetrics {
@@ -1473,29 +1517,55 @@ fn run_coordinator(
     // A new derivation invalidates every previous derived view: bump the
     // business generation and drop the shared snapshot first so a failed or
     // truncated derivation can never fall back to previous-cycle results.
-    shared.bump_generation();
+    let derive_generation = shared.bump_generation();
     shared.clear_scan_snapshot();
     let t_derive = std::time::Instant::now();
-    let derive_res = derive_inventory_views(&shared, &resolved, &sync_info, &(|| cancelled()));
+    let derive_res = derive_inventory_views(
+        &shared,
+        &resolved,
+        &sync_info,
+        derive_generation,
+        None,
+        &(|| cancelled()),
+    )
+    .and_then(|views| {
+        // R9-071/R9-074: publish only if both the business generation and the
+        // exact persisted index version are still the ones that were read.
+        if shared.generation() != derive_generation
+            || !verify_inventory_version_for(&shared, &views.inventory_version)
+        {
+            Err(AppError::new(
+                "INVENTORY_VERSION_CHANGED",
+                "派生期间共享清单版本发生变化，已丢弃本次结果",
+            ))
+        } else {
+            Ok(views)
+        }
+    });
     metrics
         .phase_ms
         .insert(
             "derive_disk".to_string(),
             t_derive.elapsed().as_millis() as i64,
         );
-    let derive_generation = shared.generation();
     match derive_res {
         Ok(views) => {
             let snapshot_truncated = views.stats.snapshot_truncated;
+            let inventory_version = views.inventory_version.clone();
             match super::diskj::install_derived_disk_snapshot(
                 &shared,
                 views.disk,
                 &resolved,
                 derive_generation,
+                Some(inventory_version.clone()),
             ) {
                 Ok(_) => {
                     set_module(&shared, &job_id, "disk", "done", None);
                     metrics.disk_derived_from_index = true;
+                    metrics.first_result_ms = Some(coordinator_start.elapsed().as_millis() as u64);
+                    metrics
+                        .module_ms
+                        .insert("disk".to_string(), t_derive.elapsed().as_millis() as u64);
                     runtimes[0].started = true;
                     runtimes[0].terminal = true;
                 }
@@ -1530,6 +1600,7 @@ fn run_coordinator(
                     views.snapshot,
                     &resolved,
                     derive_generation,
+                    Some(inventory_version),
                 );
             }
             update_unified(&shared, &job_id, |s| {
@@ -1564,6 +1635,7 @@ fn run_coordinator(
                  job_id: &str,
                  scope_json: &str,
                  failures: &mut Vec<String>| {
+        rt.started_at = Some(std::time::Instant::now());
         match start_module(shared, manager, job_id, rt.name, scope_json, &resolved) {
             Ok(()) => {
                 rt.started = true;
@@ -1667,6 +1739,11 @@ fn run_coordinator(
                 continue;
             }
             rt.terminal = true;
+            if let Some(t) = rt.started_at {
+                metrics
+                    .module_ms
+                    .insert(rt.name.to_string(), t.elapsed().as_millis() as u64);
+            }
             if state == "completed" {
                 set_module(&shared, &job_id, rt.name, "done", None);
             } else if state == "cancelled" {
@@ -1737,6 +1814,119 @@ fn run_coordinator(
             if msg.is_empty() { None } else { Some(msg) },
         );
     }
+}
+
+/// Ensure the shared inventory (persistent index + derived Disk/shared
+/// snapshot) is ready for a single-module production entry. This is the same
+/// sync/derive/validate/install path as the unified coordinator; callers can
+/// then start their own module job without triggering any independent walk.
+pub fn prepare_shared_inventory(
+    manager: &Arc<CleanupManager>,
+    scope_json: Option<String>,
+    legacy_root: Option<String>,
+    min_floor_override: Option<u64>,
+) -> Result<ResolvedScope, AppError> {
+    prepare_shared_inventory_cancellable(
+        manager,
+        scope_json,
+        legacy_root,
+        min_floor_override,
+        None,
+    )
+}
+
+pub fn prepare_shared_inventory_cancellable(
+    manager: &Arc<CleanupManager>,
+    scope_json: Option<String>,
+    legacy_root: Option<String>,
+    min_floor_override: Option<u64>,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<ResolvedScope, AppError> {
+    let shared = manager.shared.clone();
+    if shared.op_running.load(Ordering::SeqCst) {
+        return Err(AppError::new(
+            "CLEANUP_PLAN_ALREADY_STARTED",
+            "清理执行中，请等待完成后再开始扫描",
+        ));
+    }
+    if let Some(s) = shared.unified.lock().ok().and_then(|g| g.clone()) {
+        if s.state == "running" {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "统一扫描正在进行中，请等待完成或取消后重试",
+            ));
+        }
+    }
+    ensure_index_db(&shared)?;
+    let effective_scope_json = match scope_json.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(raw.to_string()),
+        _ => shared
+            .load_settings()
+            .map(|s| s.scan_scope_json)
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+            .into(),
+    }
+    .filter(|s| !s.is_empty());
+    let scope = scope_api::request_scope(effective_scope_json.as_deref(), legacy_root.as_deref())?;
+    let resolved = scope_api::resolve_for_shared(&shared, &scope)?;
+    if resolved.roots.is_empty() {
+        return Err(AppError::new("NO_VALID_ROOTS", "扫描范围为空或不可访问"));
+    }
+    let sync_info = sync_index_for_scope(&shared, &resolved, false, cancel)?;
+    // Derive against a prospective generation WITHOUT bumping/clearing the
+    // current publication; cancellation or failure leaves the previous
+    // business results/snapshot intact.
+    let base_generation = shared.generation();
+    let business_generation = base_generation.wrapping_add(1).max(1);
+    let derive_cancel: &(dyn Fn() -> bool + Sync) = cancel.unwrap_or(&|| false);
+    let views = derive_inventory_views(
+        &shared,
+        &resolved,
+        &sync_info,
+        business_generation,
+        min_floor_override,
+        derive_cancel,
+    )?;
+    if views.stats.snapshot_truncated {
+        return Err(AppError::new(
+            "SNAPSHOT_RECORD_TRUNCATED",
+            "共享清单快照超过记录上限，请缩小范围",
+        ));
+    }
+    if shared.generation() != base_generation
+        || !verify_inventory_version_for(&shared, &views.inventory_version)
+    {
+        return Err(AppError::new(
+            "INVENTORY_VERSION_CHANGED",
+            "共享清单版本已变化，请重新扫描",
+        ));
+    }
+    let installed_generation = shared.bump_generation();
+    if installed_generation != business_generation {
+        return Err(AppError::new(
+            "INVENTORY_VERSION_CHANGED",
+            "共享清单版本已变化，请重新扫描",
+        ));
+    }
+    let inventory_version = views.inventory_version.clone();
+    manager.mark_dev_stale();
+    super::diskj::install_derived_disk_snapshot(
+        &shared,
+        views.disk,
+        &resolved,
+        business_generation,
+        Some(inventory_version.clone()),
+    )?;
+    scope_api::store_shared_snapshot(
+        &shared,
+        views.snapshot,
+        &resolved,
+        business_generation,
+        Some(inventory_version),
+    );
+    Ok(resolved)
 }
 
 /// Start (or return the already running) unified cleanup scan.
@@ -2102,6 +2292,11 @@ pub fn refresh_index_explicit(
     let scope = scope_api::request_scope(scope_json.as_deref(), None)?;
     let resolved = scope_api::resolve_for_shared(shared, &scope)?;
     let info = sync_index_for_scope(shared, &resolved, false, None)?;
+    if info.changed {
+        shared.bump_generation();
+        shared.clear_scan_snapshot();
+        manager.mark_dev_stale();
+    }
     if let Ok(mut guard) = shared.unified.lock() {
         if let Some(status) = guard.as_mut() {
             status.accounting = Some(info.accounting.clone());
@@ -2110,13 +2305,15 @@ pub fn refresh_index_explicit(
             status.index_mode = info.mode.clone();
         }
     }
-    let _ = (CleanupIndexUpdated {
-        job_id: "index-refresh".to_string(),
-        generation: info.generation.unwrap_or(0),
-        files: info.accounting.files,
-        allocated_bytes: info.accounting.allocated_bytes,
-    })
-    .emit(manager.app_handle());
+    if let Some(app) = manager.app_handle() {
+        let _ = (CleanupIndexUpdated {
+            job_id: "index-refresh".to_string(),
+            generation: info.generation.unwrap_or(0),
+            files: info.accounting.files,
+            allocated_bytes: info.accounting.allocated_bytes,
+        })
+        .emit(app);
+    }
     Ok(info)
 }
 
@@ -2135,6 +2332,8 @@ pub fn reset_index(shared: &CleanupShared) -> Result<(), AppError> {
     if let Ok(mut watchers) = shared.index_watchers.lock() {
         watchers.clear();
     }
+    shared.bump_generation();
+    shared.clear_scan_snapshot();
     Ok(())
 }
 
@@ -2251,13 +2450,15 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                                 }
                             }
                         }
-                        let _ = (CleanupIndexUpdated {
-                            job_id: "index-incremental".to_string(),
-                            generation: outcome.generation,
-                            files: outcome.accounting.files,
-                            allocated_bytes: outcome.accounting.allocated_bytes,
-                        })
-                        .emit(manager.app_handle());
+                        if let Some(app) = manager.app_handle() {
+                            let _ = (CleanupIndexUpdated {
+                                job_id: "index-incremental".to_string(),
+                                generation: outcome.generation,
+                                files: outcome.accounting.files,
+                                allocated_bytes: outcome.accounting.allocated_bytes,
+                            })
+                            .emit(app);
+                        }
                     }
                     Err(e) => {
                         eprintln!("[cleanup] incremental index refresh failed: {}", e.message);

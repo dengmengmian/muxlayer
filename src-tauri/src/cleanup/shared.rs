@@ -184,6 +184,9 @@ pub struct SharedScanSnapshot {
     pub snapshot: Arc<std::sync::RwLock<muxlayer_cleanup::snapshot::ScanSnapshot>>,
     pub resolved: muxlayer_cleanup::scope::ResolvedScope,
     pub generation: u64,
+    /// Actual persisted inventory version when this snapshot was derived
+    /// from the file index (None for legacy direct-walk snapshots).
+    pub inventory_version: Option<muxlayer_cleanup::types::InventoryVersion>,
 }
 
 impl SharedScanSnapshot {

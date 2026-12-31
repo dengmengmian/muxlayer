@@ -18,13 +18,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
-use crate::accounting::{summarize_dir, summarize_dir_cancellable_fast};
+use crate::inventory_source::{FsInventorySource, InventorySource};
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{display_path, path_within_roots};
-use crate::tree::{tree_snapshot, tree_snapshot_cancellable, tree_snapshots_match, TreeSnapshot};
+use crate::tree::{tree_snapshot, tree_snapshots_match, TreeSnapshot};
 use crate::types::{AssetCandidate, GlobalCacheInfo, ProjectKind, TreeTarget};
 
 const PROBE_TIMEOUT_MS: u64 = 5_000;
@@ -313,17 +312,75 @@ pub fn resolve_global_cache_env(
         }
     });
 
-    if let Some(ver) = run_probe("go", &["version"], Some(home.as_path()), &tool_env, cancel)
-        .and_then(|s| first_line_version(&s))
-    {
+    // Go writes telemetry counters under $HOME/Library/Application
+    // Support/go/telemetry even for read-only probes. Probe with an isolated
+    // temporary HOME and explicit cache paths so user configuration is never
+    // modified. GOTELEMETRYDIR/GOTELEMETRY are not honored by current Go.
+    let go_probe = {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "muxlayer-go-probe-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut env = tool_env.clone();
+        env.retain(|(k, _)| {
+            !matches!(
+                k.to_str(),
+                Some("HOME" | "GOCACHE" | "GOMODCACHE" | "GOPATH" | "GOENV" | "GOTELEMETRYDIR")
+            )
+        });
+        env.push((OsString::from("HOME"), dir.as_os_str().to_os_string()));
+        env.push((OsString::from("GOTELEMETRY"), OsString::from("off")));
+        let real_home = home.to_string_lossy().to_string();
+        let set_or = |env: &mut Vec<(OsString, OsString)>, key: &str, default: String| {
+            if let Some(v) = map.get(key) {
+                if Path::new(v).is_absolute() {
+                    env.push((OsString::from(key), OsString::from(v)));
+                    return;
+                }
+            }
+            env.push((OsString::from(key), OsString::from(default)));
+        };
+        set_or(&mut env, "GOCACHE", format!("{real_home}/Library/Caches/go-build"));
+        set_or(&mut env, "GOPATH", format!("{real_home}/go"));
+        set_or(&mut env, "GOMODCACHE", format!("{real_home}/go/pkg/mod"));
+        // Preserve reading the user's Go env config without writing to HOME.
+        if let Some(v) = map.get("GOENV") {
+            if Path::new(v).is_absolute() {
+                env.push((OsString::from("GOENV"), OsString::from(v)));
+            }
+        } else {
+            env.push((
+                OsString::from("GOENV"),
+                OsString::from(format!("{real_home}/Library/Application Support/go/env")),
+            ));
+        }
+        (env, dir)
+    };
+    let go_result = {
+        let (ref go_env, ref go_dir) = go_probe;
+        let _ = go_dir;
+        let ver = run_probe("go", &["version"], Some(home.as_path()), go_env, cancel)
+            .and_then(|s| first_line_version(&s));
+        let out = ver.as_ref().map(|_| {
+            run_probe(
+                "go",
+                &["env", "GOCACHE", "GOMODCACHE", "GOPATH"],
+                Some(home.as_path()),
+                go_env,
+                cancel,
+            )
+        });
+        (ver, out.flatten())
+    };
+    let _ = fs::remove_dir_all(&go_probe.1);
+    if let Some(ver) = go_result.0 {
         resolved.go_version = Some(ver);
-        let out = run_probe(
-            "go",
-            &["env", "GOCACHE", "GOMODCACHE", "GOPATH"],
-            Some(home.as_path()),
-            &tool_env,
-            cancel,
-        );
+        let out = go_result.1;
         if let Some(text) = out {
             let lines: Vec<&str> = text
                 .lines()
@@ -601,6 +658,7 @@ fn path_is_protected_in_tree(
 
 #[allow(clippy::too_many_arguments)]
 fn make_tree_asset(
+    source: &dyn InventorySource,
     id: String,
     project_id: Option<String>,
     project_name: String,
@@ -642,7 +700,7 @@ fn make_tree_asset(
             reasons.push("路径位于已授权范围之外".to_string());
             continue;
         }
-        match tree_snapshot_cancellable(path, cancel) {
+        match source.asset_tree(path, cancel) {
             Ok(snapshot) => {
                 let entries = snapshot.entries.len();
                 if let Some(hit) =
@@ -669,7 +727,7 @@ fn make_tree_asset(
             }
             Err(e) => {
                 cleanable = false;
-                reasons.push(format!("无法验证目录结构：{}", e.message));
+                reasons.push(format!("无法验证目录结构：{}", e));
             }
         }
     }
@@ -728,10 +786,10 @@ fn make_tree_asset(
     }
 }
 
-fn exists_non_symlink_dir(path: &Path) -> Option<fs::Metadata> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    if meta.file_type().is_dir() {
-        Some(meta)
+fn exists_non_symlink_dir(source: &dyn InventorySource, path: &Path) -> Option<crate::inventory_source::PathFacts> {
+    let facts = source.summary(path);
+    if facts.kind == "dir" && facts.error.as_deref() != Some("symlink") {
+        Some(facts)
     } else {
         None
     }
@@ -793,12 +851,8 @@ pub(crate) fn node_modules_git_state(
     }
 }
 
-fn has_any_file(dir: &Path, names: &[&str]) -> bool {
-    names.iter().any(|n| {
-        fs::symlink_metadata(dir.join(n))
-            .map(|m| m.file_type().is_file())
-            .unwrap_or(false)
-    })
+fn has_any_file(source: &dyn InventorySource, dir: &Path, names: &[&str]) -> bool {
+    names.iter().any(|n| source.summary(&dir.join(n)).kind == "file")
 }
 
 fn read_small_text(path: &Path, max: usize) -> Option<String> {
@@ -810,19 +864,23 @@ fn read_small_text(path: &Path, max: usize) -> Option<String> {
     Some(String::from_utf8_lossy(&bytes).to_string())
 }
 
-fn project_evidence(project_dir: &Path, markers: &[&str]) -> Vec<String> {
+fn project_evidence(
+    source: &dyn InventorySource,
+    project_dir: &Path,
+    markers: &[&str],
+) -> Vec<String> {
     markers
         .iter()
-        .filter(|m| project_dir.join(m).exists())
+        .filter(|m| !source.summary(&project_dir.join(m)).kind.is_empty())
         .map(|m| format!("发现 {}", m))
         .collect()
 }
 
 /// Validate a Python `__pycache__` directory: only bytecode files, and each
 /// compiled module must have its source `.py` beside the cache directory.
-fn validate_pycache(dir: &Path) -> Vec<String> {
+fn validate_pycache(source: &dyn InventorySource, dir: &Path) -> Vec<String> {
     let mut blockers = Vec::new();
-    let Ok(entries) = crate::access::read_dir_counted(dir) else {
+    let Ok(entries) = source.list_dir(dir) else {
         blockers.push("无法读取缓存目录".to_string());
         return blockers;
     };
@@ -831,25 +889,16 @@ fn validate_pycache(dir: &Path) -> Vec<String> {
         return blockers;
     };
     let mut saw_any = false;
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_dir() {
-            blockers.push(format!(
-                "包含未知子目录 {}",
-                entry.file_name().to_string_lossy()
-            ));
+    for entry in entries {
+        if entry.is_dir() {
+            blockers.push(format!("包含未知子目录 {}", entry.name));
             continue;
         }
-        if !ft.is_file() {
-            blockers.push(format!(
-                "包含非普通文件 {}",
-                entry.file_name().to_string_lossy()
-            ));
+        if !entry.is_file() {
+            blockers.push(format!("包含非普通文件 {}", entry.name));
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
+        let name = entry.name.clone();
         if name == "CACHEDIR.TAG" {
             continue;
         }
@@ -874,8 +923,8 @@ fn validate_pycache(dir: &Path) -> Vec<String> {
             blockers.push(format!("无法确认 {} 的源文件", name));
             continue;
         }
-        let source = parent.join(format!("{source_stem}.py"));
-        if !source.exists() {
+        let source_path = parent.join(format!("{source_stem}.py"));
+        if source.summary(&source_path).kind.is_empty() {
             blockers.push(format!("{} 没有对应源文件，可能是唯一可用程序", name));
         }
     }
@@ -901,6 +950,38 @@ pub fn analyze_project_assets(
     now_ms: i64,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<AssetCandidate> {
+    let source = FsInventorySource;
+    analyze_project_assets_with_source(
+        &source,
+        project_id,
+        project_name,
+        project_dir,
+        project_root,
+        kinds,
+        nested_projects,
+        policy,
+        authorized_roots,
+        keep_days,
+        now_ms,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn analyze_project_assets_with_source(
+    source: &dyn InventorySource,
+    project_id: &str,
+    project_name: &str,
+    project_dir: &Path,
+    project_root: &Path,
+    kinds: &[ProjectKind],
+    nested_projects: &[PathBuf],
+    policy: &ProtectionPolicy,
+    authorized_roots: &[PathBuf],
+    keep_days: u32,
+    now_ms: i64,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Vec<AssetCandidate> {
     let mut out = Vec::new();
     let root_str = display_path(project_root);
     let mut push = |c: AssetCandidate| {
@@ -910,9 +991,10 @@ pub fn analyze_project_assets(
     };
 
     let is_node = kinds.contains(&ProjectKind::Node)
-        || fs::symlink_metadata(project_dir.join("package.json")).is_ok();
+        || !source.summary(&project_dir.join("package.json")).kind.is_empty();
     if is_node {
         let mut evidence = project_evidence(
+            source,
             project_dir,
             &[
                 "package.json",
@@ -923,13 +1005,13 @@ pub fn analyze_project_assets(
                 "yarn.lock",
             ],
         );
-        if !project_dir.join("package.json").exists() {
+        if source.summary(&project_dir.join("package.json")).kind.is_empty() {
             evidence.push("缺少 package.json，归属不完整".to_string());
         }
         let nm = project_dir.join("node_modules");
-        if exists_non_symlink_dir(&nm).is_some() {
+        if exists_non_symlink_dir(source, &nm).is_some() {
             let mut extra = Vec::new();
-            if !project_dir.join("package.json").exists() {
+            if source.summary(&project_dir.join("package.json")).kind.is_empty() {
                 extra.push("未发现 package.json，无法确认依赖归属".to_string());
             }
             match node_modules_git_state(project_dir, cancel) {
@@ -942,6 +1024,7 @@ pub fn analyze_project_assets(
                 NodeModulesGitState::NotRepo | NodeModulesGitState::Untracked => {}
             }
             if !has_any_file(
+                source,
                 project_dir,
                 &[
                     "package-lock.json",
@@ -955,12 +1038,12 @@ pub fn analyze_project_assets(
                 evidence.push("未发现锁文件：重新安装的版本可能与当前不同".to_string());
             }
             let mut ev = evidence.clone();
-            if fs::symlink_metadata(nm.join(".modules.yaml")).is_ok() {
+            if !source.summary(&nm.join(".modules.yaml")).kind.is_empty() {
                 ev.push("pnpm 链接布局（只删除链接与实际目录，不进入 Store）".to_string());
             }
-            if fs::symlink_metadata(project_dir.join(".yarn")).is_ok() {
+            if !source.summary(&project_dir.join(".yarn")).kind.is_empty() {
                 ev.push("存在 .yarn 目录；不触碰版本控制的缓存/PnP 文件".to_string());
-                if project_dir.join(".pnp.cjs").exists() {
+                if !source.summary(&project_dir.join(".pnp.cjs")).kind.is_empty() {
                     extra.push("Yarn PnP 项目不自动清理 node_modules".to_string());
                 }
             }
@@ -984,6 +1067,7 @@ pub fn analyze_project_assets(
             };
             let risk = if is_workspace { "high" } else { "medium" };
             push(make_tree_asset(
+                source,
                 asset_id("node_modules", &display_path(&nm)),
                 Some(project_id.to_string()),
                 project_name.to_string(),
@@ -1016,8 +1100,9 @@ pub fn analyze_project_assets(
             (".parcel-cache", "node_cache", "Parcel cache", "low"),
         ] {
             let dir = project_dir.join(rel);
-            if exists_non_symlink_dir(&dir).is_some() {
+            if exists_non_symlink_dir(source, &dir).is_some() {
                 push(make_tree_asset(
+                    source,
                     asset_id(kind, &display_path(&dir)),
                     Some(project_id.to_string()),
                     project_name.to_string(),
@@ -1046,12 +1131,14 @@ pub fn analyze_project_assets(
 
     let is_python = kinds.contains(&ProjectKind::Python)
         || !project_evidence(
+            source,
             project_dir,
             &["pyproject.toml", "requirements.txt", "setup.py"],
         )
         .is_empty();
     if is_python {
         let recovery_markers = project_evidence(
+            source,
             project_dir,
             &[
                 "pyproject.toml",
@@ -1064,12 +1151,13 @@ pub fn analyze_project_assets(
         );
         for name in [".venv", "venv"] {
             let dir = project_dir.join(name);
-            if exists_non_symlink_dir(&dir).is_none() {
+            if exists_non_symlink_dir(source, &dir).is_none() {
                 continue;
             }
             let cfg = dir.join("pyvenv.cfg");
             let Some(cfg_text) = read_small_text(&cfg, 16 * 1024) else {
                 push(make_tree_asset(
+                    source,
                     asset_id("python_venv", &display_path(&dir)),
                     Some(project_id.to_string()),
                     project_name.to_string(),
@@ -1100,7 +1188,7 @@ pub fn analyze_project_assets(
             if !cfg_text.to_ascii_lowercase().contains("home") {
                 extra.push("pyvenv.cfg 缺少 home 信息".to_string());
             }
-            if dir.join("conda-meta").exists() {
+            if !source.summary(&dir.join("conda-meta")).kind.is_empty() {
                 extra.push("Conda 环境，不在虚拟环境清理范围".to_string());
             }
             if recovery_markers.is_empty() {
@@ -1110,24 +1198,25 @@ pub fn analyze_project_assets(
             }
             // Editable installs reference source outside the virtualenv; source
             // stays untouched, but clarity in UI matters.
-            if let Ok(entries) = crate::access::read_dir_counted(&dir.join("lib")) {
-                for entry in entries.flatten() {
-                    let site = entry.path().join("site-packages");
-                    if let Ok(sp) = crate::access::read_dir_counted(&site) {
-                        for f in sp.flatten() {
-                            let fname = f.file_name().to_string_lossy().to_string();
+            if let Ok(entries) = source.list_dir(&dir.join("lib")) {
+                'outer: for entry in entries {
+                    let site = entry.path.join("site-packages");
+                    if let Ok(sp) = source.list_dir(&site) {
+                        for f in sp {
+                            let fname = f.name;
                             if fname.starts_with("__editable__") || fname.ends_with(".pth") {
                                 evidence.push(
                                     "检测到 editable/.pth 安装；重建环境后可能需要重新安装本地项目"
                                         .to_string(),
                                 );
-                                break;
+                                break 'outer;
                             }
                         }
                     }
                 }
             }
             push(make_tree_asset(
+                source,
                 asset_id("python_venv", &display_path(&dir)),
                 Some(project_id.to_string()),
                 project_name.to_string(),
@@ -1157,67 +1246,79 @@ pub fn analyze_project_assets(
         }
 
         // Nested bytecode / tool caches, skipping dependency, agent, VCS and
-        // build trees plus nested independent projects.
+        // build trees plus nested independent projects. All paths come from
+        // the shared inventory marker index (no independent WalkDir).
         let mut found: Vec<(PathBuf, &'static str)> = Vec::new();
-        let walker = WalkDir::new(project_dir)
-            .follow_links(false)
-            .same_file_system(true)
-            .max_depth(8)
-            .into_iter()
-            .filter_entry(|entry| {
-                if entry.depth() == 0 {
-                    return true;
-                }
-                let path = entry.path();
-                if policy.is_excluded(path) {
-                    return false;
-                }
-                if nested_projects
-                    .iter()
-                    .any(|n| path == n || path.starts_with(n))
-                {
-                    return false;
-                }
-                let name = entry.file_name().to_string_lossy();
-                if matches!(
-                    name.as_ref(),
-                    ".git"
-                        | "node_modules"
-                        | "target"
-                        | ".build"
-                        | ".venv"
-                        | "venv"
-                        | ".next"
-                        | ".nuxt"
-                        | ".turbo"
-                        | ".cache"
-                ) {
-                    // Cache dirs are collected below; dependency/build trees
-                    // are pruned entirely.
-                    return false;
-                }
-                true
-            });
-        for entry in walker.flatten() {
+        let markers = source
+            .find_markers(
+                project_dir,
+                &[
+                    "__pycache__",
+                    ".pytest_cache",
+                    ".mypy_cache",
+                    ".ruff_cache",
+                ],
+            )
+            .unwrap_or_default();
+        for hit in markers {
             if cancel.map(|f| f()).unwrap_or(false) {
                 break;
             }
-            if entry.depth() == 0 || !entry.file_type().is_dir() {
+            if !hit.is_dir {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().to_string();
+            let rel = match hit.path.strip_prefix(project_dir) {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            if rel.components().count() > 8 {
+                continue;
+            }
+            if policy.is_excluded(&hit.path) {
+                continue;
+            }
+            if nested_projects
+                .iter()
+                .any(|n| hit.path == *n || hit.path.starts_with(n))
+            {
+                continue;
+            }
+            let mut forbidden = false;
+            let parent_rel = rel.parent();
+            if let Some(pr) = parent_rel {
+                for comp in pr.components() {
+                    let cname = comp.as_os_str().to_string_lossy();
+                    if matches!(
+                        cname.as_ref(),
+                        ".git"
+                            | "node_modules"
+                            | "target"
+                            | ".build"
+                            | ".venv"
+                            | "venv"
+                            | ".next"
+                            | ".nuxt"
+                            | ".turbo"
+                            | ".cache"
+                    ) {
+                        forbidden = true;
+                        break;
+                    }
+                }
+            }
+            if forbidden {
+                continue;
+            }
+            let name = hit.name.clone();
             if name == "__pycache__" {
-                found.push((entry.path().to_path_buf(), "python_pycache"));
-            } else if matches!(
-                name.as_str(),
-                ".pytest_cache" | ".mypy_cache" | ".ruff_cache"
-            ) {
+                found.push((hit.path, "python_pycache"));
+            } else if matches!(name.as_str(), ".pytest_cache" | ".mypy_cache" | ".ruff_cache") {
                 let kind = match name.as_str() {
                     ".pytest_cache" => "python_pytest_cache",
                     ".mypy_cache" => "python_mypy_cache",
                     _ => "python_ruff_cache",
                 };
-                found.push((entry.path().to_path_buf(), kind));
+                found.push((hit.path, kind));
             }
             if found.len() >= MAX_PROJECT_ASSETS {
                 break;
@@ -1232,7 +1333,7 @@ pub fn analyze_project_assets(
             };
             let mut extra = Vec::new();
             if kind == "python_pycache" {
-                extra = validate_pycache(&dir);
+                extra = validate_pycache(source, &dir);
             }
             let rel_display = dir
                 .strip_prefix(project_dir)
@@ -1240,6 +1341,7 @@ pub fn analyze_project_assets(
                 .display()
                 .to_string();
             push(make_tree_asset(
+                source,
                 asset_id("python_cache", &display_path(&dir)),
                 Some(project_id.to_string()),
                 project_name.to_string(),
@@ -1266,10 +1368,10 @@ pub fn analyze_project_assets(
     }
 
     let is_swift =
-        kinds.contains(&ProjectKind::Swift) || project_dir.join("Package.swift").exists();
+        kinds.contains(&ProjectKind::Swift) || !source.summary(&project_dir.join("Package.swift")).kind.is_empty();
     if is_swift {
         let build = project_dir.join(".build");
-        if exists_non_symlink_dir(&build).is_some() {
+        if exists_non_symlink_dir(source, &build).is_some() {
             let mut extra = Vec::new();
             if build.join("checkouts").exists() {
                 extra.push("包含 SwiftPM checkouts 依赖，需保留；请使用 SwiftPM 管理".to_string());
@@ -1278,6 +1380,7 @@ pub fn analyze_project_assets(
                 extra.push("包含 SwiftPM repositories 缓存，归属未验证".to_string());
             }
             push(make_tree_asset(
+                source,
                 asset_id("swift_build", &display_path(&build)),
                 Some(project_id.to_string()),
                 project_name.to_string(),
@@ -1306,20 +1409,24 @@ pub fn analyze_project_assets(
     out
 }
 
-fn dir_stats_or_zero(path: &Path, policy: &ProtectionPolicy) -> (u64, u64, u64) {
-    if !path.exists() {
+fn dir_stats_or_zero(
+    source: &dyn InventorySource,
+    path: &Path,
+    policy: &ProtectionPolicy,
+) -> (u64, u64, u64) {
+    if policy.is_excluded(path) {
         return (0, 0, 0);
     }
-    let summary = summarize_dir(path, &|p| policy.is_excluded(p));
-    (
-        summary.size.allocated_bytes,
-        summary.size.allocated_bytes,
-        summary.size.files,
-    )
+    let facts = source.summary(path);
+    if facts.kind != "dir" || !facts.accessible {
+        return (0, 0, 0);
+    }
+    (facts.allocated_bytes, facts.allocated_bytes, facts.files)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn push_global_info(
+    source: &dyn InventorySource,
     infos: &mut Vec<GlobalCacheInfo>,
     id: &str,
     ecosystem: &str,
@@ -1334,9 +1441,11 @@ fn push_global_info(
     recovery: &str,
 ) {
     let path_str = path.map(display_path).unwrap_or_default();
-    let exists = path.map(|p| p.exists()).unwrap_or(false);
+    let exists = path
+        .map(|p| source.summary(p).kind == "dir")
+        .unwrap_or(false);
     let (allocated, reclaimable, files) = path
-        .map(|p| dir_stats_or_zero(p, &ProtectionPolicy::default()))
+        .map(|p| dir_stats_or_zero(source, p, &ProtectionPolicy::default()))
         .unwrap_or((0, 0, 0));
     let mut final_state = state.to_string();
     if matches!(state, "available") && !exists {
@@ -1461,6 +1570,18 @@ pub fn scan_global_caches_cancellable(
     now_ms: i64,
     cancel: &dyn Fn() -> bool,
 ) -> (Vec<GlobalCacheInfo>, Vec<AssetCandidate>) {
+    let source = FsInventorySource;
+    scan_global_caches_with_source(env, policy, keep_days, now_ms, cancel, &source)
+}
+
+pub fn scan_global_caches_with_source(
+    env: &GlobalCacheEnv,
+    policy: &ProtectionPolicy,
+    keep_days: u32,
+    now_ms: i64,
+    cancel: &dyn Fn() -> bool,
+    source: &dyn InventorySource,
+) -> (Vec<GlobalCacheInfo>, Vec<AssetCandidate>) {
     if cancel() {
         return (Vec::new(), Vec::new());
     }
@@ -1479,6 +1600,7 @@ pub fn scan_global_caches_cancellable(
         ] {
             let p = cargo_home.join(rel);
             push_global_info(
+                source,
                 &mut infos,
                 &format!("gc:cargo:{rel}"),
                 "rust",
@@ -1503,6 +1625,7 @@ pub fn scan_global_caches_cancellable(
     if let Some(npm_root) = &env.npm_cache {
         let p = npm_root.join("_cacache");
         push_global_info(
+            source,
             &mut infos,
             "gc:npm:_cacache",
             "npm",
@@ -1525,15 +1648,15 @@ pub fn scan_global_caches_cancellable(
     // pnpm content-addressable store: official `pnpm store prune`.
     if let Some(store) = &env.pnpm_store {
         if env.pnpm_version.is_some()
-            && store.is_dir()
+            && source.summary(store).kind == "dir"
             && cache_path_allowed("pnpm_store_prune", store, &env.home)
             && policy.is_protected(store).is_none()
             && !policy.is_excluded(store)
         {
             let canon = fs::canonicalize(store).unwrap_or_else(|_| store.clone());
             let id = format!("gc:pnpm:store:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
-            if cancel() || summary.error.as_deref() == Some("已取消") {
+            let facts = source.summary(&canon);
+            if cancel() {
                 return (Vec::new(), Vec::new());
             }
             let asset = global_asset(
@@ -1552,9 +1675,9 @@ pub fn scan_global_caches_cancellable(
             );
             // Recompute display stats (command assets have no tree snapshot).
             let mut asset = asset;
-            asset.allocated_bytes = summary.size.allocated_bytes;
-            asset.reclaimable_bytes = summary.size.allocated_bytes;
-            asset.files = summary.size.files;
+            asset.allocated_bytes = facts.allocated_bytes;
+            asset.reclaimable_bytes = facts.allocated_bytes;
+            asset.files = facts.files;
             assets.push(asset.clone());
             infos.push(GlobalCacheInfo {
                 id: id.clone(),
@@ -1564,9 +1687,9 @@ pub fn scan_global_caches_cancellable(
                 exists: true,
                 state: "available".to_string(),
                 tool_version: env.pnpm_version.clone(),
-                allocated_bytes: summary.size.allocated_bytes,
-                reclaimable_bytes: summary.size.allocated_bytes,
-                files: summary.size.files,
+                allocated_bytes: facts.allocated_bytes,
+                reclaimable_bytes: facts.allocated_bytes,
+                files: facts.files,
                 cleanable: true,
                 candidate_id: Some(asset.id),
                 action: "official_command".to_string(),
@@ -1576,6 +1699,7 @@ pub fn scan_global_caches_cancellable(
             });
         } else {
             push_global_info(
+                source,
                 &mut infos,
                 "gc:pnpm:store",
                 "pnpm",
@@ -1596,6 +1720,7 @@ pub fn scan_global_caches_cancellable(
         }
     } else {
         push_global_info(
+            source,
             &mut infos,
             "gc:pnpm:store",
             "pnpm",
@@ -1622,11 +1747,12 @@ pub fn scan_global_caches_cancellable(
         if let Some(store_root) = active_store.parent() {
             let active_canon =
                 fs::canonicalize(active_store).unwrap_or_else(|_| active_store.clone());
-            if let Ok(entries) = crate::access::read_dir_counted(store_root) {
+            if let Ok(entries) = source.list_dir(store_root) {
                 let mut siblings: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| p.is_dir() && p != active_store && p != &active_canon)
+                    .into_iter()
+                    .filter(|e| e.is_dir())
+                    .map(|e| e.path)
+                    .filter(|p| p != active_store && p != &active_canon)
                     .collect();
                 siblings.sort();
                 for dir in siblings {
@@ -1635,8 +1761,8 @@ pub fn scan_global_caches_cancellable(
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
                     let canon = fs::canonicalize(&dir).unwrap_or(dir);
-                    let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
-                    if cancel() || summary.error.as_deref() == Some("已取消") {
+                    let facts = source.summary(&canon);
+                    if cancel() {
                         return (Vec::new(), Vec::new());
                     }
                     let id = format!(
@@ -1651,9 +1777,9 @@ pub fn scan_global_caches_cancellable(
                         exists: true,
                         state: "unsupported".to_string(),
                         tool_version: None,
-                        allocated_bytes: summary.size.allocated_bytes,
+                        allocated_bytes: facts.allocated_bytes,
                         reclaimable_bytes: 0,
-                        files: summary.size.files,
+                        files: facts.files,
                         cleanable: false,
                         candidate_id: None,
                         action: "read_only".to_string(),
@@ -1671,6 +1797,7 @@ pub fn scan_global_caches_cancellable(
     // Yarn caches: global stats only (Berry project cache may be tracked).
     if let Some(yarn) = &env.yarn_cache {
         push_global_info(
+            source,
             &mut infos,
             "gc:yarn:cache",
             "yarn",
@@ -1690,6 +1817,7 @@ pub fn scan_global_caches_cancellable(
         );
     } else {
         push_global_info(
+            source,
             &mut infos,
             "gc:yarn:cache",
             "yarn",
@@ -1712,15 +1840,15 @@ pub fn scan_global_caches_cancellable(
     // Go build cache: official `go clean -cache`, isolated by GOCACHE in tests.
     if let Some(go_build) = &env.go_cache {
         if env.go_version.is_some()
-            && go_build.is_dir()
+            && source.summary(go_build).kind == "dir"
             && cache_path_allowed("go_clean_cache", go_build, &env.home)
             && policy.is_protected(go_build).is_none()
             && !policy.is_excluded(go_build)
         {
             let canon = fs::canonicalize(go_build).unwrap_or_else(|_| go_build.clone());
             let id = format!("gc:go:build:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
-            if cancel() || summary.error.as_deref() == Some("已取消") {
+            let facts = source.summary(&canon);
+            if cancel() {
                 return (Vec::new(), Vec::new());
             }
             let mut asset = global_asset(
@@ -1737,9 +1865,9 @@ pub fn scan_global_caches_cancellable(
                 vec!["官方 go clean -cache；仅编译/测试缓存，不涉及源码与模块缓存".to_string()],
                 "下一次 go build/test 需要重新编译，自动恢复",
             );
-            asset.allocated_bytes = summary.size.allocated_bytes;
-            asset.reclaimable_bytes = summary.size.allocated_bytes;
-            asset.files = summary.size.files;
+            asset.allocated_bytes = facts.allocated_bytes;
+            asset.reclaimable_bytes = facts.allocated_bytes;
+            asset.files = facts.files;
             assets.push(asset.clone());
             infos.push(GlobalCacheInfo {
                 id,
@@ -1749,9 +1877,9 @@ pub fn scan_global_caches_cancellable(
                 exists: true,
                 state: "available".to_string(),
                 tool_version: env.go_version.clone(),
-                allocated_bytes: summary.size.allocated_bytes,
-                reclaimable_bytes: summary.size.allocated_bytes,
-                files: summary.size.files,
+                allocated_bytes: facts.allocated_bytes,
+                reclaimable_bytes: facts.allocated_bytes,
+                files: facts.files,
                 cleanable: true,
                 candidate_id: Some(asset.id),
                 action: "official_command".to_string(),
@@ -1761,6 +1889,7 @@ pub fn scan_global_caches_cancellable(
             });
         } else {
             push_global_info(
+                source,
                 &mut infos,
                 "gc:go:build",
                 "go",
@@ -1781,6 +1910,7 @@ pub fn scan_global_caches_cancellable(
         }
     } else {
         push_global_info(
+            source,
             &mut infos,
             "gc:go:build",
             "go",
@@ -1803,6 +1933,7 @@ pub fn scan_global_caches_cancellable(
     // Go module cache is read-only: private modules + offline/dev safety.
     if let Some(go_mod) = &env.go_mod_cache {
         push_global_info(
+            source,
             &mut infos,
             "gc:go:modcache",
             "go",
@@ -1825,15 +1956,15 @@ pub fn scan_global_caches_cancellable(
     // pip cache: official `pip cache purge` when pip and path are verified.
     if let Some(pip) = &env.pip_cache {
         if env.pip_version.is_some()
-            && pip.is_dir()
+            && source.summary(pip).kind == "dir"
             && cache_path_allowed("pip_cache_purge", pip, &env.home)
             && policy.is_protected(pip).is_none()
             && !policy.is_excluded(pip)
         {
             let canon = fs::canonicalize(pip).unwrap_or_else(|_| pip.clone());
             let id = format!("gc:pip:cache:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
-            if cancel() || summary.error.as_deref() == Some("已取消") {
+            let facts = source.summary(&canon);
+            if cancel() {
                 return (Vec::new(), Vec::new());
             }
             let mut asset = global_asset(
@@ -1850,9 +1981,9 @@ pub fn scan_global_caches_cancellable(
                 vec!["官方 pip cache purge；仅 wheel/http 缓存，不涉及虚拟环境".to_string()],
                 "离线安装需重新下载 wheel",
             );
-            asset.allocated_bytes = summary.size.allocated_bytes;
-            asset.reclaimable_bytes = summary.size.allocated_bytes;
-            asset.files = summary.size.files;
+            asset.allocated_bytes = facts.allocated_bytes;
+            asset.reclaimable_bytes = facts.allocated_bytes;
+            asset.files = facts.files;
             assets.push(asset.clone());
             infos.push(GlobalCacheInfo {
                 id: id.clone(),
@@ -1862,9 +1993,9 @@ pub fn scan_global_caches_cancellable(
                 exists: true,
                 state: "available".to_string(),
                 tool_version: env.pip_version.clone(),
-                allocated_bytes: summary.size.allocated_bytes,
-                reclaimable_bytes: summary.size.allocated_bytes,
-                files: summary.size.files,
+                allocated_bytes: facts.allocated_bytes,
+                reclaimable_bytes: facts.allocated_bytes,
+                files: facts.files,
                 cleanable: true,
                 candidate_id: Some(asset.id),
                 action: "official_command".to_string(),
@@ -1874,6 +2005,7 @@ pub fn scan_global_caches_cancellable(
             });
         } else {
             push_global_info(
+                source,
                 &mut infos,
                 "gc:pip:cache",
                 "pip",
@@ -1896,6 +2028,7 @@ pub fn scan_global_caches_cancellable(
 
     if let Some(uv_cache) = &env.uv_cache {
         push_global_info(
+            source,
             &mut infos,
             "gc:uv:cache",
             "uv",
@@ -1925,12 +2058,12 @@ pub fn scan_global_caches_cancellable(
         ),
     ] {
         if let Some(path) = path_opt {
-            if !is_real_dir(path) {
+            if source.summary(path).kind != "dir" {
                 continue;
             }
             let canon = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            if allowed_trees.contains(&canon) && is_real_dir(&canon) {
-                if let Ok(snap) = tree_snapshot(&canon) {
+            if allowed_trees.contains(&canon) && source.summary(&canon).kind == "dir" {
+                if let Ok(snap) = source.asset_tree(&canon, Some(cancel)) {
                     let hit = path_is_protected_in_tree(&canon, &snap, policy, false);
                     let mut blocked = Vec::new();
                     if let Some(reason) = hit {
@@ -1940,7 +2073,7 @@ pub fn scan_global_caches_cancellable(
                     for protected_name in
                         ["cert.pem", "key.pem", "osx-sign", "electron-builder.yml"]
                     {
-                        if canon.join(protected_name).exists() {
+                        if !source.summary(&canon.join(protected_name)).kind.is_empty() {
                             blocked.push(format!("检测到 {}，保留整个缓存目录", protected_name));
                         }
                     }
@@ -2002,11 +2135,11 @@ pub fn scan_global_caches_cancellable(
     // Xcode DerivedData: read-only per-project stats; Archive/Profiles/Keychain
     // are out of scope and never listed as cleanable.
     if let Some(dd) = &env.xcode_derived_data {
-        if let Ok(entries) = crate::access::read_dir_counted(dd) {
+        if let Ok(entries) = source.list_dir(dd) {
             let mut dirs: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| exists_non_symlink_dir(p).is_some())
+                .into_iter()
+                .filter(|e| e.is_dir())
+                .map(|e| e.path)
                 .collect();
             dirs.sort();
             for dir in dirs {
@@ -2014,7 +2147,7 @@ pub fn scan_global_caches_cancellable(
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let (alloc, _, files) = dir_stats_or_zero(&dir, &ProtectionPolicy::default());
+                let (alloc, _, files) = dir_stats_or_zero(source, &dir, &ProtectionPolicy::default());
                 let id = format!("gc:xcode:{}", fnv(display_path(&dir).as_bytes()));
                 infos.push(GlobalCacheInfo {
                     id,

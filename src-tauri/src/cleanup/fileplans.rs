@@ -2038,6 +2038,7 @@ fn restore_entry_inner(
         identity: FileIdentity {
             dev: entry.dev as u64,
             ino: entry.ino as u64,
+            ino_hi: 0,
             size: 0,
             mtime_ns: 0,
             nlink: 0,

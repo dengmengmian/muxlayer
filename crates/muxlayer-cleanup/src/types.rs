@@ -162,6 +162,10 @@ pub struct ProtectionHit {
 pub struct ScanIdentity {
     pub dev: u64,
     pub ino: u64,
+    /// High 64 bits of a 128-bit file object identity (Windows FileIdExtd).
+    /// Zero on platforms whose native inode fits in 64 bits.
+    #[serde(default)]
+    pub ino_hi: u64,
     pub size: u64,
     pub blocks: u64,
     pub mtime_ms: i64,
@@ -173,11 +177,79 @@ pub struct ScanIdentity {
 pub struct FileIdentity {
     pub dev: u64,
     pub ino: u64,
+    /// High 64 bits of a 128-bit file object identity (Windows FileIdExtd).
+    #[serde(default)]
+    pub ino_hi: u64,
     pub size: u64,
     pub mtime_ns: i64,
     pub nlink: u64,
     pub blocks: u64,
     pub regular: bool,
+}
+
+/// Version of one indexed root consumed by a derived result. `storage_key`
+/// and `generation` identify the immutable published row set; `volume_id`
+/// scopes physical object identity across roots.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryScopeVersion {
+    pub scope_fingerprint: String,
+    pub root: String,
+    pub volume_id: String,
+    pub storage_key: String,
+    pub generation: u64,
+    pub root_dir_id: i64,
+    pub coverage_partial: bool,
+}
+
+/// Complete version tuple captured while deriving business results from the
+/// shared inventory. Results must be validated against this tuple before
+/// publication; it is never replaced by a newer in-process generation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InventoryVersion {
+    pub scopes: Vec<InventoryScopeVersion>,
+    #[serde(default)]
+    pub protection_revision: u64,
+    #[serde(default)]
+    pub configuration_revision: u64,
+}
+
+impl InventoryVersion {
+    /// Stable non-zero u64 for snapshot validation / diagnostics. For a
+    /// single scope this equals the published generation; for multiple
+    /// scopes it mixes all (scope, storage key, generation) tuples so any
+    /// scope advancing changes the value.
+    pub fn generation_mix(&self) -> u64 {
+        if self.scopes.len() == 1 {
+            return self.scopes[0].generation.max(1);
+        }
+        let mut h: u64 = 0xcbf29ce484222325;
+        for s in &self.scopes {
+            for b in s
+                .scope_fingerprint
+                .as_bytes()
+                .iter()
+                .chain(s.storage_key.as_bytes())
+                .chain(s.generation.to_le_bytes().iter())
+            {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        h.max(1)
+    }
+}
+
+/// Lossless physical file object identity: volume + unsigned 128-bit object id.
+/// Never collapse unknown identities to zero; callers must gate dedup on
+/// `Option<ObjectIdentity>` / `identity_known`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectIdentity {
+    pub volume: u64,
+    pub object_hi: u64,
+    pub object_lo: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

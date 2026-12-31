@@ -37,6 +37,8 @@ pub struct DiskCache {
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
     pub refreshing: AtomicBool,
     pub refresh_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Persisted inventory version backing a derived disk snapshot.
+    pub inventory_version: Mutex<Option<muxlayer_cleanup::types::InventoryVersion>>,
     /// Admission gate serializing "start full scan" vs "start subtree refresh"
     /// so their check-then-start sequences cannot interleave.
     pub admission: Mutex<()>,
@@ -139,7 +141,19 @@ pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
         }
         scope = cache.scope.lock().ok().and_then(|g| g.clone());
     }
-    let stale = job.generation != 0 && shared.is_stale(job.generation);
+    let mut stale = job.generation != 0 && shared.is_stale(job.generation);
+    if let Some(cache) = cache.as_ref() {
+        let version = cache
+            .inventory_version
+            .lock()
+            .ok()
+            .and_then(|v| v.clone());
+        if let Some(version) = version {
+            if !super::unified::verify_inventory_version_for(shared, &version) {
+                stale = true;
+            }
+        }
+    }
     if stale {
         job.stale = true;
     }
@@ -206,6 +220,9 @@ pub fn start_disk_scan(
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
+    if let Ok(mut v) = cache.inventory_version.lock() {
+        *v = None;
+    }
     let cancel = cache.admit_scan(Some(scan_id.clone()), generation)?;
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
@@ -311,7 +328,7 @@ pub fn start_disk_scan(
                 // A record-truncated snapshot is honest in coverage/counters but
                 // must never become the reusable shared snapshot.
                 if !snap.meta.snapshot_record_truncated {
-                    scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation);
+                    scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation, None);
                 }
             }
         }
@@ -363,6 +380,7 @@ pub fn install_derived_disk_snapshot(
     snapshot: DiskScanSnapshot,
     resolved: &ResolvedScope,
     generation: u64,
+    inventory_version: Option<muxlayer_cleanup::types::InventoryVersion>,
 ) -> Result<JobView, AppError> {
     let cache = ensure_cache(shared)?;
     let scan_id = snapshot.scan_id.clone();
@@ -389,6 +407,9 @@ pub fn install_derived_disk_snapshot(
     let _ = cancel;
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
+    }
+    if let Ok(mut v) = cache.inventory_version.lock() {
+        *v = inventory_version;
     }
     if let Ok(mut r) = cache.slot.result.lock() {
         *r = Some(Arc::new(RwLock::new(snapshot)));

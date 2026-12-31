@@ -85,6 +85,7 @@ fn identity_from(stat: &Stat) -> FileIdentity {
     FileIdentity {
         dev: dev_of(stat),
         ino: ino_of(stat),
+        ino_hi: 0,
         size: stat.st_size.max(0) as u64,
         mtime_ns: mtime_ns(stat),
         nlink: nlink_of(stat),
@@ -215,6 +216,7 @@ pub fn capture_target(path: &Path) -> Result<(PlanTarget, CapturedMeta), FsError
             let identity = FileIdentity {
                 dev: dev_of(&st),
                 ino: ino_of(&st),
+                ino_hi: 0,
                 size: 0,
                 mtime_ns: tree.dir_mtime_ns,
                 nlink: nlink_of(&st),
