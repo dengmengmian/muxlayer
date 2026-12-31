@@ -1,0 +1,1455 @@
+{
+  "capturedAt": "2026-12-31",
+  "baselineCommit": "f5f870cdb2d44f203178720e02eb7dbba28334f2",
+  "environment": {
+    "macOS": "26.6.2",
+    "arch": "arm64",
+    "cpu": "Apple M3",
+    "cores": 8,
+    "memoryBytes": 17179869184,
+    "fs": "APFS",
+    "rustc": "1.98.0",
+    "build": "release"
+  },
+  "nativeFixtures": {
+    "many_small": {
+      "std-serial": {
+        "wallMs": {
+          "min": 107,
+          "median": 110,
+          "max": 869,
+          "samples": 3
+        },
+        "files": 40000,
+        "dirs": 3200,
+        "allocatedBytes": 163840000,
+        "logicalBytes": 2874000,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 37,
+          "median": 37,
+          "max": 37,
+          "samples": 3
+        },
+        "files": 40000,
+        "dirs": 3200,
+        "allocatedBytes": 163840000,
+        "logicalBytes": 2874000,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 66,
+          "median": 66,
+          "max": 66,
+          "samples": 3
+        },
+        "files": 40000,
+        "dirs": 3200,
+        "allocatedBytes": 163840000,
+        "logicalBytes": 2874000,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 24,
+          "median": 24,
+          "max": 24,
+          "samples": 3
+        },
+        "files": 40000,
+        "dirs": 3200,
+        "allocatedBytes": 163840000,
+        "logicalBytes": 2874000,
+        "errors": 0
+      }
+    },
+    "wide": {
+      "std-serial": {
+        "wallMs": {
+          "min": 32,
+          "median": 33,
+          "max": 203,
+          "samples": 3
+        },
+        "files": 20000,
+        "dirs": 0,
+        "allocatedBytes": 81920000,
+        "logicalBytes": 3079677,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 33,
+          "median": 33,
+          "max": 33,
+          "samples": 3
+        },
+        "files": 20000,
+        "dirs": 0,
+        "allocatedBytes": 81920000,
+        "logicalBytes": 3079677,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 21,
+          "median": 21,
+          "max": 21,
+          "samples": 3
+        },
+        "files": 20000,
+        "dirs": 0,
+        "allocatedBytes": 81920000,
+        "logicalBytes": 3079677,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 21,
+          "median": 21,
+          "max": 21,
+          "samples": 3
+        },
+        "files": 20000,
+        "dirs": 0,
+        "allocatedBytes": 81920000,
+        "logicalBytes": 3079677,
+        "errors": 0
+      }
+    },
+    "deep": {
+      "std-serial": {
+        "wallMs": {
+          "min": 4,
+          "median": 4,
+          "max": 7,
+          "samples": 3
+        },
+        "files": 500,
+        "dirs": 100,
+        "allocatedBytes": 2048000,
+        "logicalBytes": 74750,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 5,
+          "median": 5,
+          "max": 5,
+          "samples": 3
+        },
+        "files": 500,
+        "dirs": 100,
+        "allocatedBytes": 2048000,
+        "logicalBytes": 74750,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 3,
+          "median": 3,
+          "max": 3,
+          "samples": 3
+        },
+        "files": 500,
+        "dirs": 100,
+        "allocatedBytes": 2048000,
+        "logicalBytes": 74750,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 3,
+          "median": 3,
+          "max": 3,
+          "samples": 3
+        },
+        "files": 500,
+        "dirs": 100,
+        "allocatedBytes": 2048000,
+        "logicalBytes": 74750,
+        "errors": 0
+      }
+    },
+    "node_modules_like": {
+      "std-serial": {
+        "wallMs": {
+          "min": 19,
+          "median": 19,
+          "max": 49,
+          "samples": 3
+        },
+        "files": 9000,
+        "dirs": 301,
+        "allocatedBytes": 36864000,
+        "logicalBytes": 1930650,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 7,
+          "median": 7,
+          "max": 8,
+          "samples": 3
+        },
+        "files": 9000,
+        "dirs": 301,
+        "allocatedBytes": 36864000,
+        "logicalBytes": 1930650,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 13,
+          "median": 14,
+          "max": 14,
+          "samples": 3
+        },
+        "files": 9000,
+        "dirs": 301,
+        "allocatedBytes": 36864000,
+        "logicalBytes": 1930650,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 4,
+          "median": 5,
+          "max": 5,
+          "samples": 3
+        },
+        "files": 9000,
+        "dirs": 301,
+        "allocatedBytes": 36864000,
+        "logicalBytes": 1930650,
+        "errors": 0
+      }
+    },
+    "rust_target_like": {
+      "std-serial": {
+        "wallMs": {
+          "min": 19,
+          "median": 20,
+          "max": 76,
+          "samples": 3
+        },
+        "files": 9600,
+        "dirs": 246,
+        "allocatedBytes": 39321600,
+        "logicalBytes": 5102400,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 7,
+          "median": 7,
+          "max": 7,
+          "samples": 3
+        },
+        "files": 9600,
+        "dirs": 246,
+        "allocatedBytes": 39321600,
+        "logicalBytes": 5102400,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 13,
+          "median": 13,
+          "max": 13,
+          "samples": 3
+        },
+        "files": 9600,
+        "dirs": 246,
+        "allocatedBytes": 39321600,
+        "logicalBytes": 5102400,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 4,
+          "median": 4,
+          "max": 4,
+          "samples": 3
+        },
+        "files": 9600,
+        "dirs": 246,
+        "allocatedBytes": 39321600,
+        "logicalBytes": 5102400,
+        "errors": 0
+      }
+    },
+    "os_semantics": {
+      "std-serial": {
+        "wallMs": {
+          "min": 0,
+          "median": 0,
+          "max": 0,
+          "samples": 3
+        },
+        "files": 3,
+        "dirs": 1,
+        "allocatedBytes": 16384,
+        "logicalBytes": 33570816,
+        "errors": 0
+      },
+      "std-parallel": {
+        "wallMs": {
+          "min": 0,
+          "median": 0,
+          "max": 0,
+          "samples": 3
+        },
+        "files": 3,
+        "dirs": 1,
+        "allocatedBytes": 16384,
+        "logicalBytes": 33570816,
+        "errors": 0
+      },
+      "bulk-serial": {
+        "wallMs": {
+          "min": 0,
+          "median": 0,
+          "max": 0,
+          "samples": 3
+        },
+        "files": 3,
+        "dirs": 1,
+        "allocatedBytes": 16384,
+        "logicalBytes": 33570816,
+        "errors": 0
+      },
+      "bulk-parallel": {
+        "wallMs": {
+          "min": 0,
+          "median": 0,
+          "max": 0,
+          "samples": 3
+        },
+        "files": 3,
+        "dirs": 1,
+        "allocatedBytes": 16384,
+        "logicalBytes": 33570816,
+        "errors": 0
+      }
+    }
+  },
+  "nativeRepo": {
+    "std-serial": {
+      "wallMs": {
+        "min": 791,
+        "median": 817,
+        "max": 898
+      },
+      "files": 76293,
+      "dirs": 7250,
+      "hardlinkDupes": 91368,
+      "symlinks": 1161,
+      "allocatedBytes": 67924598784,
+      "logicalBytes": 67728770008,
+      "metadataCalls": 176073,
+      "bulkCalls": 0,
+      "peakRssKb": 11440
+    },
+    "std-parallel": {
+      "wallMs": {
+        "min": 606,
+        "median": 623,
+        "max": 753
+      },
+      "files": 76293,
+      "dirs": 7250,
+      "hardlinkDupes": 91368,
+      "symlinks": 1161,
+      "allocatedBytes": 67924598784,
+      "logicalBytes": 67728770008,
+      "metadataCalls": 176073,
+      "bulkCalls": 0,
+      "peakRssKb": 12432
+    },
+    "bulk-serial": {
+      "wallMs": {
+        "min": 287,
+        "median": 287,
+        "max": 288
+      },
+      "files": 76293,
+      "dirs": 7250,
+      "hardlinkDupes": 91368,
+      "symlinks": 1161,
+      "allocatedBytes": 67924598784,
+      "logicalBytes": 67728770008,
+      "metadataCalls": 0,
+      "bulkCalls": 14395,
+      "peakRssKb": 11424
+    },
+    "bulk-parallel": {
+      "wallMs": {
+        "min": 135,
+        "median": 135,
+        "max": 137
+      },
+      "files": 76293,
+      "dirs": 7250,
+      "hardlinkDupes": 91368,
+      "symlinks": 1161,
+      "allocatedBytes": 67924598784,
+      "logicalBytes": 67728770008,
+      "metadataCalls": 0,
+      "bulkCalls": 14395,
+      "peakRssKb": 16720
+    }
+  },
+  "nativeDevelopApp": {
+    "std-serial": {
+      "wallMs": 19262,
+      "cpuUserMs": 284.0,
+      "cpuSysMs": 6706.0,
+      "peakRssKb": 16816,
+      "files": 630637,
+      "dirs": 64141,
+      "hardlinkDupes": 91665,
+      "symlinks": 7682,
+      "allocatedBytes": 122151206912,
+      "logicalBytes": 120482359116,
+      "errors": 2
+    },
+    "std-parallel": {
+      "wallMs": 5327,
+      "cpuUserMs": 355.0,
+      "cpuSysMs": 8406.0,
+      "peakRssKb": 19536,
+      "files": 630637,
+      "dirs": 64141,
+      "hardlinkDupes": 91665,
+      "symlinks": 7682,
+      "allocatedBytes": 122151206912,
+      "logicalBytes": 120482359116,
+      "errors": 2
+    },
+    "bulk-serial": {
+      "wallMs": 14730,
+      "cpuUserMs": 45.0,
+      "cpuSysMs": 3612.0,
+      "peakRssKb": 16720,
+      "files": 630637,
+      "dirs": 64141,
+      "hardlinkDupes": 91665,
+      "symlinks": 7682,
+      "allocatedBytes": 122151206912,
+      "logicalBytes": 120482359116,
+      "errors": 2
+    },
+    "bulk-parallel": {
+      "wallMs": 3896,
+      "cpuUserMs": 54.0,
+      "cpuSysMs": 3984.0,
+      "peakRssKb": 18496,
+      "files": 630637,
+      "dirs": 64141,
+      "hardlinkDupes": 91665,
+      "symlinks": 7682,
+      "allocatedBytes": 122151206912,
+      "logicalBytes": 120482359116,
+      "errors": 2
+    }
+  },
+  "nativeHome": {
+    "bulk-parallel": {
+      "wallMs": 31847,
+      "cpuUserMs": 331.0,
+      "cpuSysMs": 25573.0,
+      "peakRssKb": 49680,
+      "files": 2380965,
+      "dirs": 378743,
+      "hardlinkDupes": 105984,
+      "symlinks": 52362,
+      "allocatedBytes": 242036584448,
+      "logicalBytes": 304060354019,
+      "errors": 4,
+      "metadataCalls": 0,
+      "bulkCalls": 660129
+    },
+    "std-parallel": {
+      "wallMs": 34095,
+      "cpuUserMs": 1549.0,
+      "cpuSysMs": 39989.0,
+      "peakRssKb": 41184,
+      "files": 2380941,
+      "dirs": 378747,
+      "hardlinkDupes": 105968,
+      "symlinks": 52362,
+      "allocatedBytes": 242043699200,
+      "logicalBytes": 304071535472,
+      "errors": 3,
+      "metadataCalls": 2918548,
+      "bulkCalls": 0
+    },
+    "bulk-serial": {
+      "wallMs": 98695,
+      "cpuUserMs": 264.0,
+      "cpuSysMs": 20870.0,
+      "peakRssKb": 49408,
+      "files": 2380944,
+      "dirs": 378746,
+      "hardlinkDupes": 105978,
+      "symlinks": 52362,
+      "allocatedBytes": 242028015616,
+      "logicalBytes": 304053998562,
+      "errors": 3,
+      "metadataCalls": 0,
+      "bulkCalls": 660134
+    },
+    "std-serial": {
+      "wallMs": 109822,
+      "cpuUserMs": 1196.0,
+      "cpuSysMs": 30722.0,
+      "peakRssKb": 47760,
+      "files": 2380933,
+      "dirs": 378747,
+      "hardlinkDupes": 105966,
+      "symlinks": 52362,
+      "allocatedBytes": 242036916224,
+      "logicalBytes": 304062524786,
+      "errors": 3,
+      "metadataCalls": 2918538,
+      "bulkCalls": 0
+    }
+  },
+  "muxlayer": {
+    "diskScanRoot": {
+      "wallMs": 101166,
+      "peakRssKb": 282272,
+      "durationMs": 101165,
+      "state": "completed",
+      "totalAllocatedBytes": 373546414080,
+      "totalLogicalBytes": 453329651234,
+      "totalFiles": 3347027,
+      "totalDirs": 708166,
+      "totalSymlinks": 138698,
+      "inaccessibleDirs": 254,
+      "cloneUncertain": true,
+      "fsType": "apfs",
+      "nodes": 480151,
+      "counters": {
+        "bytesRead": 0,
+        "cacheHits": 0,
+        "cacheMisses": 1,
+        "directoriesEnumerated": 707913,
+        "elapsedMs": 101165,
+        "filesEnumerated": 3506609,
+        "fullRescanCount": 0,
+        "hashBytesRead": 0,
+        "incrementalRefreshCount": 0,
+        "ipcBytes": 0,
+        "metadataLookups": 4354318,
+        "phases": [],
+        "snapshotReuseReason": null,
+        "snapshotReused": false
+      },
+      "coverage": {
+        "complete": false,
+        "partialReason": "permission_partial",
+        "permissionDeniedDirs": 286,
+        "cloudPlaceholders": 72824,
+        "recordedFiles": 109692,
+        "recordedAllocatedBytes": 295123210240,
+        "treeNodesMaterialized": 480151
+      },
+      "snapshot": {
+        "files": 109692,
+        "hiddenDirs": 252710,
+        "metaDirs": 468463,
+        "packageDirs": 0,
+        "recordTruncated": false,
+        "recordedAllocatedBytes": 295123210240,
+        "recordedFileCount": 109692,
+        "recordedLogicalBytes": 366498195898
+      },
+      "topChildren": [
+        {
+          "name": "Users",
+          "allocatedBytes": 242223710208
+        },
+        {
+          "name": "System",
+          "allocatedBytes": 45976231936
+        },
+        {
+          "name": "Applications",
+          "allocatedBytes": 41920446464
+        },
+        {
+          "name": "private",
+          "allocatedBytes": 28693463040
+        },
+        {
+          "name": "opt",
+          "allocatedBytes": 9041432576
+        },
+        {
+          "name": "Library",
+          "allocatedBytes": 4351586304
+        },
+        {
+          "name": "usr",
+          "allocatedBytes": 1333084160
+        },
+        {
+          "name": "bin",
+          "allocatedBytes": 4313088
+        },
+        {
+          "name": "sbin",
+          "allocatedBytes": 2146304
+        }
+      ]
+    },
+    "diskScanHome": {
+      "wallMs": 87115,
+      "peakRssKb": 114912,
+      "durationMs": 87113,
+      "state": "completed",
+      "totalAllocatedBytes": 241566613504,
+      "totalLogicalBytes": 303595000075,
+      "totalFiles": 2380976,
+      "totalDirs": 378749,
+      "totalSymlinks": 52362,
+      "inaccessibleDirs": 3,
+      "nodes": 360888,
+      "counters": {
+        "bytesRead": 0,
+        "cacheHits": 0,
+        "cacheMisses": 1,
+        "directoriesEnumerated": 378747,
+        "elapsedMs": 87113,
+        "filesEnumerated": 2486968,
+        "fullRescanCount": 0,
+        "hashBytesRead": 0,
+        "incrementalRefreshCount": 0,
+        "ipcBytes": 0,
+        "metadataLookups": 2918609,
+        "phases": [],
+        "snapshotReuseReason": null,
+        "snapshotReused": false
+      },
+      "coverage": {
+        "complete": false,
+        "partialReason": "permission_partial",
+        "permissionDeniedDirs": 3,
+        "cloudPlaceholders": 72824,
+        "recordedFiles": 98395,
+        "recordedAllocatedBytes": 239741927424,
+        "treeNodesMaterialized": 360888
+      }
+    },
+    "devScanHome": {
+      "state": "completed",
+      "totalWallMs": 60707,
+      "peakRssKb": 198880,
+      "stats": {
+        "analysisMs": 18517,
+        "discoveryMs": 9330,
+        "entriesDiscovered": 683018,
+        "entriesSized": 1142877,
+        "finalizeMs": 7,
+        "globalMs": 2330,
+        "metadataFailures": 6,
+        "metadataMs": 12495,
+        "metadataProbes": 636,
+        "rustProjects": 635,
+        "sizingMs": 12517,
+        "subprocessCommands": 1175,
+        "totalMs": 60705,
+        "worktreesMs": 1662
+      },
+      "phaseLog": [
+        {
+          "atMs": 9330,
+          "candidatesFound": 0,
+          "entriesScanned": 683018,
+          "errorsTotal": 0,
+          "phase": "discovering",
+          "projectsFound": 1893
+        },
+        {
+          "atMs": 12616,
+          "candidatesFound": 0,
+          "entriesScanned": 683018,
+          "errorsTotal": 0,
+          "phase": "inspecting",
+          "projectsFound": 1893
+        },
+        {
+          "atMs": 25770,
+          "candidatesFound": 0,
+          "entriesScanned": 697137,
+          "errorsTotal": 6,
+          "phase": "sizing",
+          "projectsFound": 1306
+        },
+        {
+          "atMs": 38187,
+          "candidatesFound": 0,
+          "entriesScanned": 1825895,
+          "errorsTotal": 8,
+          "phase": "worktrees",
+          "projectsFound": 1306
+        },
+        {
+          "atMs": 39849,
+          "candidatesFound": 0,
+          "entriesScanned": 1825895,
+          "errorsTotal": 8,
+          "phase": "analyzing",
+          "projectsFound": 1306
+        },
+        {
+          "atMs": 60705,
+          "candidatesFound": 569,
+          "entriesScanned": 1825895,
+          "errorsTotal": 8,
+          "phase": "finalizing",
+          "projectsFound": 1306
+        }
+      ],
+      "errors": {
+        "incomplete": true,
+        "metadataFailed": 6,
+        "notFound": 0,
+        "other": 0,
+        "permissionDenied": 2,
+        "truncated": false
+      },
+      "counts": {
+        "assets": 335,
+        "candidates": 569,
+        "globalCaches": 14,
+        "projects": 1306,
+        "rustErrors": 6,
+        "rustOutsideAuthorized": 0,
+        "rustProjects": 47,
+        "rustShared": 0,
+        "rustUnverified": 11,
+        "rustWithTarget": 41,
+        "worktrees": 106
+      },
+      "projectStatus": {
+        "cleanable": 301,
+        "idle": 864,
+        "protected": 130,
+        "unknown": 11
+      },
+      "bytes": {
+        "assetAllocated": 89552584704,
+        "assetCleanableReclaimable": 42915737600,
+        "build": 99809075200,
+        "buildNotCleanableBytes": 25362903040,
+        "buildNotCleanableProjects": 169,
+        "deps": 6258343936,
+        "other": 6617886720,
+        "projectsCleanable": 78583189504,
+        "projectsProtected": 25362903040,
+        "projectsTotal": 130530209792,
+        "rustCleanable": 35667451904,
+        "rustProfileCleanable": 38758223872,
+        "rustStandardCleanable": 0,
+        "source": 17844903936
+      },
+      "buildByProjectKind": {
+        "git": {
+          "build": 893898752,
+          "cleanable": 0
+        },
+        "go": {
+          "build": 1343488,
+          "cleanable": 0
+        },
+        "node": {
+          "build": 1253109760,
+          "cleanable": 4157362176
+        },
+        "python": {
+          "build": 0,
+          "cleanable": 151552
+        },
+        "rust": {
+          "build": 96890605568,
+          "cleanable": 74425675776
+        },
+        "swift": {
+          "build": 770117632,
+          "cleanable": 0
+        }
+      },
+      "rustRows": {
+        "allocatedBytes": [
+          49838034944,
+          141438976,
+          82546671616,
+          78483456,
+          85016326144,
+          2049867776,
+          0,
+          0,
+          1090289664
+        ],
+        "counts": [
+          578,
+          2,
+          5,
+          7,
+          7,
+          7,
+          0,
+          7,
+          22
+        ],
+        "order": [
+          "incremental_unit",
+          "profile_artifacts",
+          "unit_artifacts",
+          "fingerprint",
+          "deps",
+          "build",
+          "doc",
+          "examples",
+          "binary_or_unknown"
+        ],
+        "reclaimableBytes": [
+          35667451904,
+          131584000,
+          38626639872,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "statusCounts": {
+          "cleanable": 576,
+          "protected": 22,
+          "stat": 28,
+          "unknown": 9
+        }
+      },
+      "totals": {
+        "buildBytes": 99809075200,
+        "buildingProjects": 0,
+        "cleanableBytes": 78583189504,
+        "cleanableCandidates": 876,
+        "linkedBlocked": 2,
+        "linkedInaccessible": 6,
+        "linkedIntegrated": 1,
+        "linkedNeedsReview": 1,
+        "linkedPreClean": 0,
+        "linkedPrunable": 1,
+        "linkedRemovable": 0,
+        "linkedWorktrees": 10,
+        "mainWorktrees": 96,
+        "mainWorktreesOutside": 0,
+        "projects": 1306,
+        "protectedProjects": 130,
+        "repositories": 96,
+        "totalBytes": 130530209792,
+        "worktrees": 106
+      },
+      "assetKinds": {
+        "node_modules": {
+          "allocatedBytes": 6093758464,
+          "cleanable": 296,
+          "commandAction": 0,
+          "count": 322,
+          "defaultSelected": 0,
+          "network": 322,
+          "reclaimableBytes": 5973671936,
+          "reinstall": 322,
+          "sharedHardlinkBytes": 120086528
+        },
+        "python_cache": {
+          "allocatedBytes": 593920,
+          "cleanable": 3,
+          "commandAction": 0,
+          "count": 4,
+          "defaultSelected": 3,
+          "network": 0,
+          "reclaimableBytes": 593920,
+          "reinstall": 0,
+          "sharedHardlinkBytes": 0
+        },
+        "python_venv": {
+          "allocatedBytes": 4096,
+          "cleanable": 1,
+          "commandAction": 0,
+          "count": 1,
+          "defaultSelected": 0,
+          "network": 1,
+          "reclaimableBytes": 4096,
+          "reinstall": 1,
+          "sharedHardlinkBytes": 0
+        },
+        "rust_build_artifacts": {
+          "allocatedBytes": 82546671616,
+          "cleanable": 5,
+          "commandAction": 0,
+          "count": 5,
+          "defaultSelected": 0,
+          "network": 0,
+          "reclaimableBytes": 38626639872,
+          "reinstall": 0,
+          "sharedHardlinkBytes": 43920031744
+        },
+        "rust_profile_artifacts": {
+          "allocatedBytes": 141438976,
+          "cleanable": 2,
+          "commandAction": 0,
+          "count": 2,
+          "defaultSelected": 0,
+          "network": 0,
+          "reclaimableBytes": 131584000,
+          "reinstall": 0,
+          "sharedHardlinkBytes": 9854976
+        },
+        "swift_build": {
+          "allocatedBytes": 770117632,
+          "cleanable": 0,
+          "commandAction": 0,
+          "count": 1,
+          "defaultSelected": 0,
+          "network": 1,
+          "reclaimableBytes": 770117632,
+          "reinstall": 0,
+          "sharedHardlinkBytes": 0
+        }
+      }
+    },
+    "smartScanHome": {
+      "appDiscoveryMs": 3351,
+      "apps": 78,
+      "appErrors": 1,
+      "scanMs": 2273,
+      "peakRssKb": 9584,
+      "rulesVersion": "r4.2026-12-29.1",
+      "itemCount": 379,
+      "defaultBytes": 0,
+      "selectableBytes": 8485830656,
+      "totalBytes": 8573636608,
+      "protectedCount": 1,
+      "blockedCount": 2,
+      "inaccessibleCount": 1,
+      "categories": [
+        {
+          "category": "app_cache",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 13,
+          "ruleIds": [
+            "smart.app_cache.v1"
+          ],
+          "selectableBytes": 2218795008,
+          "selectableCount": 12,
+          "totalBytes": 2306600960
+        },
+        {
+          "category": "cache_generic",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 0,
+          "ruleIds": [],
+          "selectableBytes": 0,
+          "selectableCount": 0,
+          "totalBytes": 0
+        },
+        {
+          "category": "logs",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 0,
+          "ruleIds": [],
+          "selectableBytes": 0,
+          "selectableCount": 0,
+          "totalBytes": 0
+        },
+        {
+          "category": "crash_reports",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 0,
+          "ruleIds": [],
+          "selectableBytes": 0,
+          "selectableCount": 0,
+          "totalBytes": 0
+        },
+        {
+          "category": "temp",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 3,
+          "ruleIds": [
+            "smart.user_temp.files.v1"
+          ],
+          "selectableBytes": 4096,
+          "selectableCount": 3,
+          "totalBytes": 4096
+        },
+        {
+          "category": "browser_cache",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 10,
+          "ruleIds": [
+            "smart.browser_cache.chrome.v1"
+          ],
+          "selectableBytes": 4612096,
+          "selectableCount": 10,
+          "totalBytes": 4612096
+        },
+        {
+          "category": "installers",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 3,
+          "ruleIds": [
+            "smart.installers.v1"
+          ],
+          "selectableBytes": 325107712,
+          "selectableCount": 3,
+          "totalBytes": 325107712
+        },
+        {
+          "category": "leftovers",
+          "defaultBytes": 0,
+          "defaultCount": 0,
+          "itemCount": 350,
+          "ruleIds": [
+            "smart.leftovers.v1"
+          ],
+          "selectableBytes": 5937311744,
+          "selectableCount": 349,
+          "totalBytes": 5937311744
+        }
+      ]
+    },
+    "appsHome": {
+      "discoveryMs": 3474,
+      "leftoverMs": 1193,
+      "peakRssKb": 7024,
+      "appCount": 78,
+      "leftoverCount": 381,
+      "leftoverWarnings": [
+        "无法解析启动配置：/Library/LaunchAgents/com.oracle.java.Java-Updater.plist",
+        "无法解析启动配置：/Library/LaunchDaemons/com.oracle.java.Helper-Tool.plist"
+      ],
+      "sourceCounts": {
+        "unknown": 57,
+        "app_store": 17,
+        "system": 4
+      },
+      "officialUninstallCount": 11,
+      "leftoverByCategory": {
+        "cache": 24,
+        "container": 43,
+        "logs": 14,
+        "webkit": 17,
+        "http_storages": 75,
+        "preferences": 66,
+        "app_support": 17,
+        "saved_state": 5,
+        "launch_agent_orphan": 5,
+        "app_scripts": 84,
+        "launch_daemon_orphan": 31
+      }
+    },
+    "dupesDevelopApp": {
+      "wallMs": 6031,
+      "peakRssKb": 26000,
+      "state": "completed",
+      "minSizeBytes": 4194304,
+      "groups": 4,
+      "hardlinkGroups": 0,
+      "duplicateFileCount": 9,
+      "reclaimableEstimatedBytes": 26472448,
+      "candidatesScanned": 168,
+      "unconfirmedCount": 0,
+      "bytesHashed": 65093763,
+      "truncated": false,
+      "errors": {
+        "notFound": 0,
+        "other": 0,
+        "permissionDenied": 0,
+        "skippedCloudPlaceholders": 0,
+        "skippedDirs": 324,
+        "skippedScanExcluded": 0,
+        "skippedSpecialPaths": 0,
+        "unconfirmed": 0
+      },
+      "cloneUncertain": true
+    },
+    "largeDevelopApp": {
+      "wallMs": 5735,
+      "peakRssKb": 25408,
+      "state": "completed",
+      "minSizeBytes": 524288000,
+      "totalFound": 1,
+      "filesReturned": 1,
+      "truncated": false,
+      "scannedFiles": 217654,
+      "errors": {
+        "hardlinkAliases": 0,
+        "notFound": 0,
+        "other": 0,
+        "permissionDenied": 0,
+        "skippedCloudPlaceholders": 0,
+        "skippedDirs": 394,
+        "skippedMounts": 0,
+        "skippedSpecialPaths": 0
+      }
+    }
+  },
+  "quarantine": {
+    "cloneB.bin": {
+      "kind": "file",
+      "capturedAllocatedBytes": 67108864,
+      "capturedLogicalBytes": 67108864,
+      "reportedFreedBytes": 67108864,
+      "actualAvailableDeltaFromRestoreToPurge": 0,
+      "actualAvailableDeltaFromBefore": 0,
+      "purge": {
+        "filesDeleted": 1,
+        "filesRemaining": 0,
+        "freedBytes": 67108864,
+        "reason": "已彻底删除",
+        "reasonCode": "COMPLETED",
+        "sharedHardlinkBytes": 0,
+        "status": "Completed"
+      }
+    },
+    "sparse128m.bin": {
+      "kind": "file",
+      "capturedAllocatedBytes": 0,
+      "capturedLogicalBytes": 134217728,
+      "reportedFreedBytes": 0,
+      "actualAvailableDeltaFromRestoreToPurge": 0,
+      "actualAvailableDeltaFromBefore": 0,
+      "purge": {
+        "filesDeleted": 1,
+        "filesRemaining": 0,
+        "freedBytes": 0,
+        "reason": "已彻底删除",
+        "reasonCode": "COMPLETED",
+        "sharedHardlinkBytes": 0,
+        "status": "Completed"
+      }
+    },
+    "sub": {
+      "kind": "dir",
+      "capturedAllocatedBytes": 6291456,
+      "capturedLogicalBytes": 6291456,
+      "reportedFreedBytes": 6291456,
+      "actualAvailableDeltaFromRestoreToPurge": 6291456,
+      "actualAvailableDeltaFromBefore": 6291456,
+      "purge": {
+        "filesDeleted": 4,
+        "filesRemaining": 0,
+        "freedBytes": 6291456,
+        "reason": "已清理",
+        "reasonCode": "COMPLETED",
+        "sharedHardlinkBytes": 0,
+        "status": "Completed"
+      }
+    },
+    "plain.bin": {
+      "kind": "file",
+      "capturedAllocatedBytes": 67108864,
+      "capturedLogicalBytes": 67108864,
+      "reportedFreedBytes": 0,
+      "actualAvailableDeltaFromRestoreToPurge": 0,
+      "actualAvailableDeltaFromBefore": 0,
+      "purge": {
+        "filesDeleted": 1,
+        "filesRemaining": 0,
+        "freedBytes": 0,
+        "reason": "已彻底删除",
+        "reasonCode": "COMPLETED",
+        "sharedHardlinkBytes": 67108864,
+        "status": "Completed"
+      }
+    }
+  },
+  "falsePositive": {
+    "counts": {
+      "assets": 5,
+      "candidates": 0,
+      "globalCaches": 0,
+      "projects": 8,
+      "rustErrors": 0,
+      "rustOutsideAuthorized": 0,
+      "rustProjects": 1,
+      "rustShared": 0,
+      "rustUnverified": 0,
+      "rustWithTarget": 1,
+      "worktrees": 3
+    },
+    "bytes": {
+      "assetAllocated": 147456,
+      "assetCleanableReclaimable": 8192,
+      "build": 147456,
+      "buildNotCleanableBytes": 147456,
+      "buildNotCleanableProjects": 4,
+      "deps": 24576,
+      "other": 397312,
+      "projectsCleanable": 8192,
+      "projectsProtected": 147456,
+      "projectsTotal": 622592,
+      "rustCleanable": 0,
+      "rustProfileCleanable": 0,
+      "rustStandardCleanable": 0,
+      "source": 53248
+    },
+    "assetKinds": {
+      "node_cache": {
+        "allocatedBytes": 122880,
+        "cleanable": 0,
+        "commandAction": 0,
+        "count": 1,
+        "defaultSelected": 0,
+        "network": 0,
+        "reclaimableBytes": 122880,
+        "reinstall": 0,
+        "sharedHardlinkBytes": 0
+      },
+      "node_modules": {
+        "allocatedBytes": 16384,
+        "cleanable": 2,
+        "commandAction": 0,
+        "count": 3,
+        "defaultSelected": 0,
+        "network": 3,
+        "reclaimableBytes": 16384,
+        "reinstall": 3,
+        "sharedHardlinkBytes": 0
+      },
+      "python_venv": {
+        "allocatedBytes": 8192,
+        "cleanable": 0,
+        "commandAction": 0,
+        "count": 1,
+        "defaultSelected": 0,
+        "network": 1,
+        "reclaimableBytes": 8192,
+        "reinstall": 1,
+        "sharedHardlinkBytes": 0
+      }
+    },
+    "projects": [
+      {
+        "scenario": "nested_git_cache",
+        "status": "Idle",
+        "buildBytes": 122880,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": [
+          "Next.js cache：包含受保护内容：Git 管理目录（nested-repo/.git）"
+        ]
+      },
+      {
+        "scenario": "node_generic_build",
+        "status": "Idle",
+        "buildBytes": 8192,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": []
+      },
+      {
+        "scenario": "node_secret_env",
+        "status": "Idle",
+        "buildBytes": 0,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": [
+          "node_modules：包含受保护内容：环境变量/密钥文件（dep/.env）"
+        ]
+      },
+      {
+        "scenario": "node_symlink_out",
+        "status": "Cleanable",
+        "buildBytes": 0,
+        "cleanableBytes": 4096,
+        "cleanableCount": 1,
+        "protectedReasons": []
+      },
+      {
+        "scenario": "node_tracked_modules",
+        "status": "Cleanable",
+        "buildBytes": 0,
+        "cleanableBytes": 4096,
+        "cleanableCount": 1,
+        "protectedReasons": []
+      },
+      {
+        "scenario": "python_venv_secret",
+        "status": "Idle",
+        "buildBytes": 0,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": [
+          "Python .venv：包含受保护内容：环境变量/密钥文件（lib/site-packages/.env）"
+        ]
+      },
+      {
+        "scenario": "rust_target_userdocs",
+        "status": "Idle",
+        "buildBytes": 8192,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": []
+      },
+      {
+        "scenario": "user_target_docs",
+        "status": "Idle",
+        "buildBytes": 8192,
+        "cleanableBytes": 0,
+        "cleanableCount": 0,
+        "protectedReasons": []
+      }
+    ]
+  },
+  "dupesFixture": {
+    "groups": 4,
+    "hardlinkGroups": 1,
+    "duplicateFileCount": 9,
+    "reclaimableEstimatedBytes": 11534336,
+    "cloneUncertain": true,
+    "groupsDetail": [
+      {
+        "cloneUncertain": true,
+        "copies": [
+          {
+            "allocatedBytes": 8388608,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "bigA.bin",
+            "recommendedKeep": true,
+            "selectable": true,
+            "warningTags": []
+          },
+          {
+            "allocatedBytes": 8388608,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "bigClone.bin",
+            "recommendedKeep": false,
+            "selectable": true,
+            "warningTags": []
+          }
+        ],
+        "reclaimableEstimatedBytes": 8388608,
+        "sizeBytes": 8388608,
+        "totalAllocatedBytes": 16777216
+      },
+      {
+        "cloneUncertain": true,
+        "copies": [
+          {
+            "allocatedBytes": 1048576,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "b.bin",
+            "recommendedKeep": true,
+            "selectable": true,
+            "warningTags": []
+          },
+          {
+            "allocatedBytes": 1048576,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "d.bin",
+            "recommendedKeep": false,
+            "selectable": true,
+            "warningTags": []
+          },
+          {
+            "allocatedBytes": 1048576,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes/x1",
+            "name": "same.dat",
+            "recommendedKeep": false,
+            "selectable": true,
+            "warningTags": []
+          }
+        ],
+        "reclaimableEstimatedBytes": 2097152,
+        "sizeBytes": 1048576,
+        "totalAllocatedBytes": 3145728
+      },
+      {
+        "cloneUncertain": true,
+        "copies": [
+          {
+            "allocatedBytes": 1048576,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "c.bin",
+            "recommendedKeep": true,
+            "selectable": true,
+            "warningTags": []
+          },
+          {
+            "allocatedBytes": 1048576,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes/x2",
+            "name": "same.dat",
+            "recommendedKeep": false,
+            "selectable": true,
+            "warningTags": []
+          }
+        ],
+        "reclaimableEstimatedBytes": 1048576,
+        "sizeBytes": 1048576,
+        "totalAllocatedBytes": 2097152
+      },
+      {
+        "cloneUncertain": true,
+        "copies": [
+          {
+            "allocatedBytes": 0,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "sp1.bin",
+            "recommendedKeep": true,
+            "selectable": true,
+            "warningTags": []
+          },
+          {
+            "allocatedBytes": 0,
+            "dir": "/private/tmp/muxlayer-r9-fixtures/dupes",
+            "name": "sp2.bin",
+            "recommendedKeep": false,
+            "selectable": true,
+            "warningTags": []
+          }
+        ],
+        "reclaimableEstimatedBytes": 0,
+        "sizeBytes": 16777216,
+        "totalAllocatedBytes": 0
+      }
+    ],
+    "hardlinkGroupsDetail": [
+      {
+        "allocatedBytes": 1048576,
+        "dev": 16777233,
+        "ino": 453840931,
+        "note": "这些路径是同一文件的硬链接，不是重复副本；清理任一路径不会释放空间",
+        "paths": 2,
+        "sizeBytes": 1048576
+      }
+    ]
+  },
+  "tests": {
+    "command": "cargo test -p muxlayer-cleanup --offline --no-fail-fast",
+    "targets": 30,
+    "passed": 193,
+    "failed": 17,
+    "failedClassification": {
+      "environment": 16,
+      "productBugSplitBuildDir": 1
+    },
+    "productBugDetail": "scan_rust_test::workspace_custom_dirs_shared_target_and_nested_projects: Cargo 1.98 split build-dir emits .cargo-build-lock in build profile; has_lock only accepts .cargo-lock"
+  }
+}
