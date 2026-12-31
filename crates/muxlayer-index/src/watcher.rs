@@ -304,6 +304,7 @@ mod macos {
         armed: Arc<AtomicBool>,
         handle: Option<std::thread::JoinHandle<()>>,
         since_event_id: u64,
+        resumed: bool,
         /// Event id observed when the stream was armed (for "listen before
         /// enumerate" race-free initial scan).
         armed_event_id: AtomicU64,
@@ -390,7 +391,6 @@ mod macos {
                                 Some(Err("FSEventStreamCreate failed".to_string()));
                             return;
                         }
-                        let baseline = FSEventStreamGetLatestEventId(stream);
                         let rl = CFRunLoopGetCurrent();
                         FSEventStreamScheduleWithRunLoop(stream, rl, kCFRunLoopDefaultMode);
                         if FSEventStreamStart(stream) == 0 {
@@ -401,6 +401,10 @@ mod macos {
                                 Some(Err("FSEventStreamStart failed".to_string()));
                             return;
                         }
+                        // Capture the baseline after the stream is live so a
+                        // fresh "since now" watcher gets a real event id that
+                        // can be persisted as its resume cursor.
+                        let baseline = FSEventStreamGetLatestEventId(stream);
                         armed_thread.store(true, Ordering::SeqCst);
                         *result_slot_thread.lock().unwrap() = Some(Ok(baseline));
                         while !stop_thread.load(Ordering::SeqCst) {
@@ -442,6 +446,7 @@ mod macos {
                 armed,
                 handle: Some(handle),
                 since_event_id: since_event_id.unwrap_or(0),
+                resumed: since_event_id.is_some(),
                 armed_event_id,
             })
         }
@@ -459,6 +464,13 @@ mod macos {
 
         pub fn is_armed(&self) -> bool {
             self.armed.load(Ordering::SeqCst)
+        }
+
+        /// True when the stream was created from a persisted event id and is
+        /// replaying history. Callers must not jump the cursor to the stream's
+        /// armed baseline before replayed events have been consumed.
+        pub fn is_resumed(&self) -> bool {
+            self.resumed
         }
 
         /// Drain all events received so far. Sets `lost_continuity` when a
@@ -592,6 +604,334 @@ mod macos {
 
 #[cfg(target_os = "macos")]
 pub use macos::{FsEventsStatus, FsEventsWatcher};
+
+/// Windows change watcher (R9-043): `ReadDirectoryChangesW` supplies exact
+/// relative paths for standard-user sessions, and the USN Journal validates
+/// continuity (journal id change, wrap or truncation degrades to a full
+/// recalibration instead of trusting partial hints). When neither source can
+/// be armed `start` fails so the coordinator treats the index as unproven.
+#[cfg(target_os = "windows")]
+mod windows_watch {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use muxlayer_cleanup::inventory::windows::{notify, usn};
+
+    struct State {
+        events: Mutex<Vec<WatchEvent>>,
+        lost_reason: Mutex<Option<String>>,
+        /// Highest USN cursor actually consumed (or the validated resume
+        /// cursor). Never advanced to the raw journal `next_usn` without
+        /// reading the range in between.
+        cursor: AtomicI64,
+        /// True while the USN Journal is reachable. Without USN continuity the
+        /// per-poll ReadDirectoryChangesW handle cannot prove an event-free
+        /// gap, so callers must not trust incremental reuse.
+        usn_available: AtomicBool,
+    }
+
+    /// Windows change source: `ReadDirectoryChangesW` supplies relative path
+    /// events; the USN Journal is consumed from `cursor` and validates
+    /// continuity. When USN access is unavailable (standard user / non-NTFS),
+    /// the cursor stays 0 and `resumed_from_cursor()` is false so callers
+    /// force a full calibration instead of trusting a non-persistent watcher.
+    pub struct WindowsChangeWatcher {
+        state: Arc<State>,
+        stop: Arc<AtomicBool>,
+        running: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+        resumed: bool,
+        baseline: i64,
+    }
+
+    fn volume_of(root: &PathBuf) -> Option<String> {
+        let comp = root.components().next()?;
+        let prefix = comp.as_os_str().to_string_lossy();
+        if prefix.len() == 2 && prefix.ends_with(':') && prefix.as_bytes()[0].is_ascii_alphabetic()
+        {
+            Some(prefix.to_string())
+        } else {
+            None
+        }
+    }
+
+    fn mark_lost(state: &Arc<State>, reason: &str) {
+        if let Ok(mut guard) = state.lost_reason.lock() {
+            if guard.is_none() {
+                *guard = Some(reason.to_string());
+            }
+        }
+    }
+
+    impl WindowsChangeWatcher {
+        pub fn start(
+            root: PathBuf,
+            since_event_id: Option<u64>,
+            _latency_ms: f64,
+        ) -> Result<Self, String> {
+            let probe_filter = notify::FILE_NOTIFY_CHANGE_FILE_NAME
+                | notify::FILE_NOTIFY_CHANGE_DIR_NAME
+                | notify::FILE_NOTIFY_CHANGE_ATTRIBUTES
+                | notify::FILE_NOTIFY_CHANGE_SIZE
+                | notify::FILE_NOTIFY_CHANGE_LAST_WRITE
+                | notify::FILE_NOTIFY_CHANGE_CREATION;
+            // Verify the standard-user change-notification handle works before
+            // reporting the watcher as armed.
+            notify::wait_for_changes(&root, 1, 4096, probe_filter)
+                .map_err(|e| format!("ReadDirectoryChangesW unavailable (win32 {e})"))?;
+            let volume = volume_of(&root);
+            let journal = volume
+                .as_deref()
+                .and_then(|v| usn::query_journal(v).ok());
+            let mut journal_id = journal.as_ref().map(|j| j.journal_id).unwrap_or(0);
+            let mut resumed = false;
+            let mut baseline: i64 = 0;
+            let mut cursor: i64 = 0;
+            if let (Some(since), Some(vol), Some(j)) = (
+                since_event_id.filter(|c| *c > 0),
+                volume.as_deref(),
+                journal.as_ref(),
+            ) {
+                if since as i64 >= j.lowest_valid_usn && since as i64 <= j.next_usn {
+                    // Replay the gap: if there are unread records we cannot map
+                    // them to paths here, so report not-resumed and the
+                    // coordinator performs a full calibration.
+                    match usn::read_changes(vol, j.journal_id, since as i64, 64 * 1024) {
+                        Ok(batch) if batch.records.is_empty() => {
+                            resumed = true;
+                            baseline = since as i64;
+                            cursor = batch.next_usn.max(since as i64);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if baseline == 0 {
+                baseline = journal
+                    .as_ref()
+                    .map(|j| j.next_usn.max(0))
+                    .unwrap_or(0);
+                cursor = 0;
+            }
+            let state = Arc::new(State {
+                events: Mutex::new(Vec::new()),
+                lost_reason: Mutex::new(None),
+                cursor: AtomicI64::new(cursor),
+                usn_available: AtomicBool::new(journal_id != 0),
+            });
+            let stop = Arc::new(AtomicBool::new(false));
+            let running = Arc::new(AtomicBool::new(true));
+            let state_thread = Arc::clone(&state);
+            let stop_thread = Arc::clone(&stop);
+            let running_thread = Arc::clone(&running);
+            let root_thread = root.clone();
+            let mut tracked = if resumed {
+                cursor
+            } else if journal_id != 0 {
+                baseline
+            } else {
+                0
+            };
+            let handle = std::thread::Builder::new()
+                .name("muxlayer-winwatch".to_string())
+                .spawn(move || {
+                    let filter = probe_filter;
+                    while !stop_thread.load(Ordering::SeqCst) {
+                        // 1. Block for path notifications from the directory.
+                        let mut tick_events: Vec<WatchEvent> = Vec::new();
+                        match notify::wait_for_changes(&root_thread, 250, 64 * 1024, filter) {
+                            Ok(batch) => {
+                                if batch.overflowed {
+                                    mark_lost(&state_thread, "notify_buffer_overflow");
+                                } else {
+                                    for rec in &batch.records {
+                                        let kind = match rec.action {
+                                            notify::NotifyAction::Added => WatchEventKind::Created,
+                                            notify::NotifyAction::Removed => WatchEventKind::Removed,
+                                            notify::NotifyAction::Modified => WatchEventKind::Modified,
+                                            notify::NotifyAction::RenamedOldName
+                                            | notify::NotifyAction::RenamedNewName => {
+                                                WatchEventKind::Renamed
+                                            }
+                                            notify::NotifyAction::Other(_) => WatchEventKind::Other,
+                                        };
+                                        // Directory events invalidate their parent
+                                        // folder (same folding semantics as FSEvents).
+                                        let path = if rec.relative_name.contains('\\')
+                                            || rec.relative_name.contains('/')
+                                        {
+                                            root_thread.join(&rec.relative_name)
+                                        } else {
+                                            root_thread.clone()
+                                        };
+                                        tick_events.push(WatchEvent {
+                                            path,
+                                            kind,
+                                            is_dir: false,
+                                            cursor: state_thread.cursor.load(Ordering::SeqCst).max(0),
+                                        });
+                                    }
+                                }
+                            }
+                            Err(code) => {
+                                mark_lost(
+                                    &state_thread,
+                                    &format!("read_directory_changes_failed:{code}"),
+                                );
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                        }
+                        // 2. Consume the USN range since `tracked` to validate
+                        // continuity and advance the persisted cursor only over
+                        // records actually read. Without USN access the cursor
+                        // stays 0 (never persisted as valid).
+                        if let (Some(vol), true) = (volume.as_deref(), journal_id != 0) {
+                            match usn::query_journal(vol) {
+                                Ok(info) => {
+                                    state_thread.usn_available.store(true, Ordering::SeqCst);
+                                    if info.journal_id != journal_id {
+                                        mark_lost(&state_thread, "usn_journal_id_changed");
+                                        journal_id = info.journal_id;
+                                        tracked = info.next_usn.max(0);
+                                    }
+                                    if tracked > 0 && tracked < info.lowest_valid_usn {
+                                        mark_lost(&state_thread, "usn_journal_wrap");
+                                        tracked = info.lowest_valid_usn;
+                                    }
+                                    if tracked > info.next_usn {
+                                        mark_lost(&state_thread, "usn_cursor_rolled_back");
+                                        tracked = info.next_usn.max(0);
+                                    }
+                                    if tracked > 0 {
+                                        match usn::read_changes(
+                                            vol,
+                                            journal_id,
+                                            tracked,
+                                            64 * 1024,
+                                        ) {
+                                            Ok(batch) => {
+                                                let had_records = !batch.records.is_empty();
+                                                if batch.next_usn >= tracked {
+                                                    tracked = batch.next_usn;
+                                                    state_thread
+                                                        .cursor
+                                                        .store(tracked, Ordering::SeqCst);
+                                                }
+                                                // Records exist but no path
+                                                // notification arrived: we cannot
+                                                // prove which files changed, so
+                                                // force a full recalibration.
+                                                if had_records && tick_events.is_empty() {
+                                                    mark_lost(
+                                                        &state_thread,
+                                                        "usn_records_without_notify_events",
+                                                    );
+                                                }
+                                            }
+                                            Err(usn::UsnError::JournalIdMismatch {
+                                                actual,
+                                                ..
+                                            }) => {
+                                                mark_lost(
+                                                    &state_thread,
+                                                    "usn_journal_id_changed",
+                                                );
+                                                journal_id = actual;
+                                            }
+                                            Err(usn::UsnError::JournalWrap { .. }) => {
+                                                mark_lost(&state_thread, "usn_journal_wrap");
+                                            }
+                                            Err(usn::UsnError::AccessDenied)
+                                            | Err(usn::UsnError::Unsupported) => {}
+                                            Err(e) => mark_lost(&state_thread, e.label()),
+                                        }
+                                    }
+                                }
+                                Err(usn::UsnError::AccessDenied)
+                                | Err(usn::UsnError::Unsupported) => {
+                                    state_thread
+                                        .usn_available
+                                        .store(false, Ordering::SeqCst);
+                                    mark_lost(&state_thread, "usn_unavailable");
+                                }
+                                Err(e) => mark_lost(&state_thread, e.label()),
+                            }
+                        }
+                        if !tick_events.is_empty() {
+                            if let Ok(mut guard) = state_thread.events.lock() {
+                                guard.extend(tick_events);
+                            }
+                        }
+                        if stop_thread.load(Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                    running_thread.store(false, Ordering::SeqCst);
+                })
+                .map_err(|e| format!("spawn Windows watcher thread failed: {e}"))?;
+            Ok(Self {
+                state,
+                stop,
+                running,
+                handle: Some(handle),
+                resumed,
+                baseline,
+            })
+        }
+
+        /// True only when a persisted USN cursor was validated and there were
+        /// no unread records while the app was stopped.
+        pub fn resumed_from_cursor(&self) -> bool {
+            self.resumed
+        }
+
+        pub fn baseline_event_id(&self) -> u64 {
+            self.baseline.max(0) as u64
+        }
+
+        pub fn latest_event_id(&self) -> u64 {
+            self.state.cursor.load(Ordering::SeqCst).max(0) as u64
+        }
+
+        pub fn is_armed(&self) -> bool {
+            self.running.load(Ordering::SeqCst)
+        }
+
+        pub fn drain(&self) -> EventBatch {
+            let events = self
+                .state
+                .events
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            let lost = self
+                .state
+                .lost_reason
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
+            EventBatch {
+                events,
+                cursor: self.latest_event_id() as i64,
+                lost_continuity: lost.is_some(),
+                reason: lost,
+            }
+        }
+    }
+
+    impl Drop for WindowsChangeWatcher {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub use windows_watch::WindowsChangeWatcher;
 
 /// Windows change source state machine (pure logic, unit-testable on any
 /// platform): validates USN journal continuity and translates change records

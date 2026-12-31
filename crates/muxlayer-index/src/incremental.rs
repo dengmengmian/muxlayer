@@ -74,7 +74,10 @@ impl DirtyDir {
 
 pub struct IncrementalWriter<'a> {
     tx: Transaction<'a>,
+    /// Public scope fingerprint (index_scopes / generations / cursors).
     scope: String,
+    /// Storage key for row tables (equals scope unless a rebuild swapped it).
+    data_scope: String,
     volume_id: String,
     root_path: PathBuf,
     root_dir_id: i64,
@@ -106,6 +109,11 @@ impl<'a> IncrementalWriter<'a> {
         if info.active_generation <= 0 {
             return Err(IndexError::Invalid("no_active_index".to_string()));
         }
+        let data_scope = if info.storage_key.is_empty() {
+            scope.to_string()
+        } else {
+            info.storage_key.clone()
+        };
         let live_volume = volume_id_for(&info.root_path);
         if live_volume != info.volume_id {
             return Err(IndexError::Invalid(format!(
@@ -115,13 +123,13 @@ impl<'a> IncrementalWriter<'a> {
         }
         // The indexed root must still be the same directory identity. A
         // remount/replacement (same path, different inode) cannot be applied
-        // incrementally.
+        // incrementally. Row tables are keyed by the resolved storage key.
         let (live_known, live_hi, live_lo) = crate::writer::dir_identity_of(&info.root_path);
         if live_known {
             let stored: Option<(i64, i64, i64)> = tx
                 .query_row(
                     "SELECT identity_known, identity_hi, identity_lo FROM index_directories WHERE id = ?1 AND scope_fingerprint = ?2",
-                    params![info.root_dir_id, scope],
+                    params![info.root_dir_id, data_scope],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
@@ -141,6 +149,7 @@ impl<'a> IncrementalWriter<'a> {
         Ok(Self {
             tx,
             scope: scope.to_string(),
+            data_scope,
             volume_id: info.volume_id.clone(),
             root_path: info.root_path.clone(),
             root_dir_id: info.root_dir_id,
@@ -157,6 +166,9 @@ impl<'a> IncrementalWriter<'a> {
     }
 
     fn table_exists_dir(&self, path: &Path) -> Result<bool> {
+        // resolve_dir_path accepts the public scope fingerprint and resolves
+        // the storage key internally; passing the storage key here would make
+        // every existing directory look new (forcing recursive rescans).
         Ok(resolve_dir_path(&self.tx, &self.scope, path)?.is_some())
     }
 
@@ -265,7 +277,7 @@ impl<'a> IncrementalWriter<'a> {
                 .query_row(
                     "SELECT summary_json FROM index_accounting
                      WHERE scope_fingerprint = ?1 ORDER BY generation DESC LIMIT 1",
-                    [&self.scope],
+                    [&self.data_scope],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -278,7 +290,7 @@ impl<'a> IncrementalWriter<'a> {
         let summary_json = match summary_json {
             Some(j) => j,
             None => {
-                let summary = compute_accounting_for_scope(&self.tx, &self.scope, self.pending_errors)?;
+                let summary = compute_accounting_for_scope(&self.tx, &self.data_scope, self.pending_errors)?;
                 serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_string())
             }
         };
@@ -304,7 +316,7 @@ impl<'a> IncrementalWriter<'a> {
             "INSERT INTO index_accounting(volume_id, scope_fingerprint, generation, summary_json)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(volume_id, scope_fingerprint, generation) DO UPDATE SET summary_json = excluded.summary_json",
-            params![self.volume_id, self.scope, active, summary_json],
+            params![self.volume_id, self.data_scope, active, summary_json],
         )?;
         if let Some(c) = cursor {
             let key = self.scope.clone();
@@ -323,7 +335,7 @@ impl<'a> IncrementalWriter<'a> {
         // Prune old accounting rows for this scope.
         self.tx.execute(
             "DELETE FROM index_accounting WHERE scope_fingerprint = ?1 AND generation < ?2",
-            params![self.scope, active],
+            params![self.data_scope, active],
         )?;
         self.tx.commit()?;
         self.report.elapsed_ms = started.elapsed().as_millis() as u64;
@@ -338,7 +350,7 @@ impl<'a> IncrementalWriter<'a> {
         let row: Option<(i64, i64)> = self
             .tx
             .prepare_cached("SELECT parent_id, depth FROM index_directories WHERE id = ?1 AND scope_fingerprint = ?2")?
-            .query_row(params![dir_id, self.scope], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(params![dir_id, self.data_scope], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         row.ok_or_else(|| IndexError::Invalid(format!("directory {dir_id} missing")))
     }
@@ -382,7 +394,7 @@ impl<'a> IncrementalWriter<'a> {
                     let meta = self.parent_id_and_depth(dir_id)?;
                     self.tx.execute(
                         "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND child_dir_id = ?2",
-                        params![self.scope, dir_id],
+                        params![self.data_scope, dir_id],
                     )?;
                     self.delete_subtree(dir_id)?;
                     let parent_path = parent_path_of(&self.root_path, path);
@@ -454,7 +466,7 @@ impl<'a> IncrementalWriter<'a> {
                 "SELECT name, kind, file_object_id, child_dir_id FROM index_directory_entries
                  WHERE scope_fingerprint = ?1 AND dir_id = ?2",
             )?;
-            let rows = stmt.query_map(params![self.scope, dir_id], |r| {
+            let rows = stmt.query_map(params![self.data_scope, dir_id], |r| {
                 Ok((
                     r.get::<_, Vec<u8>>(0)?,
                     r.get::<_, i64>(1)?,
@@ -628,7 +640,7 @@ impl<'a> IncrementalWriter<'a> {
         for name in removed_names {
             self.tx.execute(
                 "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND name = ?3",
-                params![self.scope, dir_id, name],
+                params![self.data_scope, dir_id, name],
             )?;
             if let Some((kind, fobj, cdir)) = existing.get(&name) {
                 if *kind == 1 && cdir.is_some() {
@@ -696,7 +708,7 @@ impl<'a> IncrementalWriter<'a> {
                      WHERE scope_fingerprint = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
                 )?
                 .query_row(
-                    params![self.scope, entry.ino_hi as i64, entry.ino as i64],
+                    params![self.data_scope, entry.ino_hi as i64, entry.ino as i64],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -723,7 +735,7 @@ impl<'a> IncrementalWriter<'a> {
                     // Remove the stale entry in the old parent if present.
                     self.tx.execute(
                         "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND child_dir_id = ?3",
-                        params![self.scope, old_parent, id],
+                        params![self.data_scope, old_parent, id],
                     )?;
                     self.adjust_subtree_depth(id, new_depth - old_depth)?;
                     moved_from_parents.insert(old_parent);
@@ -731,7 +743,7 @@ impl<'a> IncrementalWriter<'a> {
                     // Renamed in place: drop the old name entry if it pointed here.
                     self.tx.execute(
                         "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND child_dir_id = ?3 AND name != ?4",
-                        params![self.scope, parent_id, id, name],
+                        params![self.data_scope, parent_id, id, name],
                     )?;
                     self.update_dir_row(id, parent_id, name, entry)?;
                 }
@@ -745,7 +757,7 @@ impl<'a> IncrementalWriter<'a> {
                 identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags, generation)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
-                self.scope,
+                self.data_scope,
                 self.volume_id,
                 parent_id,
                 parent_depth + 1,
@@ -763,7 +775,7 @@ impl<'a> IncrementalWriter<'a> {
         self.tx.execute(
             "INSERT OR IGNORE INTO index_directory_aggregates(scope_fingerprint, dir_id, generation, depth)
              VALUES (?1, ?2, ?3, ?4)",
-            params![self.scope, id, self.generation, parent_depth + 1],
+            params![self.data_scope, id, self.generation, parent_depth + 1],
         )?;
         let _ = parent_path;
         Ok(id)
@@ -818,7 +830,7 @@ impl<'a> IncrementalWriter<'a> {
                 child_dir_id = excluded.child_dir_id,
                 generation = excluded.generation",
             params![
-                self.scope,
+                self.data_scope,
                 dir_id,
                 name,
                 kind.as_u8() as i64,
@@ -852,7 +864,7 @@ impl<'a> IncrementalWriter<'a> {
             )?;
             let id: i64 = stmt.query_row(
                 params![
-                    self.scope,
+                    self.data_scope,
                     self.volume_id,
                     entry.ino_hi as i64,
                     entry.ino as i64,
@@ -886,7 +898,7 @@ impl<'a> IncrementalWriter<'a> {
             )?;
             let id: i64 = stmt.query_row(
                 params![
-                    self.scope,
+                    self.data_scope,
                     self.volume_id,
                     kind,
                     entry.nlink as i64,
@@ -916,7 +928,7 @@ impl<'a> IncrementalWriter<'a> {
             .prepare_cached(
                 "SELECT dir_id, name FROM index_directory_entries WHERE scope_fingerprint = ?1 AND file_object_id = ?2 LIMIT 1",
             )?
-            .query_row(params![self.scope, object_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row(params![self.data_scope, object_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         let Some((dir_id, name)) = remaining else {
             return Ok(());
@@ -958,7 +970,7 @@ impl<'a> IncrementalWriter<'a> {
                             entry.clone_ref_count as i64,
                             entry.ext_flags as i64,
                             self.generation,
-                            self.scope
+                            self.data_scope
                         ],
                     )?;
                     return Ok(());
@@ -968,7 +980,7 @@ impl<'a> IncrementalWriter<'a> {
         if let Some(nlink) = muxlayer_cleanup::inventory::file_link_count(&path) {
             self.tx.execute(
                 "UPDATE index_file_objects SET nlink = ?2, nlink_known = 1 WHERE id = ?1 AND scope_fingerprint = ?3",
-                params![object_id, nlink as i64, self.scope],
+                params![object_id, nlink as i64, self.data_scope],
             )?;
         }
         Ok(())
@@ -977,7 +989,7 @@ impl<'a> IncrementalWriter<'a> {
     fn delete_orphan_object(&self, object_id: i64) -> Result<()> {
         let referenced: i64 = self.tx.query_row(
             "SELECT COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 AND file_object_id = ?2",
-            params![self.scope, object_id],
+            params![self.data_scope, object_id],
             |r| r.get(0),
         )?;
         if referenced == 0 {
@@ -985,7 +997,7 @@ impl<'a> IncrementalWriter<'a> {
             // identity objects with zero entries are also unreachable.
             self.tx.execute(
                 "DELETE FROM index_file_objects WHERE id = ?1 AND scope_fingerprint = ?2",
-                params![object_id, self.scope],
+                params![object_id, self.data_scope],
             )?;
         }
         Ok(())
@@ -1003,7 +1015,7 @@ impl<'a> IncrementalWriter<'a> {
                  )
                  SELECT id FROM sub",
             )?;
-            let rows = stmt.query_map(params![root_dir_id, self.scope], |r| r.get::<_, i64>(0))?;
+            let rows = stmt.query_map(params![root_dir_id, self.data_scope], |r| r.get::<_, i64>(0))?;
             for id in rows {
                 ids.push(id?);
             }
@@ -1013,30 +1025,30 @@ impl<'a> IncrementalWriter<'a> {
                 "SELECT file_object_id FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND file_object_id IS NOT NULL",
             )?;
             let objs: Vec<i64> = stmt
-                .query_map(params![self.scope, dir_id], |r| r.get(0))?
+                .query_map(params![self.data_scope, dir_id], |r| r.get(0))?
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             self.tx.execute(
                 "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
-                params![self.scope, dir_id],
+                params![self.data_scope, dir_id],
             )?;
             for obj in objs {
                 self.delete_orphan_object(obj)?;
             }
             self.tx.execute(
                 "DELETE FROM index_directory_aggregates WHERE scope_fingerprint = ?1 AND dir_id = ?2",
-                params![self.scope, dir_id],
+                params![self.data_scope, dir_id],
             )?;
 
         }
         for dir_id in &ids {
             self.tx.execute(
                 "DELETE FROM index_directories WHERE scope_fingerprint = ?1 AND id = ?2",
-                params![self.scope, dir_id],
+                params![self.data_scope, dir_id],
             )?;
         }
         self.tx.execute(
             "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND child_dir_id = ?2",
-            params![self.scope, root_dir_id],
+            params![self.data_scope, root_dir_id],
         )?;
         Ok(())
     }
@@ -1054,7 +1066,7 @@ impl<'a> IncrementalWriter<'a> {
              )
              UPDATE index_directories SET depth = depth + ?3
              WHERE scope_fingerprint = ?2 AND id IN (SELECT id FROM sub)",
-            params![root_dir_id, self.scope, delta],
+            params![root_dir_id, self.data_scope, delta],
         )?;
         self.tx.execute(
             "WITH RECURSIVE sub(id) AS (
@@ -1065,7 +1077,7 @@ impl<'a> IncrementalWriter<'a> {
              )
              UPDATE index_directory_aggregates SET depth = depth + ?3
              WHERE scope_fingerprint = ?2 AND dir_id IN (SELECT id FROM sub)",
-            params![root_dir_id, self.scope, delta],
+            params![root_dir_id, self.data_scope, delta],
         )?;
         Ok(())
     }
@@ -1082,7 +1094,7 @@ impl<'a> IncrementalWriter<'a> {
                 .prepare_cached(
                     "SELECT parent_id FROM index_directories WHERE scope_fingerprint = ?1 AND id = ?2",
                 )?
-                .query_row(params![self.scope, child], |r| r.get(0))
+                .query_row(params![self.data_scope, child], |r| r.get(0))
                 .optional()?;
             let Some(current_parent) = parent else {
                 continue;
@@ -1094,7 +1106,7 @@ impl<'a> IncrementalWriter<'a> {
             let other_refs: i64 = self.tx.query_row(
                 "SELECT COUNT(*) FROM index_directory_entries
                  WHERE scope_fingerprint = ?1 AND child_dir_id = ?2 AND dir_id != ?3",
-                params![self.scope, child, old_parent],
+                params![self.data_scope, child, old_parent],
                 |r| r.get(0),
             )?;
             if other_refs > 0 {
@@ -1129,7 +1141,7 @@ impl<'a> IncrementalWriter<'a> {
              FROM index_directory_entries e
              LEFT JOIN index_file_objects f ON f.id = e.file_object_id
              WHERE e.scope_fingerprint = ?1 AND e.dir_id = ?2",
-            params![self.scope, dir_id],
+            params![self.data_scope, dir_id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -1152,7 +1164,7 @@ impl<'a> IncrementalWriter<'a> {
              FROM index_directories d
              JOIN index_directory_aggregates a ON a.dir_id = d.id AND a.scope_fingerprint = d.scope_fingerprint
              WHERE d.scope_fingerprint = ?1 AND d.parent_id = ?2",
-            params![self.scope, dir_id],
+            params![self.data_scope, dir_id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -1178,7 +1190,7 @@ impl<'a> IncrementalWriter<'a> {
                 "SELECT total_allocated, total_logical, file_count, dir_count, shared_bytes, unknown_bytes
                  FROM index_directory_aggregates WHERE scope_fingerprint = ?1 AND dir_id = ?2",
             )?
-            .query_row(params![self.scope, dir_id], |r| {
+            .query_row(params![self.data_scope, dir_id], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()?;
@@ -1208,7 +1220,7 @@ impl<'a> IncrementalWriter<'a> {
                 unknown_bytes = excluded.unknown_bytes,
                 depth = excluded.depth",
             params![
-                self.scope,
+                self.data_scope,
                 dir_id,
                 self.generation,
                 new_totals.total_alloc,
@@ -1247,7 +1259,7 @@ impl<'a> IncrementalWriter<'a> {
                     unknown_bytes = MAX(0, unknown_bytes + ?9)
                  WHERE scope_fingerprint = ?1 AND dir_id = ?2",
                 params![
-                    self.scope,
+                    self.data_scope,
                     cur,
                     self.generation,
                     delta.total_alloc,

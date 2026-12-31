@@ -10,7 +10,7 @@ use crate::IndexError;
 /// Current index schema version. Only forward migrations are supported;
 /// opening a database created by a newer version is rejected instead of
 /// silently mutating it.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub const TABLES: &[&str] = &[
     "index_meta",
@@ -198,12 +198,117 @@ CREATE TABLE IF NOT EXISTS index_accounting (
 );
 "#;
 
+/// Non-unique secondary indexes that are not needed while a full build is
+/// streaming rows (the builder looks up only by the unique keys). They are
+/// dropped inside the build transaction and recreated once, in bulk, before
+/// the generation is committed. Unique indexes stay in place because they
+/// back the upsert/conflict targets.
+///
+/// Schema v2 also retired nine unused/redundant secondary indexes (covered by
+/// a leftmost scope prefix or never referenced by a query) to cut index size
+/// and write amplification.
+pub const DEFERRED_INDEXES: &[(&str, &str)] = &[
+    (
+        "idx_index_file_scope_allocated",
+        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_allocated ON index_file_objects(scope_fingerprint, allocated_bytes DESC, id)",
+    ),
+    (
+        "idx_index_file_scope_hardlinked",
+        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_hardlinked ON index_file_objects(scope_fingerprint) WHERE nlink_known = 1 AND nlink > 1",
+    ),
+    (
+        "idx_index_file_scope_clone",
+        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_clone ON index_file_objects(scope_fingerprint, clone_id) WHERE clone_known = 1 AND (ext_flags & 64) != 0 AND clone_ref_count > 1",
+    ),
+    (
+        "idx_index_entry_object",
+        "CREATE INDEX IF NOT EXISTS idx_index_entry_object ON index_directory_entries(file_object_id)",
+    ),
+    (
+        "idx_index_entry_child",
+        "CREATE INDEX IF NOT EXISTS idx_index_entry_child ON index_directory_entries(child_dir_id)",
+    ),
+    (
+        "idx_index_agg_scope_total",
+        "CREATE INDEX IF NOT EXISTS idx_index_agg_scope_total ON index_directory_aggregates(scope_fingerprint, total_allocated DESC, dir_id)",
+    ),
+];
+
+/// Schema v2: drop redundant/unused secondary indexes from v1 databases.
+/// `idx_index_file_scope` and `idx_index_dir_scope` are covered by the
+/// leftmost scope prefix of the scope_allocated / (scope,parent,name) indexes;
+/// the remaining ones had no query referencing them.
+const SCHEMA_V2_MIGRATION: &str = r#"
+DROP INDEX IF EXISTS idx_index_dir_scope;
+DROP INDEX IF EXISTS idx_index_dir_generation;
+DROP INDEX IF EXISTS idx_index_dir_depth;
+DROP INDEX IF EXISTS idx_index_file_scope;
+DROP INDEX IF EXISTS idx_index_file_logical;
+DROP INDEX IF EXISTS idx_index_file_allocated;
+DROP INDEX IF EXISTS idx_index_file_generation;
+DROP INDEX IF EXISTS idx_index_entry_kind;
+DROP INDEX IF EXISTS idx_index_agg_total;
+DROP INDEX IF EXISTS idx_index_entry_scope_kind;
+"#;
+
+pub const RETIRED_INDEXES: &[&str] = &[
+    "idx_index_dir_scope",
+    "idx_index_dir_generation",
+    "idx_index_dir_depth",
+    "idx_index_file_scope",
+    "idx_index_file_logical",
+    "idx_index_file_allocated",
+    "idx_index_file_generation",
+    "idx_index_entry_kind",
+    "idx_index_agg_total",
+    "idx_index_entry_scope_kind",
+];
+
+pub fn drop_deferred_indexes(conn: &Connection) -> Result<(), IndexError> {
+    for (name, _) in DEFERRED_INDEXES {
+        conn.execute_batch(&format!("DROP INDEX IF EXISTS {name};"))?;
+    }
+    Ok(())
+}
+
+pub fn create_deferred_indexes(conn: &Connection) -> Result<(), IndexError> {
+    for (_, sql) in DEFERRED_INDEXES {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
+/// Create any deferred index missing from the catalog. Called on open so a
+/// crash during a bulk build (which drops them inside its transaction/setup)
+/// can never leave the database without its query indexes.
+pub fn ensure_deferred_indexes(conn: &Connection) -> Result<(), IndexError> {
+    let mut missing: Vec<&str> = Vec::new();
+    for (name, sql) in DEFERRED_INDEXES {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            missing.push(sql);
+        }
+    }
+    for sql in missing {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
 pub fn configure(conn: &Connection) -> Result<(), IndexError> {
     conn.busy_timeout(Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
+    // Modest page cache for bulk builds/queries (keeps RSS bounded).
+    conn.pragma_update(None, "cache_size", -8192i64)?;
     Ok(())
 }
 
@@ -229,7 +334,36 @@ pub fn migrate(conn: &Connection) -> Result<i64, IndexError> {
         conn.execute_batch(SCHEMA_V1)?;
         version = 1;
     }
+    if version < 2 {
+        conn.execute_batch(SCHEMA_V2_MIGRATION)?;
+        version = 2;
+    }
+    if version < 3 {
+        // Schema v3: storage_key decouples the live row key from the public
+        // scope fingerprint so a full rebuild can stream rows under a staging
+        // key and publish by a single-row switch.
+        let has_col: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(index_scopes)")?;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            let mut found = false;
+            for c in cols {
+                if c? == "storage_key" {
+                    found = true;
+                }
+            }
+            found
+        };
+        if !has_col {
+            conn.execute_batch(
+                "ALTER TABLE index_scopes ADD COLUMN storage_key TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        version = 3;
+    }
     conn.pragma_update(None, "user_version", version)?;
+    if version >= 3 {
+        ensure_deferred_indexes(conn)?;
+    }
     conn.execute(
         "INSERT INTO index_meta(key, value) VALUES('schema_version', ?1)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -238,7 +372,63 @@ pub fn migrate(conn: &Connection) -> Result<i64, IndexError> {
     Ok(version)
 }
 
+/// Startup structural check: header/schema readable and core metadata tables
+/// queryable. Constant time with respect to row count so crash recovery is not
+/// dominated by scanning a multi-GB cache database.
 pub fn integrity_ok(conn: &Connection) -> Result<bool, IndexError> {
+    let version = schema_version(conn)?;
+    if version <= 0 {
+        return Ok(true);
+    }
+    if version > SCHEMA_VERSION {
+        return Ok(false);
+    }
+    // Every required index table must exist.
+    for table in TABLES {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+    }
+    // Probe the columns the query/write paths depend on (cheap, O(1)).
+    let probes = [
+        "SELECT scope_fingerprint, storage_key, active_generation, root_dir_id, root_path FROM index_scopes LIMIT 1",
+        "SELECT id, scope_fingerprint, status, stats_json, coverage_json FROM index_generations LIMIT 1",
+        "SELECT id, scope_fingerprint, parent_id, name, identity_known, identity_hi, identity_lo FROM index_directories LIMIT 1",
+        "SELECT id, scope_fingerprint, identity_known, identity_hi, identity_lo, allocated_known, nlink_known, clone_known FROM index_file_objects LIMIT 1",
+        "SELECT id, scope_fingerprint, dir_id, name, kind, file_object_id, child_dir_id FROM index_directory_entries LIMIT 1",
+        "SELECT scope_fingerprint, dir_id, total_allocated, file_count FROM index_directory_aggregates LIMIT 1",
+        "SELECT scope_fingerprint, generation, summary_json FROM index_accounting LIMIT 1",
+    ];
+    for sql in probes {
+        match conn.query_row(sql, [], |_| Ok(())) {
+            Ok(()) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(rusqlite::Error::InvalidColumnType(..))
+            | Err(rusqlite::Error::InvalidColumnName(_)) => return Ok(false),
+            Err(e) => {
+                let text = e.to_string().to_ascii_lowercase();
+                if text.contains("no such")
+                    || text.contains("malformed")
+                    || text.contains("corrupt")
+                    || text.contains("not a database")
+                {
+                    return Ok(false);
+                }
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Exhaustive `PRAGMA quick_check` over every page.
+pub fn integrity_ok_deep(conn: &Connection) -> Result<bool, IndexError> {
     let result: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     Ok(result.eq_ignore_ascii_case("ok"))
 }

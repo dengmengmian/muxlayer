@@ -60,10 +60,24 @@ impl IndexDb {
         schema::integrity_ok(&self.conn)
     }
 
-    /// Fast integrity validation at startup. Returns `Ok(true)` when healthy;
-    /// when corrupted the caller can decide to call `reset()` (re-scan).
+    /// Startup validation. Large rebuildable indexes are checked structurally
+    /// (header, schema, meta probes) so reopening after a crash does not pay a
+    /// full multi-second page scan; deep corruption is surfaced lazily by the
+    /// SQLite query that touches the damaged page, and `verify_healthy_deep`
+    /// runs the exhaustive `PRAGMA quick_check` on demand.
     pub fn verify_healthy(&self) -> Result<bool> {
         match schema::integrity_ok(&self.conn) {
+            Ok(true) => Ok(true),
+            Ok(false) => Ok(false),
+            Err(IndexError::Sql(e)) if is_corruption(&e) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Exhaustive integrity check (`PRAGMA quick_check` over every page).
+    /// Expensive on multi-million row indexes; used by maintenance/tests.
+    pub fn verify_healthy_deep(&self) -> Result<bool> {
+        match schema::integrity_ok_deep(&self.conn) {
             Ok(true) => Ok(true),
             Ok(false) => Ok(false),
             Err(IndexError::Sql(e)) if is_corruption(&e) => Ok(false),
@@ -91,7 +105,11 @@ impl IndexDb {
 
 fn is_corruption(err: &rusqlite::Error) -> bool {
     let text = err.to_string().to_ascii_lowercase();
-    text.contains("malformed") || text.contains("not a database") || text.contains("corrupt")
+    text.contains("malformed")
+        || text.contains("not a database")
+        || text.contains("corrupt")
+        || text.contains("no such table")
+        || text.contains("no such column")
 }
 
 /// Attempt to open an index, falling back to moving aside a corrupt database

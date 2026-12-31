@@ -60,6 +60,7 @@ impl Harness {
                 cursor: None,
                 concurrency: 4,
                 exclude_paths: Vec::new(),
+                coverage_context: Default::default(),
             },
             None,
         )
@@ -78,6 +79,7 @@ impl Harness {
                 cursor: None,
                 concurrency: 4,
                 exclude_paths: Vec::new(),
+                coverage_context: Default::default(),
             },
             None,
         )
@@ -413,6 +415,7 @@ fn scenario_13_write_interrupted_rolls_back() {
             cursor: None,
             concurrency: 2,
             exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
         },
         Some(&cancel),
     );
@@ -460,6 +463,7 @@ fn scenario_15_event_loss_full_recalibration() {
             cursor: None,
             concurrency: 4,
             exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
         },
         None,
     )
@@ -604,6 +608,7 @@ fn scenario_20_cursor_unproven_full_rescan() {
             cursor: None,
             concurrency: 2,
             exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
         },
         None,
     )
