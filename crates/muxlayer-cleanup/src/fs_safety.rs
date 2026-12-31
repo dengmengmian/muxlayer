@@ -119,6 +119,11 @@ mod stub {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn cargo_lock_path(_dir: &Path) -> Option<PathBuf> {
+        None
+    }
+
     pub fn read_lock_identity(_lock_path: &Path) -> Option<FileIdentity> {
         None
     }

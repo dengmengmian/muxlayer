@@ -380,13 +380,41 @@ pub enum LockState {
     Unknown(String),
 }
 
+/// Cargo lock file names across default and split build-dir layouts.
+/// - Default layout (`target/debug`): `.cargo-lock`, `.cargo-build-lock`,
+///   `.cargo-artifact-lock` all in the same profile dir.
+/// - Cargo 1.98 split layout: build-dir profile has `.cargo-build-lock`;
+///   target-dir profile has `.cargo-lock` and `.cargo-artifact-lock`.
+pub const CARGO_LOCK_NAMES: [&str; 3] =
+    [".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock"];
+
+fn is_cargo_lock_name(name: &[u8]) -> bool {
+    CARGO_LOCK_NAMES
+        .iter()
+        .any(|candidate| candidate.as_bytes() == name)
+}
+
+/// First regular (non-symlink) Cargo lock file present in `dir`, in priority
+/// order. Returns `None` when the directory has no lock file.
+pub fn cargo_lock_path(dir: &Path) -> Option<PathBuf> {
+    for name in CARGO_LOCK_NAMES {
+        let path = dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
 fn open_lock_fd(lock_path: &Path, write: bool) -> Result<(OwnedFd, FileIdentity), FsError> {
     let norm = normalize_absolute(lock_path).map_err(|m| FsError::new("invalid_path", m))?;
     let name = norm
         .file_name()
         .ok_or_else(|| FsError::new("invalid_path", "缺少锁文件名"))?
         .to_os_string();
-    if name.as_bytes() != b".cargo-lock" {
+    if !is_cargo_lock_name(name.as_bytes()) {
         return Err(FsError::new("invalid_path", "不是 Cargo 构建锁文件"));
     }
     let parent = norm
@@ -424,8 +452,9 @@ fn is_busy(err: Errno) -> bool {
     err == Errno::WOULDBLOCK || err == Errno::AGAIN
 }
 
-/// Non-destructive lock state probe. A missing or unreadable `.cargo-lock`
-/// is always `Unknown` — never "idle".
+/// Non-destructive lock state probe over every Cargo lock file present in
+/// `profile_dir`. Any held lock means `Building`; no lock file at all (or an
+/// unreadable one) is `Unknown` — never "idle".
 pub fn probe_lock(profile_dir: &Path) -> LockState {
     match probe_lock_inner(profile_dir) {
         Ok(state) => state,
@@ -434,21 +463,39 @@ pub fn probe_lock(profile_dir: &Path) -> LockState {
 }
 
 fn probe_lock_inner(profile_dir: &Path) -> Result<LockState, FsError> {
-    let lock_path = profile_dir.join(".cargo-lock");
-    let (fd, identity) = match open_lock_fd(&lock_path, false) {
-        Ok(v) => v,
-        Err(e) if e.kind == "not_found" || e.kind == "not_directory" || e.kind == "symlink" => {
-            return Ok(LockState::Unknown("未找到可读取的 Cargo 构建锁".into()));
+    let mut first_identity: Option<FileIdentity> = None;
+    let mut saw_lock = false;
+    for name in CARGO_LOCK_NAMES {
+        let lock_path = profile_dir.join(name);
+        let (fd, identity) = match open_lock_fd(&lock_path, false) {
+            Ok(v) => v,
+            Err(e)
+                if e.kind == "not_found" || e.kind == "not_directory" =>
+            {
+                continue;
+            }
+            Err(e) if e.kind == "symlink" => {
+                return Ok(LockState::Unknown(format!(
+                    "Cargo 构建锁路径是符号链接（{name}）"
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+        saw_lock = true;
+        if first_identity.is_none() {
+            first_identity = Some(identity);
         }
-        Err(e) => return Err(e),
-    };
-    match try_lock_exclusive(&fd) {
-        Ok(()) => {
-            let _ = fs::flock(&fd, FlockOperation::Unlock);
-            Ok(LockState::Idle(identity))
+        match try_lock_exclusive(&fd) {
+            Ok(()) => {
+                let _ = fs::flock(&fd, FlockOperation::Unlock);
+            }
+            Err(e) if is_busy(e) => return Ok(LockState::Building),
+            Err(e) => return Ok(LockState::Unknown(format!("无法检测构建锁: {e}"))),
         }
-        Err(e) if is_busy(e) => Ok(LockState::Building),
-        Err(e) => Ok(LockState::Unknown(format!("无法检测构建锁: {e}"))),
+    }
+    match first_identity {
+        Some(identity) if saw_lock => Ok(LockState::Idle(identity)),
+        _ => Ok(LockState::Unknown("未找到可读取的 Cargo 构建锁".into())),
     }
 }
 

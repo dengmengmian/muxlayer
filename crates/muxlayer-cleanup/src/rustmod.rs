@@ -19,7 +19,8 @@ use std::time::Duration;
 use crate::accounting::{stat_file, summarize_dir, SizeSummary};
 use crate::ecosystem::asset_stable_id;
 use crate::fs_safety::{
-    is_valid_crate_unit_name, is_valid_session_name, probe_lock, unit_snapshot, LockState,
+    cargo_lock_path, is_valid_crate_unit_name, is_valid_session_name, probe_lock, unit_snapshot,
+    LockState,
 };
 use crate::platform::{meta_dev, meta_ino, meta_mtime_ms, os_bytes};
 use crate::proc::{run_command_cancellable, CmdOutput};
@@ -1049,10 +1050,14 @@ struct ProfileDir {
 }
 
 fn has_lock(dir: &Path) -> bool {
-    match fs::symlink_metadata(dir.join(".cargo-lock")) {
-        Ok(meta) => meta.file_type().is_file(),
-        Err(_) => false,
-    }
+    cargo_lock_path(dir).is_some()
+}
+
+/// Path of the Cargo lock file for a profile dir. Falls back to `.cargo-lock`
+/// only for display; callers already failed the state check when no lock
+/// exists.
+fn lock_path_for(dir: &Path) -> PathBuf {
+    cargo_lock_path(dir).unwrap_or_else(|| dir.join(".cargo-lock"))
 }
 
 fn has_markers(dir: &Path) -> bool {
@@ -1405,11 +1410,11 @@ pub fn analyze_rust(
             dir: display_path(&p.build_profile),
             label: p.label.clone(),
             triple: p.triple.clone(),
-            lock_path: display_path(&p.build_profile.join(".cargo-lock")),
+            lock_path: display_path(&lock_path_for(&p.build_profile)),
             target_lock_path: if same_dir {
                 None
             } else {
-                Some(display_path(&p.target_profile.join(".cargo-lock")))
+                Some(display_path(&lock_path_for(&p.target_profile)))
             },
             build_state: profile_state,
             build_state_reasons: profile_reasons.clone(),
@@ -1679,10 +1684,9 @@ pub fn analyze_rust(
                                                 } else {
                                                     target_identity.clone().map(|tid| {
                                                         LockSnapshot {
-                                                            path: display_path(
-                                                                &p.target_profile
-                                                                    .join(".cargo-lock"),
-                                                            ),
+                                                            path: display_path(&lock_path_for(
+                                                                &p.target_profile,
+                                                            )),
                                                             identity: tid,
                                                         }
                                                     })
@@ -1745,7 +1749,7 @@ pub fn analyze_rust(
                                                     snapshot: snapshot.clone(),
                                                     lock: LockSnapshot {
                                                         path: display_path(
-                                                            &p.build_profile.join(".cargo-lock"),
+                                                            &lock_path_for(&p.build_profile),
                                                         ),
                                                         identity: build_id.clone(),
                                                     },
@@ -2179,14 +2183,14 @@ pub fn analyze_rust(
                                 .to_string(),
                             evidence,
                             lock: build_identity.clone().map(|id| LockSnapshot {
-                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                path: display_path(&lock_path_for(&p.build_profile)),
                                 identity: id,
                             }),
                             target_lock: if same_dir {
                                 None
                             } else {
                                 target_identity.clone().map(|id| LockSnapshot {
-                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    path: display_path(&lock_path_for(&p.target_profile)),
                                     identity: id,
                                 })
                             },
@@ -2287,14 +2291,14 @@ pub fn analyze_rust(
                                     .to_string(),
                             evidence,
                             lock: build_identity.clone().map(|id| LockSnapshot {
-                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                path: display_path(&lock_path_for(&p.build_profile)),
                                 identity: id,
                             }),
                             target_lock: if same_dir {
                                 None
                             } else {
                                 target_identity.clone().map(|id| LockSnapshot {
-                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    path: display_path(&lock_path_for(&p.target_profile)),
                                     identity: id,
                                 })
                             },
