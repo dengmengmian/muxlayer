@@ -7353,14 +7353,15 @@ mod tests {
             let done = terminal(&s, &submission.task_id).await;
             assert_eq!(done.state, TaskState::Completed);
         }
-        let state = s.inner.state.lock().unwrap();
-        assert!(state.evicted_tasks);
-        assert!(
-            !state.tasks.contains_key(&first_task),
-            "terminal task with only a native-steer record must be evictable"
-        );
-        assert!(!state.controls.contains_key("ctrl-steer-1"));
-        drop(state);
+        {
+            let state = s.inner.state.lock().unwrap();
+            assert!(state.evicted_tasks);
+            assert!(
+                !state.tasks.contains_key(&first_task),
+                "terminal task with only a native-steer record must be evictable"
+            );
+            assert!(!state.controls.contains_key("ctrl-steer-1"));
+        }
         s.shutdown().await.unwrap();
     }
 }
