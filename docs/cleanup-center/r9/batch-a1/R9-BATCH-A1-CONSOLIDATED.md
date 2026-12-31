@@ -151,7 +151,14 @@ RELEASE = NOT_EXECUTED
 
 ## 7. 独立复审
 
-见 `22-independent-review.md`（独立子代理复审发现与修复/复验记录）。
+独立子代理对最终工作区做了代码级只读复审，确认 1 项 P0、4 项 P1、6 项 P2、1 项 P3 及 4 项疑问，主要问题与处理：
+
+- **P0 Windows watcher 连续性**：重写 `WindowsChangeWatcher`（USN 从 tracked cursor 实际读取才推进；RDCW 无事件但 USN 有记录 → lost；重启验证 cursor 且无未读记录才算 resumed；USN 不可用 `continuity_guaranteed=false` 强制全量；平台化 journal_kind）。本机无法编译/运行 Windows，保留 PARTIAL。
+- **P1 staging 后增量 scope key**：根身份校验改用 data_scope；`table_exists_dir` 改传公开 fingerprint。新增 staging 重建后根替换必须全量重扫的测试。
+- **P1 partial 语义**：无变化快速路径与增量不可读目录均不再返回 completed（coverage 传播 partial）。
+- **P1 dev_roots**：协调器传入 resolved 时统一范围/排除优先于遗留 dev_roots。
+- **P2**：孤儿公开键/嵌套 scope/inactive scope 清理；健康检查强化 + 缺失索引打开自愈 + 可恢复 schema 错误；`coverage_json` 实测字段优先；metrics 文件/条目口径修正；watcher 失败重试；single-flight 锁内占位；staging key 加 PID/纳秒；测试空转修正。
+- 复验：muxlayer-index **46 passed**（4 unit + 24 incremental + 18 integration），Tauri unified **5 passed**，cleanup **228 passed**，前端 tsc + 相关 35 passed（全量 82 files/1143 早先通过）。完整逐项见 `22-independent-review.md` 与 `21-issue-register.md`（R9-051～058）。
 
 ## 8. 后续 Batch A.2 / B 输入
 
@@ -167,6 +174,7 @@ RELEASE = NOT_EXECUTED
 - Branch: `cleanup-engine-r9`
 - Initial HEAD / Tree: `d3bcf74724a908de9417da511b1a8c757d960637` / `403b0252de5fbd725050ae3b1d55b5877fc57c11`
 - Main Before / After: `4fba70c29c27c1b476a95e11fd196b1e4e165f02` / 未变
-- Final HEAD / Tree / Commits / Working Tree: 见提交后最终记录（`25-cleanup-ledger.md` 同步）
+- Code candidate HEAD / Tree: `f1709f55645a2d5186792cb32924146183ad8de6` / `8edb316f32b9f777200f6272e34ab21d9ce24688`
+- Commits: `6999705`（index 存储/恢复）、`2c60f6d`（协调器/前端/平台脚本）、`f1709f5`（文档/证据）、docs addendum（复审记录与本台账，不改变代码 tree）
 - Temporary Worktrees: 无
-- Remaining Temporary Resources: 无（清理后记录）
+- Remaining Temporary Resources: 无（`25-cleanup-ledger.md`）
