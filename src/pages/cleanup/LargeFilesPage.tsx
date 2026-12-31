@@ -1,15 +1,31 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
-  Eye,
+  Download,
+  FileArchive,
+  FileImage,
   FileSearch,
-  RefreshCw,
+  FileText,
+  Film,
+  Music,
+  Package,
   ShieldOff,
 } from "lucide-react";
-import { Button, Notice, Tag } from "@/components/ui";
-import { ScanScopeSelector } from "@/components/cleanup/ScanScopeSelector";
-import { CoverageCard } from "@/components/cleanup/CoverageCard";
+import { Button } from "@/components/ui";
+import {
+  CleanupPageShell,
+  EmptyState,
+  IconBadge,
+  PageHeader,
+  ScanStrip,
+  ScanningView,
+  SearchInput,
+  SelectionBar,
+  SummaryBar,
+  Toolbar,
+  type CleanupTone,
+} from "@/components/cleanup/r8";
 import { Checkbox } from "@/components/cleanup/Bits";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
@@ -19,12 +35,26 @@ import {
   formatDateTime,
   localizeBackendText,
 } from "@/lib/cleanupFormat";
-import { fileTypeKey, largeTagKey } from "@/lib/cleanupR3Format";
+import { fileTypeKey } from "@/lib/cleanupR3Format";
 import { useI18n } from "@/lib/i18n";
 import { useCleanupDisk } from "@/store/cleanupDisk";
-import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import type { LargeFile, LargeQuery } from "@/types/cleanupR3";
+
+const TYPE_ICON: Record<string, { icon: typeof FileText; tone: CleanupTone }> =
+  {
+    video: { icon: Film, tone: "violet" },
+    images: { icon: FileImage, tone: "green" },
+    audio: { icon: Music, tone: "violet" },
+    archives: { icon: FileArchive, tone: "amber" },
+    installers: { icon: Download, tone: "blue" },
+    documents: { icon: FileText, tone: "blue" },
+    disk_images: { icon: Package, tone: "amber" },
+    databases: { icon: Package, tone: "amber" },
+    dev: { icon: FileSearch, tone: "neutral" },
+  };
+
+const SIZE_PRESETS_MB = [100, 500, 1024, 5120];
 
 export function LargeFilesPage() {
   const { t, locale } = useI18n();
@@ -32,7 +62,6 @@ export function LargeFilesPage() {
   const loading = useCleanupDisk((s) => s.largeLoading);
   const error = useCleanupDisk((s) => s.largeError);
   const scanning = useCleanupDisk((s) => s.largeScanning);
-  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
   const query = useCleanupDisk((s) => s.largeQuery);
   const selected = useCleanupDisk((s) => s.largeSelected);
   const selectedBytes = useCleanupDisk((s) => s.largeSelectedBytes);
@@ -41,41 +70,26 @@ export function LargeFilesPage() {
   const cancelScan = useCleanupDisk((s) => s.cancelLargeScan);
   const setQuery = useCleanupDisk((s) => s.setLargeQuery);
   const toggle = useCleanupDisk((s) => s.toggleLarge);
-  const selectAll = useCleanupDisk((s) => s.selectAllLarge);
+  const setPageSelection = useCleanupDisk((s) => s.setLargeSelection);
   const clearSel = useCleanupDisk((s) => s.clearLargeSelection);
   const createPlan = useCleanupDisk((s) => s.createLargePlan);
   const addExclusion = useCleanupDisk((s) => s.addLargeExclusion);
-  const scanScope = useCleanupDisk((s) => s.scanScope);
-  const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
-  const loadScope = useCleanupDisk((s) => s.loadScope);
-  const settings = useCleanup((s) => s.settings);
   const planBusy = useCleanupR3((s) => s.filePlanBusy);
   const planError = useCleanupR3((s) => s.filePlanError);
   const clearPlanError = useCleanupR3((s) => s.clearFilePlanError);
-  const [minMb, setMinMb] = useState<string>("");
-  const [customMode, setCustomMode] = useState(false);
-  const scopeReady =
-    scopeLoaded &&
-    (scanScope.kind !== "directories" || scanScope.directories.length > 0) &&
-    (scanScope.kind !== "volumes" || scanScope.volumes.length > 0);
   const [qText, setQText] = useState(query.query ?? "");
-  const [timeSel, setTimeSel] = useState<string>(() => {
-    if (!query.modifiedAfterMs) return "all";
-    const days = (Date.now() - query.modifiedAfterMs) / 86_400_000;
-    for (const d of [7, 30, 90, 365]) {
-      if (Math.abs(days - d) < 0.5) return String(d);
-    }
-    return "all";
-  });
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     clearPlanError();
-    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
-    void loadView(query);
+    void loadView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    if (!scanning) setCancelRequested(false);
+  }, [scanning]);
   useEffect(
     () => () => {
       if (debounce.current) clearTimeout(debounce.current);
@@ -83,48 +97,52 @@ export function LargeFilesPage() {
     []
   );
 
-  const items = view?.query.items ?? [];
-  const selectedIds = [...selected];
-  const totalPages = view
-    ? Math.max(1, Math.ceil(view.query.total / view.query.limit))
-    : 1;
-  const page = view ? Math.floor(view.query.offset / view.query.limit) + 1 : 1;
-  const selectableOnPage = items
-    .filter((f) => f.selectable && !f.protected)
-    .map((f) => f.id);
-  const allPageSelected =
-    selectableOnPage.length > 0 &&
-    selectableOnPage.every((id) => selected.has(id));
+  const items = useMemo(() => view?.query.items ?? [], [view]);
+  const loaded = view?.loaded === true;
+  const total = view?.query.total ?? 0;
+  const limit = view?.query.limit ?? 200;
+  const offset = view?.query.offset ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.floor(offset / limit) + 1;
 
-  const applyQuery = (patch: Partial<LargeQuery>) => {
+  const pageSelectable = useMemo(
+    () => items.filter((f) => f.selectable && !f.protected).map((f) => f.id),
+    [items]
+  );
+  const pageSelectedCount = pageSelectable.filter((id) =>
+    selected.has(id)
+  ).length;
+  const allPageSelected =
+    pageSelectable.length > 0 && pageSelectedCount === pageSelectable.length;
+  const selectedVisible = items.filter((f) => selected.has(f.id)).length;
+  const hiddenSelected = Math.max(0, selected.size - selectedVisible);
+
+  const applyFilter = (patch: Partial<LargeQuery>) => {
     void setQuery({ ...patch, offset: 0 });
+  };
+
+  const goToOffset = (nextOffset: number) => {
+    // Pagination must keep the caller's offset (BUG-01: it used to be reset).
+    void setQuery({ offset: Math.max(0, nextOffset) });
   };
 
   const onSearchChange = (value: string) => {
     setQText(value);
     if (debounce.current) clearTimeout(debounce.current);
     debounce.current = setTimeout(
-      () => applyQuery({ query: value || undefined }),
-      80
+      () => applyFilter({ query: value || undefined }),
+      160
     );
   };
 
-  const doScan = (overrideMin?: number | null) => {
-    if (overrideMin === undefined && customMode && minMb.trim() === "") {
-      toast("error", t("cleanup.large.invalidThreshold"));
-      return;
-    }
-    const mb =
-      overrideMin !== undefined
-        ? overrideMin
-        : minMb === ""
-          ? null
-          : Number(minMb);
-    if (mb !== null && (!Number.isFinite(mb) || mb < 1 || mb > 102400)) {
-      toast("error", t("cleanup.large.invalidThreshold"));
-      return;
-    }
-    void startScan(mb);
+  const doScan = () => {
+    setCancelRequested(false);
+    void startScan(null);
+  };
+
+  const doCancel = () => {
+    setCancelRequested(true);
+    void cancelScan();
   };
 
   const reveal = (path: string) => {
@@ -133,97 +151,107 @@ export function LargeFilesPage() {
       .catch(() => toast("error", t("cleanup.smart.revealFailed")));
   };
 
+  const thresholdValue = useMemo(() => {
+    if (query.minSizeBytes === undefined) return "default";
+    const mb = Math.round(query.minSizeBytes / (1024 * 1024));
+    return String(mb);
+  }, [query.minSizeBytes]);
+
   const renderRow = (f: LargeFile) => {
     const canCheck = f.selectable && !f.protected;
     const open = expanded === f.id;
+    const meta = TYPE_ICON[f.fileType] ?? {
+      icon: FileText,
+      tone: "neutral" as CleanupTone,
+    };
     return (
-      <li key={f.id} className="px-3 py-2">
-        <div className="flex items-start gap-2">
-          <div className="mt-0.5">
-            <Checkbox
-              checked={selected.has(f.id) && canCheck}
-              disabled={!canCheck}
-              label={f.name}
-              onChange={(c) => toggle(f.id, c)}
-            />
+      <li key={f.id}>
+        <div className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 hover:bg-hover">
+          <Checkbox
+            checked={selected.has(f.id) && canCheck}
+            disabled={!canCheck || view?.stale}
+            label={f.name}
+            onChange={(c) => toggle(f.id, c)}
+          />
+          <IconBadge
+            icon={meta.icon}
+            tone={meta.tone}
+            className="!size-8 !rounded-lg"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="truncate text-[13px] font-semibold"
+                title={f.name}
+              >
+                {f.name}
+              </span>
+              {f.protected ? (
+                <span className="flex-none text-[11px] text-warning">
+                  {t("cleanup.r8.large.protected")}
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-0.5 truncate text-[11px] text-text-secondary">
+              {f.dir}
+            </div>
+          </div>
+          <div className="cleanup-num hidden w-[100px] text-xs text-text-secondary sm:block">
+            {formatDateTime(f.mtimeMs, locale)}
+          </div>
+          <div className="cleanup-num w-[84px] text-[13px] font-semibold">
+            {formatBytes(f.sizeBytes)}
           </div>
           <button
             type="button"
-            className="min-w-0 flex-1 text-left"
+            className="flex size-7 flex-none items-center justify-center rounded-md text-text-muted hover:bg-hover hover:text-text-primary"
+            aria-label={t("cleanup.r8.details")}
+            aria-expanded={open}
             onClick={() => setExpanded(open ? null : f.id)}
           >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="truncate text-[13px] font-medium" title={f.name}>
-                {f.name}
-              </span>
-              <Tag tone="neutral">{t(fileTypeKey(f.fileType), f.fileType)}</Tag>
-              {f.protected && (
-                <Tag tone="bad">{t("cleanup.large.protectedTag")}</Tag>
-              )}
-              {f.warningTags
-                .map((tag) => localizeBackendText(tag, locale))
-                .map((tag) => (
-                  <Tag key={tag} tone="warn">
-                    {t(largeTagKey(tag), tag)}
-                  </Tag>
-                ))}
-            </div>
-            <div
-              className="truncate font-mono text-[11px] text-text-muted"
-              title={f.path}
-            >
-              {f.dir}
-            </div>
-            {f.protected && f.protectedReasons.length > 0 && (
-              <div className="mt-0.5 text-[11px] text-warning">
-                {localizeBackendText(f.protectedReasons.join(" · "), locale)}
-              </div>
+            {open ? (
+              <ChevronDown className="size-4" />
+            ) : (
+              <ChevronRight className="size-4" />
             )}
           </button>
-          <div className="flex flex-none items-center gap-2 text-right">
-            <div>
-              <div className="text-xs font-semibold tabular-nums">
-                {formatBytes(f.sizeBytes)}
-              </div>
-              <div className="text-[11px] tabular-nums text-text-muted">
-                {f.logicalBytes !== f.sizeBytes
-                  ? t("cleanup.large.logicalShort", {
-                      size: formatBytes(f.logicalBytes),
-                    })
-                  : formatDateTime(f.mtimeMs, locale)}
-              </div>
-            </div>
-            <Button
-              kind="ghost"
-              className="h-6 px-1.5"
-              onClick={() => setExpanded(open ? null : f.id)}
-              aria-label={t("cleanup.smart.details")}
-            >
-              {open ? (
-                <ChevronDown className="size-3.5" />
-              ) : (
-                <ChevronRight className="size-3.5" />
-              )}
-            </Button>
-          </div>
         </div>
-        {open && (
-          <div className="mt-1.5 ml-6 rounded-md bg-card-secondary px-2.5 py-1.5 text-[11px] text-text-secondary">
-            <div className="truncate font-mono" title={f.path}>
-              {f.path}
+        {open ? (
+          <div className="border-b border-border bg-card-secondary px-4 py-2.5 text-[11px] text-text-secondary">
+            <div className="break-all font-mono text-text-muted">{f.path}</div>
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              <span>
+                {t("cleanup.large.detailMeta", {
+                  alloc: formatBytes(f.sizeBytes),
+                  logical: formatBytes(f.logicalBytes),
+                  time: formatDateTime(f.mtimeMs, locale),
+                  links: f.nlink,
+                })}
+              </span>
             </div>
-            <div className="mt-0.5 tabular-nums">
-              {t("cleanup.large.detailMeta", {
-                alloc: formatBytes(f.sizeBytes),
-                logical: formatBytes(f.logicalBytes),
-                time: formatDateTime(f.mtimeMs, locale),
-                links: f.nlink,
-              })}
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {f.protected && f.protectedReasons.length > 0 ? (
+              <div className="mt-1 text-warning">
+                {localizeBackendText(f.protectedReasons.join(" · "), locale)}
+              </div>
+            ) : null}
+            {f.warningTags.length > 0 ? (
+              <div className="mt-1 text-warning">
+                {f.warningTags
+                  .map((tag) => localizeBackendText(tag, locale))
+                  .join(" · ")}
+              </div>
+            ) : null}
+            <div className="mt-2 flex flex-wrap gap-1.5">
               <Button
                 kind="default"
-                className="h-6 px-2 text-[11px]"
+                className="!h-7 !px-2.5 !text-[11px]"
+                onClick={() => reveal(f.path)}
+              >
+                {t("cleanup.r8.reveal")}
+              </Button>
+              <Button
+                kind="default"
+                className="!h-7 !px-2.5 !text-[11px]"
                 onClick={() =>
                   void cleanupR3Api
                     .openPath(f.path)
@@ -234,28 +262,7 @@ export function LargeFilesPage() {
               </Button>
               <Button
                 kind="default"
-                className="h-6 px-2 text-[11px]"
-                onClick={() => reveal(f.path)}
-              >
-                <Eye className="size-3" />
-                {t("cleanup.apps.reveal")}
-              </Button>
-              <Button
-                kind="ghost"
-                className="h-6 px-2 text-[11px]"
-                onClick={() =>
-                  void cleanupR3Api
-                    .quicklook(f.path)
-                    .catch(() =>
-                      toast("error", t("cleanup.large.quicklookFailed"))
-                    )
-                }
-              >
-                {t("cleanup.large.quicklook")}
-              </Button>
-              <Button
-                kind="ghost"
-                className="h-6 px-2 text-[11px]"
+                className="!h-7 !px-2.5 !text-[11px]"
                 onClick={() => {
                   void navigator.clipboard
                     .writeText(f.path)
@@ -267,441 +274,322 @@ export function LargeFilesPage() {
               </Button>
               <Button
                 kind="ghost"
-                className="h-6 px-2 text-[11px]"
+                className="!h-7 !px-2.5 !text-[11px]"
                 onClick={() => {
                   void addExclusion(f.path).then((ok) => {
-                    if (ok) toast("success", t("cleanup.large.excluded"));
+                    if (ok) toast("success", t("cleanup.r8.large.excluded"));
                   });
                 }}
               >
-                <ShieldOff className="size-3" />
-                {t("cleanup.large.exclude")}
+                <ShieldOff className="size-3" aria-hidden />
+                {t("cleanup.r8.large.exclude")}
               </Button>
             </div>
-            <div className="mt-1 text-text-muted">
-              {t("cleanup.large.rowSafetyHint")}
-            </div>
           </div>
-        )}
+        ) : null}
       </li>
     );
   };
 
+  const headerActions =
+    loaded || scanning ? (
+      <Button kind="default" disabled={scanning} onClick={doScan}>
+        {t("cleanup.r8.rescan")}
+      </Button>
+    ) : undefined;
+
+  if (scanning && !loaded) {
+    return (
+      <CleanupPageShell>
+        <PageHeader title={t("cleanup.r8.large.title")} />
+        <ScanningView
+          title={t("cleanup.r8.scanMacTitle")}
+          phase={t("cleanup.r8.scanPhaseLarge")}
+          detail={t("cleanup.large.scanning", {
+            scanned: (view?.job.scanned ?? 0).toLocaleString(),
+            matched: view?.job.matched ?? 0,
+          })}
+          cancelLabel={t("cleanup.r8.stop")}
+          cancellingLabel={t("cleanup.r8.stopping")}
+          cancelRequested={cancelRequested}
+          onCancel={doCancel}
+          footnote={t("cleanup.r8.scanFootNote")}
+        />
+      </CleanupPageShell>
+    );
+  }
+
+  if (!loaded && !scanning) {
+    return (
+      <CleanupPageShell>
+        <PageHeader
+          title={t("cleanup.r8.large.title")}
+          actions={headerActions}
+        />
+        {error ? (
+          <div className="cleanup-notice" role="alert">
+            {localizeBackendText(error, locale)}
+          </div>
+        ) : null}
+        <EmptyState
+          icon={FileSearch}
+          title={t("cleanup.r8.large.title")}
+          description={t("cleanup.r8.large.emptyDesc")}
+          actionLabel={t("cleanup.r8.scan")}
+          onAction={doScan}
+          busy={loading}
+          footnote={t("cleanup.r8.scanDefaultHint")}
+        />
+      </CleanupPageShell>
+    );
+  }
+
+  const notFreed = t("cleanup.r8.large.selectedHint");
+
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-5">
-      <div className="mx-auto max-w-[1320px] pb-8 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-[17px] font-semibold">
-              {t("cleanup.large.title")}
-            </h2>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {t("cleanup.large.subtitle")}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {scanning && (
-              <Button kind="default" onClick={() => void cancelScan()}>
-                {t("cleanup.scan_cancel")}
-              </Button>
-            )}
-            <Button
-              kind="primary"
-              busy={scanning}
-              disabled={!scopeReady || scopeRefreshing}
-              onClick={() => doScan()}
-            >
-              <RefreshCw className="size-3.5" />
-              {view?.loaded
-                ? t("cleanup.large.rescan")
-                : t("cleanup.large.scan")}
-            </Button>
-          </div>
+    <CleanupPageShell
+      footer={
+        loaded ? (
+          <SelectionBar
+            selectedText={t("cleanup.r8.selected", {
+              n: selected.size,
+              size: formatBytes(selectedBytes),
+            })}
+            hint={
+              hiddenSelected > 0
+                ? `${t("cleanup.r8.hiddenSelected", {
+                    n: hiddenSelected,
+                  })} · ${notFreed}`
+                : notFreed
+            }
+            onClear={clearSel}
+            clearLabel={t("cleanup.r8.clearSelection")}
+            actionLabel={t("cleanup.r8.cleanSelected")}
+            onAction={() => void createPlan()}
+            busy={planBusy}
+            disabled={selected.size === 0 || view?.stale === true}
+          />
+        ) : undefined
+      }
+    >
+      <PageHeader title={t("cleanup.r8.large.title")} actions={headerActions} />
+
+      {error ? (
+        <div className="cleanup-notice" role="alert">
+          {localizeBackendText(error, locale)}
         </div>
+      ) : null}
+      {planError ? (
+        <div className="cleanup-notice" role="alert">
+          {t(`cleanup.error.${planError.code}`, "") ||
+            localizeBackendText(planError.message, locale)}
+        </div>
+      ) : null}
 
-        {error && (
-          <div className="mt-3">
-            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
-          </div>
-        )}
-        {planError && (
-          <div className="mt-3">
-            <Notice tone="bad">
-              {(() => {
-                const title = t(`cleanup.error.${planError.code}`, "");
-                const detail = localizeBackendText(planError.message, locale);
-                if (!title) return detail;
-                if (!detail || detail === title) return title;
-                return `${title}: ${detail}`;
-              })()}
-            </Notice>
-          </div>
-        )}
+      {scanning ? (
+        <ScanStrip
+          text={t("cleanup.r8.scanPhaseLarge")}
+          detail={t("cleanup.large.scanning", {
+            scanned: (view?.job.scanned ?? 0).toLocaleString(),
+            matched: view?.job.matched ?? 0,
+          })}
+          cancelLabel={t("cleanup.r8.stop")}
+          cancellingLabel={t("cleanup.r8.stopping")}
+          cancelRequested={cancelRequested}
+          onCancel={doCancel}
+        />
+      ) : null}
 
-        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
-
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-          <span className="text-xs font-semibold text-text-secondary">
-            {t("cleanup.large.threshold")}
-          </span>
-          <select
-            aria-label={t("cleanup.large.threshold")}
-            value={customMode ? "custom" : minMb}
+      {view?.stale ? (
+        <div className="cleanup-notice items-center" role="status">
+          <span className="flex-1">{t("cleanup.large.staleBanner")}</span>
+          <Button
+            kind="default"
+            className="!h-7"
             disabled={scanning}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "custom") {
-                setCustomMode(true);
-                setMinMb("");
-              } else {
-                setCustomMode(false);
-                setMinMb(v);
-              }
-            }}
-            className="h-8 rounded-md border border-border bg-bg px-2 text-xs"
+            onClick={doScan}
           >
-            <option value="">
-              {t("cleanup.large.thresholdFollow", {
-                mb: settings?.largeFileThresholdMb ?? 100,
-              })}
-            </option>
-            {(
-              view?.sizePresets ?? [
-                10 * 1024 * 1024,
-                50 * 1024 * 1024,
-                100 * 1024 * 1024,
-                500 * 1024 * 1024,
-                1024 * 1024 * 1024,
-                5 * 1024 * 1024 * 1024,
-                10 * 1024 * 1024 * 1024,
-              ]
-            ).map((p) => (
-              <option key={p} value={String(Math.round(p / 1048576))}>
-                {formatBytes(p)}
+            {t("cleanup.r8.rescan")}
+          </Button>
+        </div>
+      ) : null}
+      {view?.cancelled ? (
+        <div className="cleanup-notice" role="status">
+          {t("cleanup.large.cancelledBanner")}
+        </div>
+      ) : null}
+      {(view?.warnings.length ?? 0) > 0 ||
+      (view?.invalidRoots.length ?? 0) > 0 ? (
+        <div className="cleanup-notice" role="status">
+          {localizeBackendText(
+            view?.warnings[0] ?? view?.invalidRoots[0] ?? "",
+            locale
+          )}
+          {(view?.warnings.length ?? 0) > 1
+            ? ` (+${(view?.warnings.length ?? 0) - 1})`
+            : ""}
+        </div>
+      ) : null}
+
+      {view && loaded ? (
+        <>
+          <SummaryBar
+            main={formatBytes(view.query.allTotalBytes)}
+            label={t("cleanup.r8.large.summaryLabel")}
+            parts={[
+              {
+                value: String(view.totalFound),
+                label: t("cleanup.r8.smart.itemsLabel"),
+              },
+              {
+                value: String(view.query.total),
+                label: t("cleanup.r8.dev.colCleanable"),
+              },
+            ]}
+            icon={FileSearch}
+            tone="amber"
+          />
+
+          <Toolbar>
+            <SearchInput
+              value={qText}
+              onChange={onSearchChange}
+              placeholder={t("cleanup.r8.searchName")}
+            />
+            <select
+              className="cleanup-select"
+              aria-label={t("cleanup.r8.large.thresholdAll")}
+              value={thresholdValue}
+              onChange={(e) => {
+                const v = e.target.value;
+                applyFilter({
+                  minSizeBytes:
+                    v === "default" ? undefined : Number(v) * 1024 * 1024,
+                });
+              }}
+            >
+              <option value="default">
+                {t("cleanup.r8.large.defaultThreshold", {
+                  size: formatBytes(view.minSizeBytes),
+                })}
               </option>
-            ))}
-            <option value="custom">
-              {t("cleanup.large.thresholdCustomOption")}
-            </option>
-          </select>
-          {customMode && (
+              {SIZE_PRESETS_MB.map((mb) => (
+                <option key={mb} value={String(mb)}>
+                  {t("cleanup.r8.large.thresholdAbove", {
+                    size: formatBytes(mb * 1024 * 1024),
+                  })}
+                </option>
+              ))}
+            </select>
+            <select
+              className="cleanup-select"
+              aria-label={t("cleanup.large.typeFilter")}
+              value={query.typeFilter ?? "all"}
+              onChange={(e) =>
+                applyFilter({
+                  typeFilter:
+                    e.target.value === "all" ? undefined : e.target.value,
+                })
+              }
+            >
+              <option value="all">{t("cleanup.large.allTypes")}</option>
+              {view.typeKeys.map((k) => (
+                <option key={k} value={k}>
+                  {t(fileTypeKey(k), k)}
+                </option>
+              ))}
+            </select>
+            <select
+              className="cleanup-select"
+              aria-label={t("cleanup.r8.sortSize")}
+              value={query.sort ?? "size_desc"}
+              onChange={(e) => applyFilter({ sort: e.target.value })}
+            >
+              <option value="size_desc">
+                {t("cleanup.r8.large.sortSizeDesc")}
+              </option>
+              <option value="size_asc">
+                {t("cleanup.r8.large.sortSizeAsc")}
+              </option>
+              <option value="mtime_desc">
+                {t("cleanup.r8.large.sortRecent")}
+              </option>
+              <option value="name">{t("cleanup.r8.large.sortName")}</option>
+            </select>
+            <Button
+              kind="ghost"
+              disabled={pageSelectable.length === 0}
+              onClick={() => setPageSelection(pageSelectable, !allPageSelected)}
+            >
+              {allPageSelected
+                ? t("cleanup.r8.clearSelection")
+                : t("cleanup.r8.large.selectPage")}
+            </Button>
+          </Toolbar>
+
+          {loading && items.length === 0 ? (
+            <div className="cleanup-panel flex items-center gap-2 px-4 py-8 text-sm text-text-secondary">
+              <span className="spinner" aria-hidden />
+              {t("cleanup.large.loading")}
+            </div>
+          ) : items.length === 0 ? (
+            <div className="cleanup-panel px-6 py-12 text-center">
+              <div className="text-sm font-medium">
+                {view.totalFound === 0
+                  ? t("cleanup.large.emptyTitle")
+                  : t("cleanup.r8.large.noResults")}
+              </div>
+            </div>
+          ) : (
             <>
-              <input
-                type="number"
-                min={1}
-                max={102400}
-                value={minMb}
-                onChange={(e) => setMinMb(e.target.value)}
-                aria-label={t("cleanup.large.thresholdCustom")}
-                className="h-8 w-20 rounded-md border border-border bg-bg px-1.5 text-xs tabular-nums"
-              />
-              <span className="text-xs text-text-secondary">MB</span>
+              <div className="cleanup-panel">
+                <div className="flex items-center gap-3 border-b border-border bg-card-secondary px-4 py-2 text-[11px] text-text-muted">
+                  <span className="w-[15px]" />
+                  <span className="w-[35px]" />
+                  <span className="min-w-0 flex-1">
+                    {t("cleanup.r8.large.colFile")}
+                  </span>
+                  <span className="hidden w-[100px] text-right sm:block">
+                    {t("cleanup.r8.large.colModified")}
+                  </span>
+                  <span className="w-[84px] text-right">
+                    {t("cleanup.r8.large.colSize")}
+                  </span>
+                  <span className="w-7" />
+                </div>
+                <ul>{items.map(renderRow)}</ul>
+              </div>
+
+              <div className="mt-3 flex items-center justify-between gap-3 text-xs text-text-secondary">
+                <span>
+                  {t("cleanup.r8.large.pageInfo", {
+                    page,
+                    pages: totalPages,
+                    total,
+                  })}
+                </span>
+                <div className="flex gap-1.5">
+                  <Button
+                    kind="default"
+                    disabled={page <= 1 || loading}
+                    onClick={() => goToOffset(offset - limit)}
+                  >
+                    {t("cleanup.r8.large.prev")}
+                  </Button>
+                  <Button
+                    kind="default"
+                    disabled={page >= totalPages || loading}
+                    onClick={() => goToOffset(offset + limit)}
+                  >
+                    {t("cleanup.r8.large.next")}
+                  </Button>
+                </div>
+              </div>
             </>
           )}
-        </div>
-
-        {scanning && (
-          <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="spinner" aria-hidden="true" />
-              {t("cleanup.large.scanning", {
-                scanned: (view?.job.scanned ?? 0).toLocaleString(),
-                matched: view?.job.matched ?? 0,
-              })}
-              <span className="ml-auto tabular-nums text-text-muted">
-                {((view?.job.elapsedMs ?? 0) / 1000).toFixed(1)}s
-              </span>
-            </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-hover">
-              <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
-            </div>
-          </div>
-        )}
-
-        {view?.loaded && !scanning && (
-          <>
-            {view.stale && (
-              <div className="mt-3">
-                <Notice
-                  tone="warn"
-                  action={
-                    <Button kind="default" onClick={() => doScan()}>
-                      {t("cleanup.large.rescan")}
-                    </Button>
-                  }
-                >
-                  {t("cleanup.large.staleBanner")}
-                </Notice>
-              </div>
-            )}
-            {view.cancelled && (
-              <div className="mt-3">
-                <Notice tone="warn">
-                  {t("cleanup.large.cancelledBanner")}
-                </Notice>
-              </div>
-            )}
-            {view.invalidRoots.length > 0 && (
-              <div className="mt-3">
-                <Notice tone="warn">
-                  {view.invalidRoots.map((r, i) => (
-                    <div key={i}>{localizeBackendText(r, locale)}</div>
-                  ))}
-                </Notice>
-              </div>
-            )}
-            {view.warnings.length > 0 && (
-              <div className="mt-3 flex flex-col gap-2">
-                {view.warnings.map((w, i) => (
-                  <Notice key={i} tone="warn">
-                    {localizeBackendText(w, locale)}
-                  </Notice>
-                ))}
-              </div>
-            )}
-            <CoverageCard coverage={view.coverage} counters={view.counters} />
-
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.large.statFound")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {view.totalFound}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.large.statFoundHint", {
-                    n: view.scannedFiles.toLocaleString(),
-                  })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.large.statFiltered")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {view.query.total}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.large.statFilteredHint", {
-                    size: formatBytes(view.query.allTotalBytes),
-                  })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.large.statSelectable")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {formatBytes(view.query.selectableTotalBytes)}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.large.statSelectableHint")}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.large.statThreshold")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {formatBytes(view.minSizeBytes)}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.large.statDuration", {
-                    s: (view.durationMs / 1000).toFixed(1),
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <input
-                type="search"
-                value={qText}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder={t("cleanup.large.searchPlaceholder")}
-                aria-label={t("cleanup.large.searchPlaceholder")}
-                className="h-8 min-w-[180px] flex-1 rounded-md border border-border bg-card px-2 text-[13px]"
-              />
-              <select
-                aria-label={t("cleanup.large.typeFilter")}
-                value={query.typeFilter ?? "all"}
-                onChange={(e) =>
-                  applyQuery({
-                    typeFilter:
-                      e.target.value === "all" ? undefined : e.target.value,
-                  })
-                }
-                className="h-8 rounded-md border border-border bg-card px-2 text-xs"
-              >
-                <option value="all">{t("cleanup.large.allTypes")}</option>
-                {view.typeKeys.map((k) => (
-                  <option key={k} value={k}>
-                    {t(fileTypeKey(k), k)}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label={t("cleanup.large.timeFilter")}
-                value={timeSel}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setTimeSel(v);
-                  if (v === "all") applyQuery({ modifiedAfterMs: undefined });
-                  else {
-                    const days = Number(v);
-                    applyQuery({
-                      modifiedAfterMs: Date.now() - days * 86_400_000,
-                    });
-                  }
-                }}
-                className="h-8 rounded-md border border-border bg-card px-2 text-xs"
-              >
-                <option value="all">{t("cleanup.large.timeAll")}</option>
-                <option value="7">{t("cleanup.large.time7d")}</option>
-                <option value="30">{t("cleanup.large.time30d")}</option>
-                <option value="90">{t("cleanup.large.time90d")}</option>
-                <option value="365">{t("cleanup.large.time365d")}</option>
-              </select>
-              <select
-                aria-label={t("cleanup.large.sortLabel")}
-                value={query.sort ?? "size_desc"}
-                onChange={(e) => applyQuery({ sort: e.target.value })}
-                className="h-8 rounded-md border border-border bg-card px-2 text-xs"
-              >
-                <option value="size_desc">
-                  {t("cleanup.large.sortSizeDesc")}
-                </option>
-                <option value="size_asc">
-                  {t("cleanup.large.sortSizeAsc")}
-                </option>
-                <option value="mtime_desc">
-                  {t("cleanup.large.sortMtimeDesc")}
-                </option>
-                <option value="mtime_asc">
-                  {t("cleanup.large.sortMtimeAsc")}
-                </option>
-                <option value="name">{t("cleanup.large.sortName")}</option>
-              </select>
-              <Button
-                kind="ghost"
-                disabled={selectableOnPage.length === 0}
-                onClick={() => (allPageSelected ? clearSel() : selectAll())}
-              >
-                {allPageSelected
-                  ? t("cleanup.large.clearSelection")
-                  : t("cleanup.large.selectPage")}
-              </Button>
-            </div>
-
-            {loading && items.length === 0 ? (
-              <div className="mt-4 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-6 text-sm text-text-secondary">
-                <span className="spinner" aria-hidden="true" />
-                {t("cleanup.large.loading")}
-              </div>
-            ) : items.length === 0 ? (
-              <div className="mt-4 flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-6 py-10 text-center">
-                <FileSearch
-                  className="size-5 text-text-muted"
-                  aria-hidden="true"
-                />
-                <h3 className="text-sm font-semibold">
-                  {t("cleanup.large.emptyTitle")}
-                </h3>
-                <p className="text-xs text-text-secondary">
-                  {view.totalFound === 0
-                    ? t("cleanup.large.emptyDesc")
-                    : t("cleanup.large.noMatch")}
-                </p>
-              </div>
-            ) : (
-              <>
-                <ul className="mt-3 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-                  {items.map(renderRow)}
-                </ul>
-                <div className="mt-2 flex items-center justify-between text-xs text-text-secondary">
-                  <span>
-                    {t("cleanup.large.pageInfo", {
-                      page,
-                      pages: totalPages,
-                      total: view.query.total,
-                    })}
-                  </span>
-                  <div className="flex gap-1.5">
-                    <Button
-                      kind="default"
-                      disabled={page <= 1}
-                      onClick={() =>
-                        applyQuery({
-                          offset: Math.max(
-                            0,
-                            view.query.offset - view.query.limit
-                          ),
-                        })
-                      }
-                    >
-                      {t("cleanup.large.prevPage")}
-                    </Button>
-                    <Button
-                      kind="default"
-                      disabled={page >= totalPages}
-                      onClick={() =>
-                        applyQuery({
-                          offset: view.query.offset + view.query.limit,
-                        })
-                      }
-                    >
-                      {t("cleanup.large.nextPage")}
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-
-            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-              <div className="text-xs text-text-secondary">
-                {t("cleanup.large.selectionSummary", {
-                  n: selectedIds.length,
-                  size: formatBytes(selectedBytes),
-                })}
-              </div>
-              <div className="ml-auto flex items-center gap-2">
-                <span className="text-[11px] text-text-muted">
-                  {t("cleanup.large.notFreedHint")}
-                </span>
-                <Button
-                  kind="primary"
-                  busy={planBusy}
-                  disabled={selectedIds.length === 0 || view.stale}
-                  onClick={() => void createPlan()}
-                >
-                  {t("cleanup.large.createPlan", { n: selectedIds.length })}
-                </Button>
-              </div>
-            </div>
-          </>
-        )}
-
-        {!view?.loaded && !scanning && !loading && (
-          <div className="mt-6 flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-12 text-center">
-            <FileSearch className="size-6 text-text-muted" aria-hidden="true" />
-            <h3 className="text-sm font-semibold">
-              {t("cleanup.large.emptyTitle")}
-            </h3>
-            <p className="max-w-[480px] text-xs text-text-secondary">
-              {t("cleanup.large.introDesc")}
-            </p>
-            <Button
-              kind="primary"
-              disabled={!scopeReady}
-              onClick={() => doScan()}
-            >
-              {t("cleanup.large.scan")}
-            </Button>
-          </div>
-        )}
-      </div>
-    </div>
+        </>
+      ) : null}
+    </CleanupPageShell>
   );
 }
 

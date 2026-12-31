@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { appErrorCode, appErrorText, cleanupR3Api } from "@/lib/cleanupR3Api";
 import { useCleanup } from "@/store/cleanup";
+import { preferRecommendedSelection } from "@/lib/cleanupPrefs";
 import type {
   AppInfo,
   AssociationView,
@@ -83,6 +84,7 @@ interface R3State {
   filePlanResult: FilePlanResult | null;
   filePlanPollFailures: number;
   filePlanCancelRequested: boolean;
+  filePlanUnknown: boolean;
 
   loadOverview(): Promise<void>;
   loadApps(force?: boolean): Promise<void>;
@@ -120,13 +122,14 @@ interface R3State {
   toggleQuarantine(id: string, checked: boolean): void;
   clearQuarantineSelection(): void;
   restoreQuarantine(entryId: string): Promise<boolean>;
-  createPurgePlan(): Promise<void>;
+  createPurgePlan(ids?: string[]): Promise<void>;
 
   setFilePlan(plan: FilePlanView): void;
   closeFilePlan(): void;
   confirmFilePlan(): Promise<void>;
   cancelFilePlanExecution(): Promise<void>;
   pollFilePlanResult(planId: string): Promise<void>;
+  retryFilePlanResult(): Promise<void>;
   clearFilePlanError(): void;
 }
 
@@ -141,6 +144,14 @@ function pruneSet(sel: Set<string>, valid: Set<string>): Set<string> {
 }
 
 let filePlanPollTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Response attribution guards (A -> B -> B returns -> A returns keeps B).
+let overviewSeq = 0;
+let appsSeq = 0;
+let leftoversSeq = 0;
+let smartSeq = 0;
+let quarantineSeq = 0;
+let startupSeq = 0;
 
 export const useCleanupR3 = create<R3State>((set, get) => ({
   overview: null,
@@ -187,40 +198,43 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   filePlanResult: null,
   filePlanPollFailures: 0,
   filePlanCancelRequested: false,
+  filePlanUnknown: false,
 
   async loadOverview() {
+    const seq = ++overviewSeq;
     set({ overviewLoading: true, overviewError: null });
     try {
       const overview = await cleanupR3Api.overview();
+      if (seq !== overviewSeq) return;
       set({ overview, overviewLoading: false });
     } catch (e) {
+      if (seq !== overviewSeq) return;
       set({ overviewError: appErrorText(e), overviewLoading: false });
     }
   },
 
   async loadApps(force = false) {
-    if (get().appsLoading) return;
+    const seq = ++appsSeq;
     set({ appsLoading: true, appsError: null });
     try {
       const apps = force
         ? await cleanupR3Api.appsRefresh()
         : await cleanupR3Api.appsView();
-      if (!force && apps.loaded && !apps.stale) {
-        set({ apps, appsLoading: false });
-        return;
-      }
-      if (!force && apps.loaded && apps.stale) {
-        // Stale: keep showing list with stale banner; user can refresh.
+      if (seq !== appsSeq) return;
+      if (!force && apps.loaded) {
+        // Fresh or stale: keep showing the list; stale has its own banner.
         set({ apps, appsLoading: false });
         return;
       }
       if (!force && !apps.loaded) {
         const fresh = await cleanupR3Api.appsRefresh();
+        if (seq !== appsSeq) return;
         set({ apps: fresh, appsLoading: false });
         return;
       }
       set({ apps, appsLoading: false });
     } catch (e) {
+      if (seq !== appsSeq) return;
       set({ appsError: appErrorText(e), appsLoading: false });
     }
   },
@@ -349,10 +363,11 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   },
 
   async loadLeftovers() {
-    if (get().leftoversLoading) return;
+    const seq = ++leftoversSeq;
     set({ leftoversLoading: true, leftoversError: null });
     try {
       const view = await cleanupR3Api.leftoversScan();
+      if (seq !== leftoversSeq) return;
       const valid = new Set(
         view.scan.items.filter((i) => i.selectable).map((i) => i.id)
       );
@@ -362,6 +377,7 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         leftoversSelected: pruneSet(get().leftoversSelected, valid),
       });
     } catch (e) {
+      if (seq !== leftoversSeq) return;
       set({ leftoversError: appErrorText(e), leftoversLoading: false });
     }
   },
@@ -411,9 +427,11 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   },
 
   async loadSmartView() {
+    const seq = ++smartSeq;
     set({ smartLoading: true, smartError: null });
     try {
       const view = await cleanupR3Api.smartView();
+      if (seq !== smartSeq) return;
       const valid = new Set(
         (view.scan?.items ?? [])
           .filter((i) => i.selectable && !i.blocked && !i.protected)
@@ -422,16 +440,21 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
       let selected = get().smartSelected;
       let selScanId = get().smartSelScanId;
       if (view.scan && view.scan.scanId !== selScanId) {
-        // New scan: start from rule defaults; stale selections from an older
-        // scan are never carried over.
-        selected = new Set(
-          view.scan.items
-            .filter(
-              (i) =>
-                i.defaultSelected && i.selectable && !i.blocked && !i.protected
+        // New scan: start from rule defaults unless the user turned off
+        // automatic recommended selection; stale selections never carry over.
+        selected = preferRecommendedSelection()
+          ? new Set(
+              view.scan.items
+                .filter(
+                  (i) =>
+                    i.defaultSelected &&
+                    i.selectable &&
+                    !i.blocked &&
+                    !i.protected
+                )
+                .map((i) => i.id)
             )
-            .map((i) => i.id)
-        );
+          : new Set<string>();
         selScanId = view.scan.scanId;
       } else {
         selected = pruneSet(selected, valid);
@@ -443,6 +466,7 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         smartSelScanId: selScanId,
       });
     } catch (e) {
+      if (seq !== smartSeq) return;
       set({ smartError: appErrorText(e), smartLoading: false });
     }
   },
@@ -548,12 +572,14 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   },
 
   async loadStartup() {
-    if (get().startupLoading) return;
+    const seq = ++startupSeq;
     set({ startupLoading: true, startupError: null });
     try {
       const startup = await cleanupR3Api.startupScan();
+      if (seq !== startupSeq) return;
       set({ startup, startupLoading: false });
     } catch (e) {
+      if (seq !== startupSeq) return;
       set({ startupError: appErrorText(e), startupLoading: false });
     }
   },
@@ -563,9 +589,11 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   },
 
   async loadQuarantine() {
+    const seq = ++quarantineSeq;
     set({ quarantineLoading: true, quarantineError: null });
     try {
       const quarantine = await cleanupR3Api.quarantineList(0, 200);
+      if (seq !== quarantineSeq) return;
       const valid = new Set(
         quarantine.entries
           .filter((e) => e.recoverable || e.state === "quarantined")
@@ -577,6 +605,7 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         quarantineSelected: pruneSet(get().quarantineSelected, valid),
       });
     } catch (e) {
+      if (seq !== quarantineSeq) return;
       set({ quarantineError: appErrorText(e), quarantineLoading: false });
     }
   },
@@ -584,12 +613,14 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
   async loadMoreQuarantine() {
     const current = get().quarantine;
     if (!current || get().quarantineLoading) return;
+    const seq = ++quarantineSeq;
     set({ quarantineLoading: true, quarantineError: null });
     try {
       const next = await cleanupR3Api.quarantineList(
         current.entries.length,
         200
       );
+      if (seq !== quarantineSeq) return;
       const entries = [...current.entries, ...next.entries];
       set({
         quarantine: {
@@ -603,6 +634,7 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         quarantineLoading: false,
       });
     } catch (e) {
+      if (seq !== quarantineSeq) return;
       set({ quarantineError: appErrorText(e), quarantineLoading: false });
     }
   },
@@ -641,8 +673,8 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
     }
   },
 
-  async createPurgePlan() {
-    const ids = [...get().quarantineSelected];
+  async createPurgePlan(idsOverride?: string[]) {
+    const ids = idsOverride ? [...idsOverride] : [...get().quarantineSelected];
     if (ids.length === 0) return;
     set({ filePlanBusy: true, filePlanError: null });
     try {
@@ -667,6 +699,7 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
       filePlanResult: null,
       filePlanPollFailures: 0,
       filePlanCancelRequested: false,
+      filePlanUnknown: false,
     });
   },
 
@@ -682,18 +715,22 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
       filePlanResult: null,
       filePlanError: null,
       filePlanCancelRequested: false,
+      filePlanUnknown: false,
     });
   },
 
   async confirmFilePlan() {
-    const { filePlan, filePlanExecuting } = get();
-    if (!filePlan || filePlanExecuting) return;
+    const { filePlan, filePlanExecuting, filePlanUnknown, filePlanResult } =
+      get();
+    if (!filePlan || filePlanExecuting || filePlanUnknown || filePlanResult)
+      return;
     set({ filePlanBusy: true, filePlanError: null });
     try {
       await cleanupR3Api.filePlanExecute(filePlan.id, filePlan.token);
       set({
         filePlanBusy: false,
         filePlanExecuting: true,
+        filePlanUnknown: false,
         filePlanPollFailures: 0,
       });
       void get().pollFilePlanResult(filePlan.id);
@@ -725,16 +762,23 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
             filePlanExecuting: false,
             filePlanPollFailures: 0,
             filePlanCancelRequested: false,
+            filePlanUnknown: false,
           });
+          // Cross-module refresh lives here (not in a dialog effect) so it
+          // still runs if the dialog unmounted or the route changed.
           void get().loadQuarantine();
           void get().loadOverview();
+          void useCleanup.getState().refreshAfterMutation();
           void useCleanup.getState().loadHistory();
-          // Refresh any already-loaded scan views so stale banners and
-          // disabled plan buttons reflect the files this plan just changed.
           if (get().smart) void get().loadSmartView();
           if (get().leftovers) void get().loadLeftovers();
           const apps = get().apps;
           if (apps?.loaded) void get().loadApps(false);
+          // Rejections inside the dynamic import are not expected (module is
+          // bundled); keep refresh best-effort and non-blocking.
+          void import("@/store/cleanupDisk")
+            .then((m) => m.useCleanupDisk.getState().refreshAfterMutation())
+            .catch(() => undefined);
           return;
         }
         set({ filePlanPollFailures: 0 });
@@ -743,8 +787,10 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         const info = errorInfo(e);
         const failures = get().filePlanPollFailures + 1;
         if (info.code === "NOT_FOUND" || failures >= 20) {
+          // The plan may have run; never return to a re-confirmable state.
           set({
             filePlanExecuting: false,
+            filePlanUnknown: true,
             filePlanError: info,
             filePlanPollFailures: failures,
           });
@@ -755,6 +801,18 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
       }
     };
     void run();
+  },
+
+  async retryFilePlanResult() {
+    const plan = get().filePlan;
+    if (!plan) return;
+    set({
+      filePlanError: null,
+      filePlanExecuting: true,
+      filePlanUnknown: false,
+      filePlanPollFailures: 0,
+    });
+    await get().pollFilePlanResult(plan.id);
   },
 
   clearFilePlanError() {

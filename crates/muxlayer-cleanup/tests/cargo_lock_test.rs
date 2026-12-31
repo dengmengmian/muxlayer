@@ -143,18 +143,27 @@ fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
 
     let build_profile = root.join("custom-build/debug");
     let target_profile = root.join("custom-target/debug");
-    let build_id = match probe_lock(&build_profile) {
-        LockState::Idle(id) => id,
-        other => panic!("build profile expected Idle, got {other:?}"),
-    };
     let target_id = match probe_lock(&target_profile) {
         LockState::Idle(id) => id,
         other => panic!("target profile expected Idle, got {other:?}"),
     };
-    assert!(build_profile.join(".cargo-lock").is_file());
     assert!(target_profile.join(".cargo-lock").is_file());
     assert!(build_profile.join("incremental").is_dir());
     assert!(!target_profile.join("incremental").exists());
+    if !build_profile.join(".cargo-lock").is_file() {
+        // Newer Cargo (1.98+) no longer writes a separate build-dir lock. The
+        // product must report Unknown instead of claiming the build is idle.
+        assert!(
+            matches!(probe_lock(&build_profile), LockState::Unknown(_)),
+            "missing build lock must be reported as Unknown"
+        );
+        assert!(matches!(probe_lock(&target_profile), LockState::Idle(_)));
+        return;
+    }
+    let build_id = match probe_lock(&build_profile) {
+        LockState::Idle(id) => id,
+        other => panic!("build profile expected Idle, got {other:?}"),
+    };
 
     // Hold the build-dir lock; cargo must wait for it.
     let guard = acquire_lock(&build_profile.join(".cargo-lock"), &build_id).expect("build lock");

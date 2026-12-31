@@ -10,7 +10,6 @@ import { Button, Dialog, Notice, Tag } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import {
   formatBytes,
-  formatDateTime,
   localizeBackendText,
   outcomeLabelKey,
   outcomeTone,
@@ -152,6 +151,20 @@ export function PlanDialog() {
             <Button
               kind="default"
               onClick={() => {
+                useCleanup.setState({
+                  executing: true,
+                  executionLost: false,
+                  planPollFailures: 0,
+                  planError: null,
+                });
+                void pollPlanResult(plan.id);
+              }}
+            >
+              {t("cleanup.r8.rec.retry")}
+            </Button>
+            <Button
+              kind="default"
+              onClick={() => {
                 void startScan();
                 closePlan();
               }}
@@ -270,16 +283,16 @@ export function PlanDialog() {
           </div>
           <div className="rounded-lg border border-border bg-card-secondary px-3 py-2">
             <div className="text-xs text-text-secondary">
-              {t("cleanup.plan.expires", {
-                time: formatDateTime(plan.expiresAtMs, locale),
-              })}
-            </div>
-            <div className="text-sm">
               {t("cleanup.plan.summary", {
                 items: plan.totals.itemCount,
                 bytes: formatBytes(plan.totals.freedBytes),
               })}
             </div>
+            {!isWorktreePlan ? (
+              <div className="mt-1 text-[11px] text-text-muted">
+                {t("cleanup.r8.dev.afterCleanDesc")}
+              </div>
+            ) : null}
           </div>
         </div>
         <ul className="list-disc space-y-1 pl-5 text-xs text-text-secondary">

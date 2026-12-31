@@ -1,13 +1,13 @@
 import { useEffect } from "react";
-import { RefreshCw } from "lucide-react";
+import { CheckCircle2, Clock, HelpCircle, XCircle } from "lucide-react";
+import { Button, Inspector, InspectorSection, Tag } from "@/components/ui";
 import {
-  Button,
-  Inspector,
-  InspectorSection,
-  Loading,
-  Notice,
-  Tag,
-} from "@/components/ui";
+  CleanupPageShell,
+  DetailRow,
+  EmptyState,
+  IconBadge,
+  PageHeader,
+} from "@/components/cleanup/r8";
 import {
   formatBytes,
   formatIso,
@@ -32,14 +32,17 @@ export function HistoryPage() {
   const detailLoading = useCleanup((s) => s.historyDetailLoading);
   const loadHistory = useCleanup((s) => s.loadHistory);
   const loadDetail = useCleanup((s) => s.loadHistoryDetail);
+
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
+
   const reasonText = (code: string | null, raw: string | null | undefined) => {
     if (code) {
       const r3 = t(`cleanup.r3.code.${code}`, "");
       if (r3) return r3;
-      return t(
-        `cleanup.reason.${code}`,
-        localizeBackendText(raw ?? code, locale)
-      );
+      const known = t(`cleanup.reason.${code}`, "");
+      if (known) return known;
     }
     if (raw) {
       const byKey = t(raw, "");
@@ -48,389 +51,307 @@ export function HistoryPage() {
     return raw ? localizeBackendText(raw, locale) : "";
   };
 
-  useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
-
   const breakdown = detail
     ? historyItemBreakdown(detail.summary, detail.items)
     : null;
+  const selectedSummary = detail?.summary ?? null;
+  const selectedStatus = selectedSummary
+    ? historyDisplayStatus(
+        selectedSummary.status,
+        selectedSummary.itemsCompleted,
+        selectedSummary.itemsSkipped,
+        selectedSummary.itemsFailed
+      )
+    : null;
+
+  const outcomeIcon = (status: string) => {
+    const tone = outcomeTone(status);
+    if (tone === "live") return CheckCircle2;
+    if (tone === "bad") return XCircle;
+    return HelpCircle;
+  };
 
   return (
-    <div className="flex min-h-0 flex-1">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <div className="min-h-0 flex-1 overflow-y-auto px-5">
-          <div className="mx-auto max-w-[1320px] pb-6 pt-4">
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h2 className="text-[17px] font-semibold">
-                  {t("cleanup.history.title")}
-                </h2>
-                <p className="mt-0.5 text-xs text-text-secondary">
-                  {t("cleanup.history.subtitle")}
-                </p>
-              </div>
-              <Button
-                kind="default"
-                busy={loading}
-                onClick={() => void loadHistory()}
-              >
-                <RefreshCw className="size-3.5" />
-                {t("cleanup.history.reload")}
-              </Button>
-            </div>
-            {error && (
-              <div className="mt-3">
-                <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
-              </div>
-            )}
-            {loading && history.length === 0 && <Loading />}
-            {!loading && history.length === 0 && !error && (
-              <div className="mt-8 flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-10 text-center">
-                <h3 className="text-sm font-semibold">
-                  {t("cleanup.history.empty")}
-                </h3>
-                <p className="text-xs text-text-secondary">
-                  {t("cleanup.history.empty_desc")}
-                </p>
-              </div>
-            )}
-            {history.length > 0 && (
-              <div className="mt-3 overflow-x-auto rounded-lg border border-border bg-card">
-                <table className="w-full min-w-[680px] border-collapse text-sm">
-                  <thead>
-                    <tr className="border-b border-border bg-card-secondary text-xs text-text-secondary">
-                      <th className="px-3 py-2 text-left font-medium">
-                        {t("cleanup.history.col.time")}
-                      </th>
-                      <th className="px-2 py-2 text-left font-medium">
-                        {t("cleanup.history.col.status")}
-                      </th>
-                      <th className="px-2 py-2 text-right font-medium">
-                        {t("cleanup.history.col.items")}
-                      </th>
-                      <th className="px-2 py-2 text-right font-medium">
-                        {t("cleanup.history.col.freed")}
-                      </th>
-                      <th className="px-2 py-2 text-right font-medium">
-                        {t("cleanup.r3.history.col.quarantined")}
-                      </th>
-                      <th className="px-2 py-2 text-right font-medium">
-                        {t("cleanup.history.col.delta")}
-                      </th>
-                      <th className="px-3 py-2 text-left font-medium">
-                        {t("cleanup.history.col.skipped")}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {history.map((row) => {
-                      const delta = row.observedVolumeDeltaBytes;
-                      return (
-                        <tr
-                          key={row.id}
-                          onClick={() => void loadDetail(row.id)}
-                          className={cn(
-                            "cursor-pointer border-b border-border last:border-b-0 hover:bg-hover/60",
-                            detailId === row.id && "bg-selected/60"
-                          )}
-                        >
-                          <td className="whitespace-nowrap px-3 py-2.5 text-xs">
-                            <button
-                              type="button"
-                              className="text-left hover:underline"
-                              aria-label={`${formatIso(row.startedAt, locale)} · ${t(
-                                historyKindKey(row.kind),
-                                t(
-                                  `cleanup.history.detail.kind.${row.kind}`,
-                                  row.kind
-                                )
-                              )} · ${t("cleanup.history.view_details")}`}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                void loadDetail(row.id);
-                              }}
-                            >
-                              {formatIso(row.startedAt, locale)}
-                              <div className="text-text-muted">
-                                {t(
-                                  historyKindKey(row.kind),
-                                  t(
-                                    `cleanup.history.detail.kind.${row.kind}`,
-                                    row.kind
-                                  )
-                                )}
-                              </div>
-                            </button>
-                          </td>
-                          <td className="px-2 py-2.5">
-                            <span
-                              title={t(
-                                historyDisplayStatus(
-                                  row.status,
-                                  row.itemsCompleted,
-                                  row.itemsSkipped,
-                                  row.itemsFailed
-                                ).key
-                              )}
-                            >
-                              <Tag
-                                tone={
-                                  historyDisplayStatus(
-                                    row.status,
-                                    row.itemsCompleted,
-                                    row.itemsSkipped,
-                                    row.itemsFailed
-                                  ).tone
-                                }
-                              >
-                                {t(
-                                  historyDisplayStatus(
-                                    row.status,
-                                    row.itemsCompleted,
-                                    row.itemsSkipped,
-                                    row.itemsFailed
-                                  ).key
-                                )}
-                              </Tag>
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2.5 text-right text-xs tabular-nums">
-                            {row.itemsTotal}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums">
-                            {formatBytes(row.freedBytes)}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums">
-                            {row.quarantinedBytes > 0
-                              ? formatBytes(row.quarantinedBytes)
-                              : "—"}
-                          </td>
-                          <td className="whitespace-nowrap px-2 py-2.5 text-right tabular-nums text-text-secondary">
-                            {delta === null
-                              ? "—"
-                              : `${delta >= 0 ? "+" : "−"}${formatBytes(Math.abs(delta))}`}
-                          </td>
-                          <td className="whitespace-nowrap px-3 py-2.5 text-xs text-text-secondary">
-                            {row.itemsSkipped} / {row.itemsFailed}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+    <CleanupPageShell>
+      <PageHeader
+        title={t("cleanup.r8.history.title")}
+        actions={
+          <Button
+            kind="default"
+            busy={loading}
+            onClick={() => void loadHistory()}
+          >
+            {t("cleanup.history.reload")}
+          </Button>
+        }
+      />
 
-      {detailId && (
+      {error ? (
+        <div className="cleanup-notice" role="alert">
+          {localizeBackendText(error, locale)}
+        </div>
+      ) : null}
+
+      {loading && history.length === 0 ? (
+        <div className="cleanup-panel flex items-center gap-2 px-4 py-10 text-sm text-text-secondary">
+          <span className="spinner" aria-hidden />
+          {t("cleanup.scanning")}
+        </div>
+      ) : null}
+
+      {!loading && history.length === 0 && !error ? (
+        <EmptyState
+          icon={Clock}
+          title={t("cleanup.history.empty")}
+          description={t("cleanup.r8.history.emptyDesc")}
+        />
+      ) : null}
+
+      {history.length > 0 ? (
+        <div className="cleanup-panel">
+          {history.map((row) => {
+            const st = historyDisplayStatus(
+              row.status,
+              row.itemsCompleted,
+              row.itemsSkipped,
+              row.itemsFailed
+            );
+            const active = detailId === row.id;
+            const Icon =
+              st.tone === "live"
+                ? CheckCircle2
+                : st.tone === "bad"
+                  ? XCircle
+                  : st.tone === "warn"
+                    ? HelpCircle
+                    : Clock;
+            return (
+              <button
+                key={row.id}
+                type="button"
+                className={cn("cleanup-row", active && "!bg-selected")}
+                data-clickable="true"
+                onClick={() => void loadDetail(active ? null : row.id)}
+              >
+                <IconBadge
+                  icon={Icon}
+                  tone={
+                    st.tone === "live"
+                      ? "green"
+                      : st.tone === "bad"
+                        ? "red"
+                        : st.tone === "warn"
+                          ? "amber"
+                          : "neutral"
+                  }
+                />
+                <span className="min-w-0 flex-1 text-left">
+                  <span className="block truncate text-[13px] font-semibold">
+                    {t(historyKindKey(row.kind), row.kind)}
+                  </span>
+                  <span className="mt-0.5 block text-[11px] text-text-secondary">
+                    {formatIso(row.startedAt, locale)} ·{" "}
+                    {t("cleanup.r8.history.itemCount", {
+                      n: row.itemsTotal,
+                    })}
+                  </span>
+                </span>
+                <Tag tone={st.tone}>{t(st.key, row.status)}</Tag>
+                <span className="cleanup-num w-[150px]">
+                  {row.freedBytes > 0 ? (
+                    <span className="block text-[13px] font-semibold">
+                      {t("cleanup.r8.history.freed", {
+                        size: formatBytes(row.freedBytes),
+                      })}
+                    </span>
+                  ) : null}
+                  {row.quarantinedBytes > 0 ? (
+                    <span className="block text-[11px] text-text-secondary">
+                      {t("cleanup.r8.history.quarantinedShort", {
+                        size: formatBytes(row.quarantinedBytes),
+                      })}
+                    </span>
+                  ) : null}
+                  {row.freedBytes === 0 && row.quarantinedBytes === 0 ? (
+                    <span className="block text-[11px] text-text-muted">
+                      {t("cleanup.r8.history.itemCount", {
+                        n: row.itemsCompleted,
+                      })}
+                    </span>
+                  ) : null}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {detailId ? (
         <Inspector
-          title={t("cleanup.history.detail.title")}
-          subtitle={
-            detail ? formatIso(detail.summary.startedAt, locale) : detailId
+          title={
+            detail
+              ? t(historyKindKey(detail.summary.kind), detail.summary.kind)
+              : t("cleanup.r8.history.details")
           }
+          subtitle={detail ? formatIso(detail.summary.startedAt, locale) : ""}
           onClose={() => void loadDetail(null)}
         >
-          {detailLoading && <Loading />}
-          {!detailLoading && !detail && (
-            <div className="px-5 py-4">
-              <Notice tone="warn">
-                {t("cleanup.history.detail.config_unavailable")}
-              </Notice>
+          {detailLoading && !detail ? (
+            <div className="flex items-center gap-2 px-5 py-6 text-xs text-text-secondary">
+              <span className="spinner" aria-hidden />
             </div>
-          )}
-          {detail && (
+          ) : null}
+          {detail && breakdown && selectedStatus ? (
             <>
-              <InspectorSection title={t("cleanup.history.col.status")}>
+              <InspectorSection>
                 <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    title={t(
-                      historyDisplayStatus(
-                        detail.summary.status,
-                        detail.summary.itemsCompleted,
-                        detail.summary.itemsSkipped,
-                        detail.summary.itemsFailed
-                      ).key
-                    )}
-                  >
-                    <Tag
-                      tone={
-                        historyDisplayStatus(
-                          detail.summary.status,
-                          detail.summary.itemsCompleted,
-                          detail.summary.itemsSkipped,
-                          detail.summary.itemsFailed
-                        ).tone
-                      }
-                    >
-                      {t(
-                        historyDisplayStatus(
-                          detail.summary.status,
-                          detail.summary.itemsCompleted,
-                          detail.summary.itemsSkipped,
-                          detail.summary.itemsFailed
-                        ).key
-                      )}
-                    </Tag>
-                  </span>
+                  <Tag tone={selectedStatus.tone}>
+                    {t(selectedStatus.key, detail.summary.status)}
+                  </Tag>
                   <span className="text-xs text-text-secondary">
-                    {t(
-                      historyKindKey(detail.summary.kind),
-                      t(
-                        `cleanup.history.detail.kind.${detail.summary.kind}`,
-                        detail.summary.kind
-                      )
-                    )}
+                    {t("cleanup.r8.history.itemCount", {
+                      n: detail.summary.itemsTotal,
+                    })}
                   </span>
                 </div>
-                <dl className="grid grid-cols-[130px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.started")}
-                  </dt>
-                  <dd>{formatIso(detail.summary.startedAt, locale)}</dd>
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.finished")}
-                  </dt>
-                  <dd>{formatIso(detail.summary.finishedAt, locale)}</dd>
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.total_items")}
-                  </dt>
-                  <dd className="tabular-nums">{detail.summary.itemsTotal}</dd>
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.completed")}
-                  </dt>
-                  <dd className="tabular-nums">{breakdown?.completed ?? 0}</dd>
-                  {breakdown && breakdown.partial > 0 && (
-                    <>
-                      <dt className="text-text-secondary">
-                        {t("cleanup.history.detail.partially_completed")}
-                      </dt>
-                      <dd className="tabular-nums">{breakdown.partial}</dd>
-                    </>
-                  )}
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.skipped_items")}
-                  </dt>
-                  <dd className="tabular-nums">{breakdown?.skipped ?? 0}</dd>
-                  {breakdown && breakdown.cancelled > 0 && (
-                    <>
-                      <dt className="text-text-secondary">
-                        {t("cleanup.history.detail.cancelled_items")}
-                      </dt>
-                      <dd className="tabular-nums">{breakdown.cancelled}</dd>
-                    </>
-                  )}
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.failed_items")}
-                  </dt>
-                  <dd className="tabular-nums">{breakdown?.failed ?? 0}</dd>
-                  {breakdown && breakdown.interrupted > 0 && (
-                    <>
-                      <dt className="text-text-secondary">
-                        {t("cleanup.history.detail.interrupted_items")}
-                      </dt>
-                      <dd className="tabular-nums">{breakdown.interrupted}</dd>
-                    </>
-                  )}
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.freed_bytes")}
-                  </dt>
-                  <dd className="tabular-nums">
-                    {formatBytes(detail.summary.freedBytes)}
-                  </dd>
-                  <dt className="text-text-secondary">
-                    {t("cleanup.r3.history.col.quarantined")}
-                  </dt>
-                  <dd className="tabular-nums">
-                    {formatBytes(detail.summary.quarantinedBytes)}
-                  </dd>
-                  <dt className="text-text-secondary">
-                    {t("cleanup.history.detail.observed")}
-                  </dt>
-                  <dd className="tabular-nums">
-                    {detail.summary.observedVolumeDeltaBytes === null
-                      ? "—"
-                      : `${detail.summary.observedVolumeDeltaBytes >= 0 ? "+" : "−"}${formatBytes(Math.abs(detail.summary.observedVolumeDeltaBytes))}`}
-                  </dd>
-                  {detail.summary.hardlinkSharedBytes > 0 && (
-                    <>
-                      <dt className="text-text-secondary">
-                        {t("cleanup.history.detail.hardlink")}
-                      </dt>
-                      <dd className="tabular-nums">
-                        {formatBytes(detail.summary.hardlinkSharedBytes)}
-                      </dd>
-                    </>
-                  )}
-                </dl>
-                <p className="text-[11px] text-text-muted">
-                  {t("cleanup.history.detail.note")}
-                </p>
-              </InspectorSection>
-              <InspectorSection title={t("cleanup.history.col.items")}>
-                {detail.items.length === 0 ? (
-                  <span className="text-xs text-text-muted">
-                    {t("cleanup.history.detail.no_items")}
-                  </span>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    {detail.items.map((item) => (
-                      <div
-                        key={item.seq}
-                        className="rounded-md border border-border bg-card-secondary px-2.5 py-2 text-xs"
-                      >
-                        <div className="flex items-start gap-2">
-                          <Tag tone={outcomeTone(item.status)}>
-                            {t(outcomeLabelKey(item.status))}
-                          </Tag>
-                          <span className="min-w-0 flex-1 font-medium">
-                            {item.projectName}
-                            <span className="ml-1 font-normal text-text-muted">
-                              {item.profileLabel}
-                            </span>
-                          </span>
-                          <span className="flex-none text-right tabular-nums">
-                            {item.freedBytes > 0 && (
-                              <div>{formatBytes(item.freedBytes)}</div>
-                            )}
-                            {item.quarantinedBytes > 0 && (
-                              <div className="text-[11px] text-warning">
-                                {t("cleanup.r3.result.qShort", {
-                                  size: formatBytes(item.quarantinedBytes),
-                                })}
-                              </div>
-                            )}
-                            {item.freedBytes === 0 &&
-                              item.quarantinedBytes === 0 && (
-                                <div>{formatBytes(0)}</div>
-                              )}
-                          </span>
-                        </div>
-                        <div className="mt-1 break-all font-mono text-[11px] text-text-muted">
-                          {item.path}
-                        </div>
-                        {(item.reason || item.reasonCode) && (
-                          <div className="mt-1 text-text-secondary">
-                            {reasonText(item.reasonCode, item.reason)}
-                          </div>
-                        )}
-                        {item.status === "pending" ||
-                        item.status === "running" ? (
-                          <div className="mt-1 text-warning">
-                            {t("cleanup.history.detail.pending_items")}
-                          </div>
-                        ) : null}
-                      </div>
-                    ))}
+                <div className="mt-2 grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="text-[11px] text-text-secondary">
+                      {t("cleanup.r8.history.colFreed")}
+                    </div>
+                    <div className="text-[20px] font-semibold tabular-nums">
+                      {formatBytes(detail.summary.freedBytes)}
+                    </div>
                   </div>
+                  <div>
+                    <div className="text-[11px] text-text-secondary">
+                      {t("cleanup.r8.history.colQuarantine")}
+                    </div>
+                    <div className="text-[20px] font-semibold tabular-nums">
+                      {formatBytes(detail.summary.quarantinedBytes)}
+                    </div>
+                    <div className="text-[11px] text-text-muted">
+                      {t("cleanup.r8.notFreedYet")}
+                    </div>
+                  </div>
+                </div>
+              </InspectorSection>
+
+              <InspectorSection>
+                <DetailRow
+                  label={t("cleanup.r8.history.succeeded")}
+                  value={breakdown.completed + breakdown.partial}
+                />
+                <DetailRow
+                  label={t("cleanup.r8.history.skipped")}
+                  value={
+                    breakdown.skipped +
+                    breakdown.cancelled +
+                    breakdown.interrupted
+                  }
+                />
+                <DetailRow
+                  label={t("cleanup.r8.history.failed")}
+                  value={breakdown.failed}
+                />
+                {detail.summary.summary ? (
+                  <DetailRow
+                    label={t("cleanup.r8.details")}
+                    value={localizeBackendText(detail.summary.summary, locale)}
+                  />
+                ) : null}
+              </InspectorSection>
+
+              <InspectorSection title={t("cleanup.r8.history.recoverable")}>
+                {detail.items.length === 0 ? (
+                  <div className="text-xs text-text-secondary">
+                    {t("cleanup.r8.noActionNow")}
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {detail.items.slice(0, 200).map((item) => {
+                      const Icon = outcomeIcon(item.status);
+                      return (
+                        <li
+                          key={item.seq}
+                          className="rounded-md border border-border px-2.5 py-2 text-xs"
+                        >
+                          <div className="flex items-start gap-2">
+                            <Icon
+                              className="mt-0.5 size-3.5 flex-none text-text-muted"
+                              aria-hidden
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate font-medium">
+                                  {item.projectName || t("cleanup.unknown")}
+                                </span>
+                                <Tag tone={outcomeTone(item.status)}>
+                                  {t(outcomeLabelKey(item.status), item.status)}
+                                </Tag>
+                              </div>
+                              <div className="mt-0.5 truncate text-[11px] text-text-secondary">
+                                {item.path
+                                  .split("/")
+                                  .filter(Boolean)
+                                  .slice(-2)
+                                  .join("/")}
+                              </div>
+                              {(item.freedBytes > 0 ||
+                                item.quarantinedBytes > 0) && (
+                                <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-text-secondary tabular-nums">
+                                  {item.freedBytes > 0 ? (
+                                    <span>
+                                      {t("cleanup.r8.history.freed", {
+                                        size: formatBytes(item.freedBytes),
+                                      })}
+                                    </span>
+                                  ) : null}
+                                  {item.quarantinedBytes > 0 ? (
+                                    <span>
+                                      {t(
+                                        "cleanup.r8.history.quarantinedShort",
+                                        {
+                                          size: formatBytes(
+                                            item.quarantinedBytes
+                                          ),
+                                        }
+                                      )}
+                                    </span>
+                                  ) : null}
+                                </div>
+                              )}
+                              {(item.reason || item.reasonCode) &&
+                              outcomeTone(item.status) !== "live" ? (
+                                <div className="mt-1 text-[11px] text-text-secondary">
+                                  {reasonText(item.reasonCode, item.reason)}
+                                </div>
+                              ) : null}
+                            </div>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
                 )}
               </InspectorSection>
+
+              <InspectorSection>
+                <Button
+                  kind="default"
+                  onClick={() => {
+                    void loadDetail(null);
+                  }}
+                >
+                  {t("cleanup.close")}
+                </Button>
+              </InspectorSection>
             </>
-          )}
+          ) : null}
         </Inspector>
-      )}
-    </div>
+      ) : null}
+    </CleanupPageShell>
   );
 }
+
+export default HistoryPage;

@@ -159,7 +159,7 @@ pub fn start_large_scan(
     let resolved_clone = resolved.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let shared = &manager_clone.shared;
-        let policy = match shared.try_policy_now() {
+        let policy = match scope_api::policy_with_scope(shared, &resolved_clone) {
             Ok(p) => p,
             Err(e) => {
                 cache_clone.slot.finish(

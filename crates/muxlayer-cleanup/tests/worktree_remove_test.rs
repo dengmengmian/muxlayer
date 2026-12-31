@@ -97,6 +97,8 @@ fn scan_root(root: &Path, active: &Path) -> ScanSnapshot {
         scan_concurrency: 2,
         active_tasks,
         global_cache_env: None,
+        discover_authorized_roots: false,
+        home_dir: None,
     };
     let snap = scan(&options, &|| false, &mut |_| {});
     assert_eq!(snap.state, muxlayer_cleanup::types::ScanState::Completed);

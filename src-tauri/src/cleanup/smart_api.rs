@@ -233,6 +233,76 @@ pub fn cancel_smart_scan(shared: &CleanupShared) -> Result<bool, AppError> {
         .unwrap_or(false))
 }
 
+/// Lightweight overview summary of the smart scan: avoids cloning the full
+/// item list on every overview query.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartSummary {
+    pub loaded: bool,
+    pub stale: bool,
+    pub last_scan_at_ms: Option<i64>,
+    pub state: String,
+    pub default_bytes: u64,
+    pub selectable_bytes: u64,
+    pub default_count: u32,
+    pub item_count: u32,
+}
+
+pub fn smart_summary(shared: &CleanupShared) -> Result<SmartSummary, AppError> {
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    let Some(cache) = slot_guard.as_ref() else {
+        return Ok(SmartSummary {
+            loaded: false,
+            stale: false,
+            last_scan_at_ms: None,
+            state: "idle".to_string(),
+            default_bytes: 0,
+            selectable_bytes: 0,
+            default_count: 0,
+            item_count: 0,
+        });
+    };
+    let job = cache.slot.view_snapshot();
+    let result_guard = cache.slot.result.lock().ok();
+    let scan = result_guard.as_ref().and_then(|g| g.as_ref()).map(|c| &c.scan);
+    let stale = result_guard
+        .as_ref()
+        .and_then(|g| g.as_ref())
+        .map(|c| shared.is_stale(c.generation))
+        .unwrap_or(false);
+    let summary = scan.map(|scan| {
+        let mut default_count = 0u32;
+        for item in &scan.items {
+            if item.default_selected && item.selectable && !item.blocked && !item.protected {
+                default_count += 1;
+            }
+        }
+        SmartSummary {
+            loaded: true,
+            stale,
+            last_scan_at_ms: Some(scan.scanned_at_ms),
+            state: job.state.clone(),
+            default_bytes: scan.default_bytes,
+            selectable_bytes: scan.selectable_bytes,
+            default_count,
+            item_count: scan.items.len() as u32,
+        }
+    });
+    Ok(summary.unwrap_or(SmartSummary {
+        loaded: false,
+        stale: false,
+        last_scan_at_ms: None,
+        state: job.state.clone(),
+        default_bytes: 0,
+        selectable_bytes: 0,
+        default_count: 0,
+        item_count: 0,
+    }))
+}
+
 pub fn smart_view(shared: &CleanupShared) -> Result<SmartView, AppError> {
     let generation = shared.generation();
     let scope = parse_scope(shared);

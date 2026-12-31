@@ -160,6 +160,7 @@ interface CleanupState {
 
   loadHistory(): Promise<void>;
   loadHistoryDetail(id: string | null): Promise<void>;
+  refreshAfterMutation(): Promise<void>;
 
   saveDevRoots(roots: string[]): Promise<boolean>;
   saveSettings(input: CleanupSettingsInput): Promise<boolean>;
@@ -189,7 +190,6 @@ const DEFAULT_FILTERS: DevFilters = {
   onlyProtected: false,
 };
 
-let settleInFlight: string | null = null;
 // Monotonic guard for scan-result loads: a response that belongs to an older
 // scan/root configuration must never overwrite the current snapshot.
 let scanLoadSeq = 0;
@@ -892,19 +892,9 @@ export const useCleanup = create<CleanupState>((set, get) => ({
           planError: null,
           selected: new Set<string>(),
         });
-        const settings = get().settings;
-        if (
-          settings &&
-          settings.devRoots.length > 0 &&
-          settleInFlight !== planId
-        ) {
-          settleInFlight = planId;
-          // Refresh disk numbers from the real file system after execution.
-          setTimeout(() => {
-            settleInFlight = null;
-            void get().startScan();
-          }, 250);
-        }
+        // The backend marks the old scan snapshot stale after execution;
+        // reload it (display-only) and let the pages offer a fresh scan.
+        void get().refreshAfterMutation();
       }
       return result;
     } catch (error) {
@@ -978,6 +968,29 @@ export const useCleanup = create<CleanupState>((set, get) => ({
         historyError: cleanupErrorText(error),
       });
     }
+  },
+
+  async refreshAfterMutation() {
+    await get()
+      .refreshStatus()
+      .catch(() => undefined);
+    try {
+      const scan = await cleanupApi.scanResult();
+      const normalized = normalizeSnapshot(scan);
+      const current = get().scan;
+      if (!current || current.scanId === normalized.scanId) {
+        set({
+          scan: normalized,
+          selected: new Set<string>(),
+        });
+      } else {
+        set({ scan: { ...current, stale: true }, selected: new Set<string>() });
+      }
+    } catch {
+      const scan = get().scan;
+      if (scan) set({ scan: { ...scan, stale: true }, selected: new Set() });
+    }
+    void get().loadSettings();
   },
 
   async loadHistoryDetail(id) {

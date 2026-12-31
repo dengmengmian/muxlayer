@@ -307,13 +307,13 @@ describe("DevCleanupPage header select-all (F06) with unavailable projects", () 
     });
     renderWithProviders(<DevCleanupPage />);
     const header = screen.getByRole("checkbox", {
-      name: "Select all cleanable projects in the filtered results",
+      name: "Project",
     }) as HTMLInputElement;
     const demo = screen.getByRole("checkbox", {
-      name: "Select project Demo",
+      name: "Demo",
     }) as HTMLInputElement;
     const emptyBox = screen.getByRole("checkbox", {
-      name: "Select project Empty",
+      name: "Empty",
     }) as HTMLInputElement;
     expect(emptyBox.disabled).toBe(true);
     expect(header.checked).toBe(false);
@@ -345,13 +345,13 @@ describe("DevCleanupPage header select-all (F06) with unavailable projects", () 
       inspectorProjectId: "p1",
     });
     renderWithProviders(<DevCleanupPage />);
-    expect(screen.getByText(/This scan result is stale/)).toBeTruthy();
+    expect(screen.getByText(/Project files may have changed/)).toBeTruthy();
     const assetBox = screen.getByRole("checkbox", {
       name: "node_modules",
     }) as HTMLInputElement;
     expect(assetBox.disabled).toBe(true);
     const planButton = screen.getByRole("button", {
-      name: "Generate cleanup plan",
+      name: "Clean selected",
     }) as HTMLButtonElement;
     expect(planButton.disabled).toBe(true);
   });
@@ -504,8 +504,8 @@ describe("DiskBasicPage stale banner and table scroll (F03/F22)", () => {
   });
 });
 
-describe("DevCleanupPage refresh metadata on non-project tabs (F12/F13)", () => {
-  it("shows localized refresh scope and omits the elapsed placeholder when duration is absent", () => {
+describe("DevCleanupPage non-project tabs", () => {
+  it("renders shared cache tab without exposing refresh internals", () => {
     const snapshot = makeSnapshot({
       refreshedAtMs: 5000,
       refreshScope: "global-caches",
@@ -518,8 +518,10 @@ describe("DevCleanupPage refresh metadata on non-project tabs (F12/F13)", () => 
       devTab: "caches",
     });
     renderWithProviders(<DevCleanupPage />);
-    expect(screen.getByText(/Last local refresh/)).toBeTruthy();
-    expect(screen.getByText(/Global caches/)).toBeTruthy();
-    expect(screen.queryByText(/用时 —/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Projects" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Shared caches" })).toBeTruthy();
+    expect(
+      screen.queryByText(/refresh_scope|refreshScope|global-caches/i)
+    ).toBeNull();
   });
 });

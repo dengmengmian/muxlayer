@@ -246,25 +246,36 @@ export function GlobalCachesPanel({
                             <Tag tone="warn">{t("cleanup.asset.network")}</Tag>
                           )}
                         </div>
-                        <div className="mt-0.5 break-all font-mono text-[11px] text-text-muted">
-                          {cache.path || t("cleanup.cache.path_unknown")}
-                        </div>
-                        {cache.toolVersion && (
-                          <div className="mt-0.5 text-[11px] text-text-muted">
-                            {t("cleanup.cache.tool_version")}:{" "}
-                            <span className="font-mono">
-                              {cache.toolVersion}
-                            </span>
+                        <details className="mt-1 text-[11px] text-text-muted">
+                          <summary className="cursor-pointer select-none">
+                            {t("cleanup.r8.details")}
+                          </summary>
+                          <div className="mt-1 break-all font-mono">
+                            {cache.path || t("cleanup.cache.path_unknown")}
                           </div>
-                        )}
-                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-text-secondary">
-                          {cache.notes.map((note, i) => (
-                            <li key={i}>{localizeBackendText(note, locale)}</li>
-                          ))}
-                        </ul>
-                        <div className="mt-1 text-[11px] text-text-muted">
-                          {localizeBackendText(cache.recovery, locale)}
-                        </div>
+                          {cache.toolVersion && (
+                            <div className="mt-0.5">
+                              {t("cleanup.cache.tool_version")}:{" "}
+                              <span className="font-mono">
+                                {cache.toolVersion}
+                              </span>
+                            </div>
+                          )}
+                          {cache.notes.length > 0 && (
+                            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-text-secondary">
+                              {cache.notes.map((note, i) => (
+                                <li key={i}>
+                                  {localizeBackendText(note, locale)}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {cache.recovery && (
+                            <div className="mt-1">
+                              {localizeBackendText(cache.recovery, locale)}
+                            </div>
+                          )}
+                        </details>
                       </div>
                       <div className="flex flex-none flex-col items-end gap-0.5 text-right">
                         <span className="text-sm font-medium tabular-nums">

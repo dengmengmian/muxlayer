@@ -80,6 +80,7 @@ interface DiskState {
   cancelLargeScan(): Promise<void>;
   setLargeQuery(patch: Partial<LargeQuery>): Promise<void>;
   toggleLarge(id: string, checked: boolean): void;
+  setLargeSelection(ids: string[], checked: boolean): void;
   selectAllLarge(): void;
   clearLargeSelection(): void;
   createLargePlan(): Promise<void>;
@@ -95,6 +96,7 @@ interface DiskState {
   dupesLimit: number;
   dupesKeep: Record<string, string>;
   dupesSelected: Set<string>;
+  dupesSelectedSizes: Map<string, number>;
 
   loadDupesView(offset?: number, query?: string): Promise<void>;
   refreshAfterMutation(): void;
@@ -114,6 +116,26 @@ interface DiskState {
 let diskPollTimer: ReturnType<typeof setTimeout> | null = null;
 let largePollTimer: ReturnType<typeof setTimeout> | null = null;
 let dupesPollTimer: ReturnType<typeof setTimeout> | null = null;
+
+// Response attribution guards: an older async response must never overwrite a
+// newer one (A -> B -> B returns -> A returns must keep B).
+let diskStateSeq = 0;
+let diskNodeSeq = 0;
+let largeViewSeq = 0;
+let dupesViewSeq = 0;
+let diskPollToken = 0;
+let largePollToken = 0;
+let dupesPollToken = 0;
+let largeIdentity = "";
+let dupesIdentity = "";
+
+function largeViewIdentity(view: LargeView): string {
+  return `${view.scannedAtMs ?? 0}:${view.generation}:${view.totalFound}`;
+}
+
+function dupesViewIdentity(view: DupesView): string {
+  return `${view.scannedAtMs ?? 0}:${view.generation}`;
+}
 
 function sumSizes(ids: Set<string>, sizes: Map<string, number>): number {
   let total = 0;
@@ -161,7 +183,15 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   },
 
   async saveScope(scope) {
-    set({ scopeLoading: true, scopeError: null });
+    dupesIdentity = "";
+    largeIdentity = "";
+    set({
+      scopeLoading: true,
+      scopeError: null,
+      dupesKeep: {},
+      dupesSelected: new Set<string>(),
+      dupesSelectedSizes: new Map<string, number>(),
+    });
     try {
       const info = await cleanupR3Api.scopeSet(scope);
       const prev = get();
@@ -230,20 +260,24 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   diskScanning: false,
 
   async loadDiskState() {
+    const seq = ++diskStateSeq;
     set({ diskLoading: true, diskError: null });
     try {
       const disk = await cleanupR3Api.diskState();
+      if (seq !== diskStateSeq) return;
       set({ disk, diskLoading: false });
       if (disk.meta) {
         await get().loadDiskNode(null);
       }
     } catch (e) {
+      if (seq !== diskStateSeq) return;
       set({ diskError: appErrorText(e), diskLoading: false });
     }
   },
 
   async startDiskScan(root, scope) {
     stopTimer(diskPollTimer);
+    const token = ++diskPollToken;
     const chosen = scope ?? get().scanScope;
     set({
       diskError: null,
@@ -256,8 +290,10 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     try {
       await cleanupR3Api.diskScanStart(root, JSON.stringify(chosen));
       const poll = async () => {
+        if (token !== diskPollToken) return;
         try {
           const state = await cleanupR3Api.diskState();
+          if (token !== diskPollToken) return;
           set({ disk: state });
           if (state.job.state === "running") {
             diskPollTimer = setTimeout(() => void poll(), 150);
@@ -270,11 +306,13 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
             }
           }
         } catch (e) {
+          if (token !== diskPollToken) return;
           set({ diskScanning: false, diskError: appErrorText(e) });
         }
       };
       diskPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
+      if (token !== diskPollToken) return;
       set({ diskScanning: false, diskError: appErrorText(e) });
     }
   },
@@ -288,6 +326,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   },
 
   async loadDiskNode(nodeId, append = false) {
+    const seq = ++diskNodeSeq;
     set({ diskNodeLoading: true, diskNodeError: null });
     try {
       const offset =
@@ -298,6 +337,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
         200,
         get().diskSort
       );
+      if (seq !== diskNodeSeq) return;
       if (
         append &&
         get().diskNode &&
@@ -320,6 +360,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       const disk = get().disk;
       if (disk) set({ disk: { ...disk, stale: res.stale } });
     } catch (e) {
+      if (seq !== diskNodeSeq) return;
       set({ diskNodeError: appErrorText(e), diskNodeLoading: false });
     }
   },
@@ -420,17 +461,30 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   largeViewLoading: false,
 
   async loadLargeView(query) {
+    const seq = ++largeViewSeq;
     const merged = { ...get().largeQuery, ...(query ?? {}) };
     set({ largeQuery: merged, largeLoading: true, largeError: null });
     try {
       const large = await cleanupR3Api.largeView(merged);
-      // Selection ids persist across query refinements within the same scan;
-      // plan creation re-validates every id against the full backend result.
+      if (seq !== largeViewSeq) return;
+      const identity = largeViewIdentity(large);
+      const newScan = identity !== largeIdentity && large.loaded;
+      if (newScan) largeIdentity = identity;
+      // Selection ids persist across query refinements and pages within the
+      // same scan; a new scan resets them.
       set({
         large,
         largeLoading: false,
+        ...(newScan
+          ? {
+              largeSelected: new Set<string>(),
+              largeSelectedSizes: new Map<string, number>(),
+              largeSelectedBytes: 0,
+            }
+          : {}),
       });
     } catch (e) {
+      if (seq !== largeViewSeq) return;
       set({ largeError: appErrorText(e), largeLoading: false });
     }
   },
@@ -450,18 +504,23 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
 
   async startLargeScan(minSizeMb, scope) {
     stopTimer(largePollTimer);
+    const token = ++largePollToken;
+    largeIdentity = "";
     const chosen = scope ?? get().scanScope;
     set({
       largeError: null,
       largeScanning: true,
-      largeSelected: new Set(),
+      largeSelected: new Set<string>(),
+      largeSelectedSizes: new Map<string, number>(),
       largeSelectedBytes: 0,
     });
     try {
       await cleanupR3Api.largeScanStart([], minSizeMb, JSON.stringify(chosen));
       const poll = async () => {
+        if (token !== largePollToken) return;
         try {
           const status = await cleanupR3Api.largeStatus();
+          if (token !== largePollToken) return;
           if (status.state === "running") {
             const cur = get().large;
             if (cur) set({ large: { ...cur, job: status } });
@@ -474,11 +533,13 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
             await get().loadLargeView({ offset: 0 });
           }
         } catch (e) {
+          if (token !== largePollToken) return;
           set({ largeScanning: false, largeError: appErrorText(e) });
         }
       };
       largePollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
+      if (token !== largePollToken) return;
       set({ largeScanning: false, largeError: appErrorText(e) });
     }
   },
@@ -516,15 +577,21 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     });
   },
 
-  selectAllLarge() {
+  setLargeSelection(ids, checked) {
     const view = get().large;
     if (!view) return;
+    const byId = new Map(view.query.items.map((f) => [f.id, f]));
     const next = new Set(get().largeSelected);
     const sizes = new Map(get().largeSelectedSizes);
-    for (const f of view.query.items) {
-      if (f.selectable && !f.protected) {
-        next.add(f.id);
-        sizes.set(f.id, f.sizeBytes);
+    for (const id of ids) {
+      const file = byId.get(id);
+      if (!file || !file.selectable || file.protected) continue;
+      if (checked) {
+        next.add(id);
+        sizes.set(id, file.sizeBytes);
+      } else {
+        next.delete(id);
+        sizes.delete(id);
       }
     }
     set({
@@ -532,6 +599,17 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       largeSelectedSizes: sizes,
       largeSelectedBytes: sumSizes(next, sizes),
     });
+  },
+
+  selectAllLarge() {
+    const view = get().large;
+    if (!view) return;
+    get().setLargeSelection(
+      view.query.items
+        .filter((f) => f.selectable && !f.protected)
+        .map((f) => f.id),
+      true
+    );
   },
 
   clearLargeSelection() {
@@ -583,8 +661,10 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   dupesLimit: 20,
   dupesKeep: {},
   dupesSelected: new Set<string>(),
+  dupesSelectedSizes: new Map<string, number>(),
 
   async loadDupesView(offset, query) {
+    const seq = ++dupesViewSeq;
     const off = offset ?? get().dupesOffset;
     const q = query ?? get().dupesQuery;
     set({
@@ -595,28 +675,53 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     });
     try {
       const dupes = await cleanupR3Api.dupesView(off, get().dupesLimit, q);
-      // Selections are scoped to the loaded page so totals shown to the user
-      // are always derived from data actually on screen.
-      const validKeys = new Set<string>();
-      const validGroups = new Set<string>();
+      if (seq !== dupesViewSeq) return;
+      const identity = dupesViewIdentity(dupes);
+      const newScan = identity !== dupesIdentity && dupes.loaded;
+      if (newScan) dupesIdentity = identity;
+      // Keep selections across pages/filters within one scan. Seed the default
+      // keep path for every loaded group so plans built from hidden pages
+      // always reference a real kept copy.
+      const nextKeep: Record<string, string> = newScan
+        ? {}
+        : { ...get().dupesKeep };
       for (const g of dupes.groups) {
-        validGroups.add(g.id);
-        for (const c of g.copies) validKeys.add(`${g.id}:${c.path}`);
+        if (!nextKeep[g.id]) {
+          const def = g.copies[g.keepIndex]?.path ?? g.copies[0]?.path;
+          if (def) nextKeep[g.id] = def;
+        }
       }
-      const nextSel = new Set<string>();
-      for (const key of get().dupesSelected)
-        if (validKeys.has(key)) nextSel.add(key);
-      const nextKeep: Record<string, string> = {};
-      for (const [gid, kp] of Object.entries(get().dupesKeep)) {
-        if (validGroups.has(gid)) nextKeep[gid] = kp;
+      if (newScan) {
+        set({
+          dupes,
+          dupesLoading: false,
+          dupesKeep: nextKeep,
+          dupesSelected: new Set<string>(),
+          dupesSelectedSizes: new Map<string, number>(),
+        });
+      } else {
+        // Drop selections for a copy that was just set as the kept copy.
+        const nextSel = new Set<string>();
+        const sizes = new Map<string, number>();
+        const oldSizes = get().dupesSelectedSizes;
+        for (const key of get().dupesSelected) {
+          const idx = key.indexOf(":");
+          const gid = key.slice(0, idx);
+          const path = key.slice(idx + 1);
+          if (idx > 0 && nextKeep[gid] === path) continue;
+          nextSel.add(key);
+          if (oldSizes.has(key)) sizes.set(key, oldSizes.get(key) as number);
+        }
+        set({
+          dupes,
+          dupesLoading: false,
+          dupesKeep: nextKeep,
+          dupesSelected: nextSel,
+          dupesSelectedSizes: sizes,
+        });
       }
-      set({
-        dupes,
-        dupesLoading: false,
-        dupesSelected: nextSel,
-        dupesKeep: nextKeep,
-      });
     } catch (e) {
+      if (seq !== dupesViewSeq) return;
       set({ dupesError: appErrorText(e), dupesLoading: false });
     }
   },
@@ -636,19 +741,24 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
 
   async startDupesScan(minSizeMb, scope) {
     stopTimer(dupesPollTimer);
+    const token = ++dupesPollToken;
+    dupesIdentity = "";
     const chosen = scope ?? get().scanScope;
     set({
       dupesError: null,
       dupesScanning: true,
       dupesSelected: new Set(),
+      dupesSelectedSizes: new Map<string, number>(),
       dupesKeep: {},
       dupesOffset: 0,
     });
     try {
       await cleanupR3Api.dupesScanStart([], minSizeMb, JSON.stringify(chosen));
       const poll = async () => {
+        if (token !== dupesPollToken) return;
         try {
           const status = await cleanupR3Api.dupesStatus();
+          if (token !== dupesPollToken) return;
           if (status.state === "running") {
             const cur = get().dupes;
             if (cur) set({ dupes: { ...cur, job: status } });
@@ -661,11 +771,13 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
             await get().loadDupesView(0);
           }
         } catch (e) {
+          if (token !== dupesPollToken) return;
           set({ dupesScanning: false, dupesError: appErrorText(e) });
         }
       };
       dupesPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
+      if (token !== dupesPollToken) return;
       set({ dupesScanning: false, dupesError: appErrorText(e) });
     }
   },
@@ -683,19 +795,15 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   },
 
   setDupesKeep(groupId, path) {
-    const dupes = get().dupes;
+    const key = `${groupId}:${path}`;
     const selected = new Set(get().dupesSelected);
-    if (dupes) {
-      for (const g of dupes.groups) {
-        if (g.id !== groupId) continue;
-        for (const c of g.copies) {
-          if (c.path === path) selected.delete(`${g.id}:${c.path}`);
-        }
-      }
-    }
+    selected.delete(key);
+    const sizes = new Map(get().dupesSelectedSizes);
+    sizes.delete(key);
     set({
       dupesKeep: { ...get().dupesKeep, [groupId]: path },
       dupesSelected: selected,
+      dupesSelectedSizes: sizes,
     });
   },
 
@@ -711,9 +819,15 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     if (checked && path === keep) return; // keep copy can never be removed
     const key = `${groupId}:${path}`;
     const next = new Set(get().dupesSelected);
-    if (checked) next.add(key);
-    else next.delete(key);
-    set({ dupesSelected: next });
+    const sizes = new Map(get().dupesSelectedSizes);
+    if (checked) {
+      next.add(key);
+      sizes.set(key, copy.allocatedBytes);
+    } else {
+      next.delete(key);
+      sizes.delete(key);
+    }
+    set({ dupesSelected: next, dupesSelectedSizes: sizes });
   },
 
   selectGroupRemovable(groupId) {
@@ -724,14 +838,21 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     const keep =
       get().dupesKeep[groupId] ?? group.copies[group.keepIndex]?.path ?? "";
     const next = new Set(get().dupesSelected);
+    const sizes = new Map(get().dupesSelectedSizes);
     for (const c of group.copies) {
-      if (c.path !== keep && c.selectable) next.add(`${groupId}:${c.path}`);
+      if (c.path !== keep && c.selectable) {
+        next.add(`${groupId}:${c.path}`);
+        sizes.set(`${groupId}:${c.path}`, c.allocatedBytes);
+      }
     }
-    set({ dupesSelected: next });
+    set({ dupesSelected: next, dupesSelectedSizes: sizes });
   },
 
   clearDupesSelection() {
-    set({ dupesSelected: new Set<string>() });
+    set({
+      dupesSelected: new Set<string>(),
+      dupesSelectedSizes: new Map<string, number>(),
+    });
   },
 
   async createDupesPlan() {
@@ -749,12 +870,8 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     }
     const removals: DupRemovalRequest[] = [];
     for (const [groupId, paths] of byGroup) {
-      const group = dupes.groups.find((g) => g.id === groupId);
-      if (!group) continue;
-      const keep =
-        get().dupesKeep[groupId] ??
-        group.copies[group.keepIndex]?.path ??
-        group.copies[0]?.path;
+      // Keep path is persisted per group even when the group is on another page.
+      const keep = get().dupesKeep[groupId];
       if (!keep) continue;
       const filtered = paths.filter((p) => p !== keep);
       if (filtered.length === 0) continue;
@@ -767,7 +884,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       set({
         dupesLoading: false,
         dupesSelected: new Set(),
-        dupesKeep: {},
+        dupesSelectedSizes: new Map<string, number>(),
       });
       useCleanupR3.getState().setFilePlan(plan);
     } catch (e) {
@@ -778,10 +895,27 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   refreshAfterMutation() {
     // Refresh any loaded R5 views so stale banners, disabled plan buttons and
     // occupancy counters reflect files changed by a file plan (including the
-    // ones executed from other cleanup pages).
+    // ones executed from other cleanup pages). Selections are dropped because
+    // the file identities may have changed.
     const s = get();
-    if (s.large) void get().loadLargeView();
-    if (s.dupes) void get().loadDupesView(0);
+    dupesIdentity = "";
+    largeIdentity = "";
+    if (s.large) {
+      set({
+        largeSelected: new Set<string>(),
+        largeSelectedSizes: new Map<string, number>(),
+        largeSelectedBytes: 0,
+      });
+      void get().loadLargeView({ offset: 0 });
+    }
+    if (s.dupes) {
+      set({
+        dupesSelected: new Set<string>(),
+        dupesSelectedSizes: new Map<string, number>(),
+        dupesKeep: {},
+      });
+      void get().loadDupesView(0);
+    }
     if (s.disk) void get().loadDiskState();
   },
 }));
