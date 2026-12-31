@@ -1,9 +1,11 @@
-// Unified cleanup scan coordinator (R9 Batch A).
+// Unified cleanup scan coordinator (R9 Batch A / A.1).
 //
 // A full scan is a single backend job: the Rust Scan Coordinator syncs the
-// persistent file index and drives disk → large → dupes → dev → smart itself.
-// The frontend only submits one request, polls the small status payload,
-// surfaces progress, and cancels; page switches never cancel or restart it.
+// persistent file index and runs disk/dev/smart concurrently, then large/dupes
+// once the shared disk snapshot exists. The frontend submits one request,
+// polls the small status payload, refreshes each module view as soon as that
+// module finishes (streaming partial results, R9-045), maps partial/failed/
+// cancelled states faithfully (R9-039), and cancels through the backend.
 
 import { create } from "zustand";
 import { cleanupUnifiedApi, type UnifiedScanStatus } from "@/lib/cleanupUnifiedApi";
@@ -17,6 +19,7 @@ export type FullScanState =
   | "idle"
   | "running"
   | "completed"
+  | "partial"
   | "cancelled"
   | "failed";
 
@@ -27,6 +30,7 @@ interface FullScanStatus {
   errorMessage: string | null;
   startedAtMs: number | null;
   finishedAtMs: number | null;
+  modules: Record<string, string>;
 }
 
 interface ScanCoordinatorState extends FullScanStatus {
@@ -52,10 +56,39 @@ function mapPhase(status: UnifiedScanStatus | null): FullScanPhase {
     case "smart":
       return "smart";
     case "disk":
-    case "preparing":
     case "indexing":
+    case "modules":
+    case "preparing":
     default:
       return "disk";
+  }
+}
+
+async function refreshModuleView(name: string) {
+  switch (name) {
+    case "disk":
+      await useCleanupDisk.getState().loadDiskState();
+      break;
+    case "large":
+      await useCleanupDisk.getState().loadLargeView({ offset: 0 });
+      break;
+    case "dupes":
+      await useCleanupDisk.getState().loadDupesView(0);
+      break;
+    case "smart":
+      await Promise.allSettled([
+        useCleanupR3.getState().loadSmartView(),
+        useCleanupR3.getState().loadOverview(),
+      ]);
+      break;
+    case "dev":
+      await useCleanup
+        .getState()
+        .refreshStatus()
+        .then(() => useCleanup.getState().loadScanResult());
+      break;
+    default:
+      break;
   }
 }
 
@@ -83,6 +116,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
   startedAtMs: null,
   finishedAtMs: null,
   cancelRequested: false,
+  modules: {},
 
   async startFullScan() {
     if (get().state === "running") return;
@@ -96,12 +130,19 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       startedAtMs,
       finishedAtMs: null,
       cancelRequested: false,
+      modules: {},
     });
 
-    const finish = (state: FullScanState, error?: unknown) => {
+    const finish = (
+      state: FullScanState,
+      error?: unknown,
+      fallbackMessage?: string | null
+    ) => {
       if (token !== runToken) return;
       const code = error ? cleanupErrorCode(error) : null;
-      const message = error ? cleanupErrorText(error) : null;
+      const message = error
+        ? cleanupErrorText(error)
+        : fallbackMessage ?? null;
       set({
         state,
         phase: null,
@@ -119,6 +160,8 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       let status = await cleanupUnifiedApi.start(null, false);
       if (token !== runToken) return finish("cancelled");
 
+      const refreshedModules = new Set<string>();
+      let lastGeneration: number | null = null;
       const deadline = Date.now() + 3 * 60 * 60 * 1000;
       while (status.state === "running") {
         if (get().cancelRequested) {
@@ -128,6 +171,29 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
           await cleanupUnifiedApi.cancel().catch(() => false);
           throw { code: "TIMEOUT", message: "扫描超时" };
         }
+        const modules: Record<string, string> = {};
+        for (const [name, mod] of Object.entries(status.modules ?? {})) {
+          modules[name] = mod.state;
+        }
+        if (token === runToken) {
+          set({ phase: mapPhase(status), modules });
+        }
+        // The index generation is published before modules complete: refresh
+        // the overview so space totals appear as early as possible and each
+        // module view updates the moment its module reports done.
+        if (
+          status.indexGeneration != null &&
+          status.indexGeneration !== lastGeneration
+        ) {
+          lastGeneration = status.indexGeneration;
+          void useCleanupR3.getState().loadOverview().catch(() => {});
+        }
+        for (const [name, mod] of Object.entries(status.modules ?? {})) {
+          if (mod.state === "done" && !refreshedModules.has(name)) {
+            refreshedModules.add(name);
+            void refreshModuleView(name).catch(() => {});
+          }
+        }
         await sleep(300);
         if (token !== runToken) return finish("cancelled");
         const latest = await cleanupUnifiedApi.status();
@@ -135,9 +201,6 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
           throw { code: "SCAN_FAILED", message: "扫描任务状态丢失" };
         }
         status = latest;
-        if (token === runToken) {
-          set({ phase: mapPhase(status) });
-        }
       }
 
       if (token !== runToken) return finish("cancelled");
@@ -151,9 +214,20 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
         };
       }
       // Backend state is authoritative: a late cancel click after completion
-      // must show completed results, not a cancelled scan.
+      // must show completed results, not a cancelled scan. A backend `partial`
+      // result is never promoted to `completed` (R9-039).
       await refreshModuleViews();
       if (token !== runToken) return finish("cancelled");
+      if (status.state === "partial") {
+        return finish(
+          "partial",
+          {
+            code: status.errorCode ?? "PARTIAL",
+            message: status.errorMessage ?? "部分内容未能扫描",
+          },
+          status.errorMessage
+        );
+      }
       finish("completed");
     } catch (error) {
       if (get().cancelRequested) {
@@ -182,5 +256,6 @@ export function resetFullScanForTests() {
     startedAtMs: null,
     finishedAtMs: null,
     cancelRequested: false,
+    modules: {},
   });
 }

@@ -6,6 +6,18 @@ const unifiedMock = vi.hoisted(() => ({
   cancel: vi.fn(async () => true),
 }));
 
+const diskMock = vi.hoisted(() => ({
+  loadDiskState: vi.fn(async () => {}),
+  loadLargeView: vi.fn(async () => {}),
+  loadDupesView: vi.fn(async () => {}),
+}));
+
+const cleanupMock = vi.hoisted(() => ({
+  refreshStatus: vi.fn(async () => {}),
+  loadScanResult: vi.fn(async () => {}),
+  loadHistory: vi.fn(async () => {}),
+}));
+
 vi.mock("@/lib/cleanupUnifiedApi", () => ({
   cleanupUnifiedApi: unifiedMock,
 }));
@@ -17,11 +29,7 @@ vi.mock("@/lib/cleanupApi", () => ({
 
 vi.mock("@/store/cleanup", () => ({
   useCleanup: {
-    getState: () => ({
-      refreshStatus: async () => {},
-      loadScanResult: async () => {},
-      loadHistory: async () => {},
-    }),
+    getState: () => cleanupMock,
   },
 }));
 
@@ -37,15 +45,19 @@ vi.mock("@/store/cleanupR3", () => ({
 
 vi.mock("@/store/cleanupDisk", () => ({
   useCleanupDisk: {
-    getState: () => ({
-      loadDiskState: async () => {},
-      loadLargeView: async () => {},
-      loadDupesView: async () => {},
-    }),
+    getState: () => diskMock,
   },
 }));
 
 import { resetFullScanForTests, useCleanupScan } from "./cleanupScan";
+
+function discSpiesClear() {
+  diskMock.loadDiskState.mockClear();
+  diskMock.loadLargeView.mockClear();
+  diskMock.loadDupesView.mockClear();
+  cleanupMock.refreshStatus.mockClear();
+  cleanupMock.loadScanResult.mockClear();
+}
 
 const baseStatus = {
   jobId: "job-1",
@@ -71,6 +83,7 @@ describe("cleanupScan unified coordinator store", () => {
     unifiedMock.start.mockReset();
     unifiedMock.status.mockReset();
     unifiedMock.cancel.mockClear();
+    discSpiesClear();
   });
 
   it("submits one unified backend request instead of chaining five phases", async () => {
@@ -98,6 +111,59 @@ describe("cleanupScan unified coordinator store", () => {
     expect(useCleanupScan.getState().state).toBe("failed");
     expect(useCleanupScan.getState().errorCode).toBe("SCAN_FAILED");
     expect(useCleanupScan.getState().errorMessage).toBe("boom");
+  });
+
+  it("keeps backend partial state instead of promoting it to completed", async () => {
+    unifiedMock.start.mockResolvedValue({ ...baseStatus });
+    unifiedMock.status.mockResolvedValueOnce({
+      ...baseStatus,
+      state: "partial",
+      phase: "done",
+      errorCode: "PARTIAL_COVERAGE",
+      errorMessage: "coverage partial",
+      modules: {
+        disk: { state: "done", message: null },
+        smart: { state: "failed", message: "failed" },
+      },
+    });
+    await useCleanupScan.getState().startFullScan();
+    expect(useCleanupScan.getState().state).toBe("partial");
+    expect(useCleanupScan.getState().errorCode).toBe("PARTIAL_COVERAGE");
+  });
+
+  it("refreshes each module view as soon as its module finishes", async () => {
+    unifiedMock.start.mockResolvedValue({ ...baseStatus });
+    unifiedMock.status
+      .mockResolvedValueOnce({
+        ...baseStatus,
+        phase: "modules",
+        modules: {
+          disk: { state: "done", message: null },
+          dev: { state: "running", message: null },
+        },
+      })
+      .mockResolvedValueOnce({
+        ...baseStatus,
+        state: "partial",
+        phase: "done",
+        modules: {
+          disk: { state: "done", message: null },
+          dev: { state: "done", message: null },
+          smart: { state: "failed", message: "boom" },
+        },
+      });
+    // Use fake timers to skip the 300ms poll delay.
+    vi.useFakeTimers();
+    try {
+      const run = useCleanupScan.getState().startFullScan();
+      await vi.advanceTimersByTimeAsync(1200);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(useCleanupScan.getState().state).toBe("partial");
+    expect(diskMock.loadDiskState).toHaveBeenCalled();
+    expect(cleanupMock.loadScanResult).toHaveBeenCalled();
   });
 
   it("cancels through the unified backend", async () => {

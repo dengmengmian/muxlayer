@@ -930,8 +930,18 @@ impl CleanupManager {
     // -------- scanning --------
 
     pub fn start_scan(self: &Arc<Self>) -> Result<String, AppError> {
+        self.start_scan_with_resolved(None)
+    }
+
+    /// Start a development scan bound to the coordinator's resolved scope:
+    /// the same roots and user exclusions apply as for the index/disk scan
+    /// (R9-038), instead of re-reading a possibly stale saved scope setting.
+    pub fn start_scan_with_resolved(
+        self: &Arc<Self>,
+        resolved: Option<&muxlayer_cleanup::scope::ResolvedScope>,
+    ) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
-        let plan = self.dev_scan_plan(&settings, rules.clone())?;
+        let plan = self.dev_scan_plan_with(&settings, rules.clone(), resolved)?;
         let mut st = self.lock()?;
         if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
@@ -998,12 +1008,16 @@ impl CleanupManager {
     /// remain a user-configured restriction; otherwise the unified ScanScope
     /// (default: Entire Mac) applies and authorization is derived from the
     /// discovered projects.
-    fn dev_scan_plan(
+    fn dev_scan_plan_with(
         &self,
         settings: &CleanupSettings,
         rules: Vec<ProtectionRule>,
+        resolved_override: Option<&muxlayer_cleanup::scope::ResolvedScope>,
     ) -> Result<DevScanPlan, AppError> {
-        if !settings.dev_roots.is_empty() {
+        // When the unified coordinator supplies a resolved scope, it is the
+        // single authority for roots and exclusions (legacy dev_roots does not
+        // override it, otherwise excluded paths could leak into dev results).
+        if resolved_override.is_none() && !settings.dev_roots.is_empty() {
             let roots = Self::authorized_roots(&settings.dev_roots);
             if roots.is_empty() {
                 return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
@@ -1015,8 +1029,13 @@ impl CleanupManager {
                 rules,
             });
         }
-        let scope = super::scope_api::parse_scope(&settings.scan_scope_json)?;
-        let resolved = super::scope_api::resolve_for_shared(&self.shared, &scope)?;
+        let resolved = match resolved_override {
+            Some(r) => r.clone(),
+            None => {
+                let scope = super::scope_api::parse_scope(&settings.scan_scope_json)?;
+                super::scope_api::resolve_for_shared(&self.shared, &scope)?
+            }
+        };
         let roots: Vec<PathBuf> = resolved.roots.iter().map(PathBuf::from).collect();
         if roots.is_empty() {
             return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
@@ -1363,6 +1382,25 @@ impl CleanupManager {
 
     pub fn scan_status(&self) -> Result<Option<ScanStatusView>, AppError> {
         Ok(self.lock()?.status.clone())
+    }
+
+    /// True when the stored development scan result is a completed, current
+    /// snapshot that a no-change unified scan may reuse without re-analysing
+    /// projects. Any config/generation change marks it stale first.
+    pub fn dev_scan_reusable(&self) -> bool {
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        if st.active_scan.is_some() || st.refreshing {
+            return false;
+        }
+        let Some(current) = st.current.as_ref() else {
+            return false;
+        };
+        let Some(status) = st.status.as_ref() else {
+            return false;
+        };
+        !current.stale && status.state == ScanState::Completed
     }
 
     pub fn scan_result_json(&self) -> Result<String, AppError> {

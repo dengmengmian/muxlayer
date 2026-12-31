@@ -42,12 +42,37 @@ async function callJson<T>(
   }
 }
 
-export type UnifiedModuleState = "pending" | "running" | "done" | "failed" | "cancelled";
+export type UnifiedModuleState =
+  | "pending"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled"
+  | "skipped";
+
+export interface ScanMetrics {
+  scopeFingerprint?: string;
+  scanMode?: string | null;
+  indexElapsedMs?: number;
+  directoriesEnumerated?: number;
+  entriesObserved?: number;
+  filesObserved?: number;
+  uniqueFileObjects?: number;
+  metadataBackfills?: number;
+  bulkFallbackDirs?: number;
+  duplicateDirectoryVisits?: number;
+  indexErrors?: number;
+  indexBytes?: number;
+  externalSubprocessCount?: number;
+  modulesSkippedUnchanged?: boolean;
+  phaseMs?: Record<string, number>;
+}
 
 export interface UnifiedScanStatus {
   jobId: string;
   state: "running" | "completed" | "partial" | "cancelled" | "failed";
   phase: string;
+  scopeFingerprint?: string;
   startedAtMs: number;
   finishedAtMs: number | null;
   elapsedMs: number;
@@ -66,6 +91,11 @@ export interface UnifiedScanStatus {
   indexMode: string | null;
   indexFellBackToFull: boolean;
   indexFallbackReason: string | null;
+  watcherUnavailable?: boolean;
+  watcherError?: string | null;
+  coverage?: unknown[];
+  metrics?: ScanMetrics;
+  cancelRequested?: boolean;
 }
 
 export interface AccountingSummary {

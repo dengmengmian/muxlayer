@@ -75,6 +75,15 @@ fn parse_scope(shared: &CleanupShared) -> SmartScope {
 
 /// Start a smart cleanup scan (single-flight, runs on a blocking thread).
 pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppError> {
+    start_smart_scan_scoped(manager, None)
+}
+
+/// Smart scan bound to the coordinator's resolved scope so user exclusions
+/// and protection rules from the same resolution apply (R9-038).
+pub fn start_smart_scan_scoped(
+    manager: &Arc<CleanupManager>,
+    resolved: Option<muxlayer_cleanup::scope::ResolvedScope>,
+) -> Result<JobView, AppError> {
     let shared = &manager.shared;
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
@@ -126,7 +135,11 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
         let (running, running_known) = platform::running_apps();
         let settings = shared.load_settings().unwrap_or_default();
         let scope = parse_scope(shared);
-        let policy = match shared.try_policy_now() {
+        let policy_res = match resolved.as_ref() {
+            Some(r) => super::scope_api::policy_with_scope(shared, r),
+            None => shared.try_policy_now(),
+        };
+        let policy = match policy_res {
             Ok(p) => p,
             Err(e) => {
                 if let Ok(slot_guard) = shared.smart.lock() {

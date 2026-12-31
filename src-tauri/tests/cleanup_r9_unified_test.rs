@@ -71,6 +71,12 @@ fn index_sync_queries_and_restart_recovery() {
         let status = unified::index_status(&shared).unwrap();
         assert_eq!(status["available"], true);
         assert_eq!(status["scopes"].as_array().unwrap().len(), 1);
+        assert!(
+            !info.coverage.is_empty(),
+            "index sync must expose a real coverage record"
+        );
+        assert!(info.coverage[0].get("coverageState").is_some());
+        assert_eq!(info.coverage[0]["observedFiles"].as_u64(), Some(2));
 
         let summary = unified::index_summary(&shared).unwrap();
         assert_eq!(summary.files, 2);
@@ -116,10 +122,20 @@ fn index_sync_queries_and_restart_recovery() {
     let summary = unified::index_summary(&shared2).unwrap();
     assert_eq!(summary.files, 2);
 
-    // No-change sync is a fast incremental pass and keeps the snapshot.
+    // Re-opening a fresh process: a persisted FSEvents cursor lets the
+    // watcher resume (incremental no-change); without one the coordinator
+    // must recalibrate from a full walk instead of trusting "no events".
+    // Either path must preserve the exact same snapshot.
     let info2 = unified::sync_index_for_scope(&shared2, &resolved, false, None).unwrap();
     assert_eq!(info2.accounting.files, 2);
-    assert_eq!(info2.mode.as_deref(), Some("incremental"));
+    assert!(
+        matches!(info2.mode.as_deref(), Some("incremental") | Some("full")),
+        "unexpected mode: {:?}",
+        info2.mode
+    );
+    if info2.mode.as_deref() == Some("incremental") {
+        assert!(!info2.watcher_unavailable);
+    }
 
     // Explicit reset clears the rebuildable index cache.
     unified::reset_index(&shared2).unwrap();
@@ -173,4 +189,118 @@ fn filesystem_event_triggers_incremental_refresh() {
         let info = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
         assert_eq!(info.accounting.files, 2);
     }
+}
+
+
+fn resolved_with_excludes(root: &Path, excludes: Vec<String>, fp: &str) -> ResolvedScope {
+    ResolvedScope {
+        kind: ScanScopeKind::Directories,
+        label_key: "cleanup.scope.directories".to_string(),
+        roots: vec![root.to_string_lossy().into_owned()],
+        roots_display: vec![root.to_string_lossy().into_owned()],
+        volume_ids: vec![],
+        exclusions: excludes,
+        skipped_volumes: vec![],
+        warnings: vec![],
+        fingerprint: fp.to_string(),
+    }
+}
+
+#[test]
+fn exclusions_apply_to_full_and_incremental_index_sync() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup();
+    let excluded_dir = env.root.join("a");
+    let resolved = resolved_with_excludes(
+        &env.root,
+        vec![excluded_dir.to_string_lossy().into_owned()],
+        "r9-test-excluded",
+    );
+    let shared = shared(&env.data);
+    let info = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+    assert_eq!(info.accounting.files, 1, "excluded subtree must not be indexed");
+    let fp = info.scopes[0].scope_fingerprint.clone();
+    let files = unified::index_files(&shared, Some(fp.clone()), 0, 50, 0).unwrap();
+    assert_eq!(files.total, 1);
+    assert!(files.rows[0].path.ends_with("c/two.bin"));
+
+    // A change inside the excluded subtree must never be indexed, even when
+    // the parent directory is refreshed incrementally.
+    fs::write(excluded_dir.join("secret.bin"), vec![9u8; 4096]).unwrap();
+    fs::write(env.root.join("c/three.bin"), vec![4u8; 4096]).unwrap();
+    let mut updated = false;
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        let info = unified::sync_index_for_scope(&shared, &resolved, false, None).unwrap();
+        if info.accounting.files >= 2 {
+            updated = true;
+            break;
+        }
+    }
+    if !updated {
+        let info = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+        assert_eq!(info.accounting.files, 2);
+    }
+    let files = unified::index_files(&shared, Some(fp), 0, 50, 0).unwrap();
+    assert_eq!(files.total, 2);
+    assert!(files.rows.iter().all(|r| !r.path.contains("secret.bin")));
+    assert!(files.rows.iter().all(|r| !r.path.contains("a/one.bin")));
+}
+
+#[test]
+fn watcher_unavailable_forces_full_recalibration_instead_of_reusing_index() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup();
+    let resolved = resolved(&env.root);
+    let shared = shared(&env.data);
+    let first = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+    assert_eq!(first.accounting.files, 2);
+    let fp = first.scopes[0].scope_fingerprint.clone();
+    // Simulate a watcher that failed to arm (R9-044).
+    {
+        let mut watchers = shared.index_watchers.lock().unwrap();
+        let w = watchers
+            .iter_mut()
+            .find(|w| w.scope_fingerprint == fp)
+            .expect("watcher registered");
+        w.watch_available = false;
+        w.watch_error = Some("simulated watcher failure".into());
+    }
+    // Change the filesystem without any recorded event.
+    fs::write(env.root.join("c/added.bin"), vec![5u8; 8192]).unwrap();
+    let info = unified::sync_index_for_scope(&shared, &resolved, false, None).unwrap();
+    // A previously failed watcher is retried; whether the retry succeeds or
+    // not, a newly armed watcher without a proven cursor cannot reuse the old
+    // index, so a full recalibration is mandatory (R9-044).
+    if info.watcher_unavailable {
+        assert!(info.watcher_error.is_some());
+    }
+    assert_eq!(info.mode.as_deref(), Some("full"));
+    assert_eq!(info.accounting.files, 3);
+}
+
+#[test]
+fn overlapping_scopes_are_not_double_counted() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup();
+    let shared = shared(&env.data);
+    let parent = resolved_with_excludes(&env.root, vec![], "r9-overlap-parent");
+    let child_root = env.root.join("a");
+    let child = resolved_with_excludes(&child_root, vec![], "r9-overlap-child");
+    let p_info = unified::sync_index_for_scope(&shared, &parent, true, None).unwrap();
+    let c_info = unified::sync_index_for_scope(&shared, &child, true, None).unwrap();
+    assert_eq!(p_info.accounting.files, 2);
+    assert_eq!(c_info.accounting.files, 1);
+    let summary = unified::index_summary(&shared).unwrap();
+    assert_eq!(summary.files, 2, "nested scope must not be added to global total");
+    let status = unified::index_status(&shared).unwrap();
+    let scopes = status["scopes"].as_array().unwrap();
+    assert_eq!(scopes.len(), 2);
+    let included: usize = scopes
+        .iter()
+        .filter(|s| s["includedInTotal"].as_bool() == Some(true))
+        .count();
+    assert_eq!(included, 1);
+    let total_files = status["summary"]["files"].as_u64().unwrap();
+    assert_eq!(total_files, 2);
 }

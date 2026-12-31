@@ -22,8 +22,8 @@ use muxlayer_index::names::fnv1a_hex;
 use muxlayer_index::query::{
     self, IndexedDirRow, IndexedFileRow, ScopeInfo,
 };
-use muxlayer_index::sync::{sync_scope, SyncOutcome, SyncRequest};
-use muxlayer_index::writer::{CursorUpdate, ScopeSpec};
+use muxlayer_index::sync::{sync_scope, CoverageContext, SyncOutcome, SyncRequest};
+use muxlayer_index::writer::{CursorUpdate, ScopeSpec, WalkSummary};
 use muxlayer_cleanup::accounting::AccountingSummary;
 
 use crate::errors::AppError;
@@ -51,6 +51,28 @@ pub struct IndexScopeStatus {
     pub updated_ms: i64,
 }
 
+/// Diagnostic metrics for one unified scan (names align with the Batch A.1
+/// metrics contract; all values are observed, never estimated).
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanMetrics {
+    pub scope_fingerprint: String,
+    pub scan_mode: Option<String>,
+    pub index_elapsed_ms: u64,
+    pub directories_enumerated: u64,
+    pub entries_observed: u64,
+    pub files_observed: u64,
+    pub unique_file_objects: u64,
+    pub metadata_backfills: u64,
+    pub bulk_fallback_dirs: u64,
+    pub duplicate_directory_visits: u64,
+    pub index_errors: u64,
+    pub index_bytes: u64,
+    pub external_subprocess_count: u64,
+    pub modules_skipped_unchanged: bool,
+    pub phase_ms: BTreeMap<String, i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedStatus {
@@ -58,6 +80,7 @@ pub struct UnifiedStatus {
     /// running | completed | partial | cancelled | failed
     pub state: String,
     pub phase: String,
+    pub scope_fingerprint: String,
     pub started_at_ms: i64,
     pub finished_at_ms: Option<i64>,
     pub elapsed_ms: i64,
@@ -70,32 +93,65 @@ pub struct UnifiedStatus {
     pub index_mode: Option<String>,
     pub index_fell_back_to_full: bool,
     pub index_fallback_reason: Option<String>,
+    #[serde(default)]
+    pub watcher_unavailable: bool,
+    #[serde(default)]
+    pub watcher_error: Option<String>,
+    /// Persisted coverage record(s) for the built root(s).
+    #[serde(default)]
+    pub coverage: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub metrics: ScanMetrics,
+    #[serde(default)]
+    pub cancel_requested: bool,
 }
 
 pub struct RootWatcher {
     pub root: PathBuf,
     pub scope_fingerprint: String,
     pub queue: muxlayer_index::watcher::EventQueue,
+    /// User + internal exclusions applied to events and incremental refresh.
+    pub exclude_paths: Vec<PathBuf>,
+    pub coverage_context: CoverageContext,
+    /// False when the platform watcher could not be armed. The index cannot
+    /// prove "no change" in that state, so the next sync forces a full walk
+    /// (R9-044) instead of silently reusing possibly stale rows.
+    pub watch_available: bool,
+    pub watch_error: Option<String>,
     #[cfg(target_os = "macos")]
     pub fse: Option<muxlayer_index::watcher::FsEventsWatcher>,
+    #[cfg(target_os = "windows")]
+    pub win: Option<muxlayer_index::watcher::WindowsChangeWatcher>,
 }
 
 impl RootWatcher {
-    #[cfg(target_os = "macos")]
     fn drain_events(&mut self) {
+        let mut collected: Vec<muxlayer_index::watcher::WatchEvent> = Vec::new();
+        let mut lost: Option<String> = None;
+        #[cfg(target_os = "macos")]
         if let Some(fse) = self.fse.as_ref() {
             let batch = fse.drain();
             if batch.lost_continuity {
-                self.queue.mark_lost();
+                lost = Some(batch.reason.clone().unwrap_or_else(|| "fsevents_lost".to_string()));
             }
-            for event in &batch.events {
-                self.queue.push(event);
+            collected.extend(batch.events);
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(win) = self.win.as_ref() {
+            let batch = win.drain();
+            if batch.lost_continuity {
+                lost = Some(batch.reason.clone().unwrap_or_else(|| "usn_lost".to_string()));
             }
+            collected.extend(batch.events);
+        }
+        if let Some(reason) = lost {
+            let _ = reason;
+            self.queue.mark_lost();
+        }
+        for event in &collected {
+            self.queue.push(event);
         }
     }
-
-    #[cfg(not(target_os = "macos"))]
-    fn drain_events(&mut self) {}
 
     fn take_dirty(&mut self, require_ready: bool) -> Option<muxlayer_index::watcher::EventBatch> {
         self.drain_events();
@@ -115,19 +171,69 @@ impl RootWatcher {
 
     #[cfg(target_os = "macos")]
     fn latest_cursor(&self) -> Option<i64> {
-        self.fse.as_ref().map(|f| {
-            f.latest_event_id().max(f.baseline_event_id()) as i64
+        self.fse.as_ref().and_then(|f| {
+            if f.is_resumed() {
+                // Replayed history: only advance over events actually
+                // delivered to us, never to the stream's armed baseline.
+                let latest = f.latest_event_id();
+                if latest > 0 {
+                    Some(latest as i64)
+                } else {
+                    None
+                }
+            } else {
+                Some(f.latest_event_id().max(f.baseline_event_id()) as i64)
+            }
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    fn latest_cursor(&self) -> Option<i64> {
+        self.win.as_ref().and_then(|w| {
+            if w.resumed_from_cursor() {
+                let latest = w.latest_event_id();
+                if latest > 0 {
+                    Some(latest as i64)
+                } else {
+                    None
+                }
+            } else {
+                let v = w.latest_event_id().max(w.baseline_event_id());
+                if v > 0 {
+                    Some(v as i64)
+                } else {
+                    None
+                }
+            }
+        })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     fn latest_cursor(&self) -> Option<i64> {
         None
+    }
+
+    fn continuity_guaranteed(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.fse.is_some()
+        }
+        #[cfg(target_os = "windows")]
+        {
+            self.win
+                .as_ref()
+                .map(|w| w.continuity_guaranteed())
+                .unwrap_or(false)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            false
+        }
     }
 }
 
 
-fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec) {
+fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec, current_roots: &[String]) {
     let stale: Vec<String> = {
         let Ok(guard) = shared.index_db.lock() else {
             return;
@@ -135,14 +241,36 @@ fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec) {
         let Some(db) = guard.as_ref() else {
             return;
         };
-        let Ok(scopes) = query::list_scopes(&db.conn) else {
-            return;
+        let root_paths: Vec<PathBuf> = current_roots.iter().map(PathBuf::from).collect();
+        let mut stmt = match db
+            .conn
+            .prepare("SELECT scope_fingerprint, root_path FROM index_scopes")
+        {
+            Ok(st) => st,
+            Err(_) => return,
         };
-        scopes
-            .into_iter()
-            .filter(|s| s.root_path == keep.root && s.scope_fingerprint != keep.scope_fingerprint)
-            .map(|s| s.scope_fingerprint)
-            .collect()
+        let rows = match stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        }) {
+            Ok(rows) => rows,
+            Err(_) => return,
+        };
+        let mut out = Vec::new();
+        for row in rows.flatten() {
+            let (fp, raw_root) = row;
+            if fp == keep.scope_fingerprint {
+                continue;
+            }
+            let root = muxlayer_index::names::decode_path(&raw_root);
+            let same_root = root == keep.root;
+            let nested = root_paths
+                .iter()
+                .any(|r| &root != r && root.starts_with(r));
+            if same_root || nested {
+                out.push(fp);
+            }
+        }
+        out
     };
     if stale.is_empty() {
         return;
@@ -196,78 +324,6 @@ pub fn scope_spec_for(resolved: &ResolvedScope, root: &str) -> ScopeSpec {
     }
 }
 
-fn ensure_watcher(
-    shared: &CleanupShared,
-    spec: &ScopeSpec,
-) -> Result<(), AppError> {
-    {
-        let watchers = shared
-            .index_watchers
-            .lock()
-            .map_err(|_| AppError::internal("索引监听状态不可用"))?;
-        if watchers
-            .iter()
-            .any(|w| w.scope_fingerprint == spec.scope_fingerprint)
-        {
-            return Ok(());
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let since = {
-            let guard = shared
-                .index_db
-                .lock()
-                .map_err(|_| AppError::internal("索引状态不可用"))?;
-            guard.as_ref().and_then(|db| {
-                load_cursor(&db.conn, &spec.scope_fingerprint)
-                    .ok()
-                    .flatten()
-                    .filter(|c| c.journal_kind == "fsevents" && c.cursor > 0)
-                    .map(|c| c.cursor as u64)
-            })
-        };
-        let fse =
-            muxlayer_index::watcher::FsEventsWatcher::start(spec.root.clone(), since, 0.1)
-                .map_err(|e| AppError::internal(format!("无法建立文件系统监听：{e}")))?;
-        let queue = muxlayer_index::watcher::EventQueue::new(
-            512,
-            Duration::from_millis(300),
-            Duration::from_secs(2),
-            true,
-        );
-        let mut watchers = shared
-            .index_watchers
-            .lock()
-            .map_err(|_| AppError::internal("索引监听状态不可用"))?;
-        watchers.push(RootWatcher {
-            root: spec.root.clone(),
-            scope_fingerprint: spec.scope_fingerprint.clone(),
-            queue,
-            fse: Some(fse),
-        });
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let queue = muxlayer_index::watcher::EventQueue::new(
-            512,
-            Duration::from_millis(300),
-            Duration::from_secs(2),
-            true,
-        );
-        let mut watchers = shared
-            .index_watchers
-            .lock()
-            .map_err(|_| AppError::internal("索引监听状态不可用"))?;
-        watchers.push(RootWatcher {
-            root: spec.root.clone(),
-            scope_fingerprint: spec.scope_fingerprint.clone(),
-            queue,
-        });
-    }
-    Ok(())
-}
-
 fn is_self_index_path(shared: &CleanupShared, path: &std::path::Path) -> bool {
     path == shared.app_data_dir
         || path.starts_with(&shared.app_data_dir)
@@ -275,22 +331,241 @@ fn is_self_index_path(shared: &CleanupShared, path: &std::path::Path) -> bool {
         || path.starts_with(&shared.quarantine_root)
 }
 
+fn sync_exclude_paths(shared: &CleanupShared, resolved: &ResolvedScope) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = vec![
+        shared.app_data_dir.clone(),
+        shared.quarantine_root.clone(),
+        index_db_path(shared),
+    ];
+    for ex in &resolved.exclusions {
+        let p = PathBuf::from(ex);
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn coverage_context_for(resolved: &ResolvedScope) -> CoverageContext {
+    CoverageContext {
+        scope_kind: scope_api::kind_key(resolved.kind).to_string(),
+        roots_display: resolved.roots_display.clone(),
+        volume_ids: resolved.volume_ids.clone(),
+        exclusions: resolved.exclusions.clone(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct WatcherState {
+    /// Watcher was already armed from an earlier sync in this process: event
+    /// continuity holds without a fresh resume.
+    already_armed: bool,
+    /// Newly created watcher resumed from a persisted cursor (platform must
+    /// guarantee the cursor semantics; non-persistent sources return false).
+    resumed: bool,
+    /// Platform can prove event continuity for this watcher while running
+    /// (Windows requires USN Journal access; without it a full recalibration
+    /// is forced on every sync).
+    continuous_guaranteed: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn platform_journal_kind() -> &'static str {
+    "fsevents"
+}
+
+#[cfg(target_os = "windows")]
+fn platform_journal_kind() -> &'static str {
+    "usn"
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn platform_journal_kind() -> &'static str {
+    "none"
+}
+
+fn ensure_watcher(
+    shared: &CleanupShared,
+    spec: &ScopeSpec,
+    exclude_paths: Vec<PathBuf>,
+    coverage_context: CoverageContext,
+) -> Result<WatcherState, AppError> {
+    {
+        let mut watchers = shared
+            .index_watchers
+            .lock()
+            .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+        if let Some(existing) = watchers
+            .iter_mut()
+            .find(|w| w.scope_fingerprint == spec.scope_fingerprint)
+        {
+            existing.exclude_paths = exclude_paths.clone();
+            existing.coverage_context = coverage_context.clone();
+            if existing.watch_available {
+                return Ok(WatcherState {
+                    already_armed: true,
+                    resumed: true,
+                    continuous_guaranteed: existing.continuity_guaranteed(),
+                });
+            }
+            // Failed watcher is retried on the next sync instead of staying
+            // permanently unavailable after a transient arm failure.
+            watchers.retain(|w| w.scope_fingerprint != spec.scope_fingerprint);
+        }
+    }
+    let kind = platform_journal_kind();
+    let since = {
+        let guard = shared
+            .index_db
+            .lock()
+            .map_err(|_| AppError::internal("索引状态不可用"))?;
+        guard.as_ref().and_then(|db| {
+            load_cursor(&db.conn, &spec.scope_fingerprint)
+                .ok()
+                .flatten()
+                .filter(|c| c.journal_kind == kind && c.cursor > 0)
+                .map(|c| c.cursor as u64)
+        })
+    };
+    let queue = muxlayer_index::watcher::EventQueue::new(
+        512,
+        Duration::from_millis(300),
+        Duration::from_secs(2),
+        true,
+    );
+    #[cfg(target_os = "macos")]
+    {
+        match muxlayer_index::watcher::FsEventsWatcher::start(spec.root.clone(), since, 0.1) {
+            Ok(fse) => {
+                let resumed = since.is_some();
+                let mut watchers = shared
+                    .index_watchers
+                    .lock()
+                    .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+                watchers.push(RootWatcher {
+                    root: spec.root.clone(),
+                    scope_fingerprint: spec.scope_fingerprint.clone(),
+                    queue,
+                    exclude_paths,
+                    coverage_context,
+                    watch_available: true,
+                    watch_error: None,
+                    fse: Some(fse),
+                });
+                Ok(WatcherState {
+                    already_armed: false,
+                    resumed,
+                    continuous_guaranteed: true,
+                })
+            }
+            Err(msg) => {
+                let mut watchers = shared
+                    .index_watchers
+                    .lock()
+                    .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+                watchers.push(RootWatcher {
+                    root: spec.root.clone(),
+                    scope_fingerprint: spec.scope_fingerprint.clone(),
+                    queue,
+                    exclude_paths,
+                    coverage_context,
+                    watch_available: false,
+                    watch_error: Some(msg.clone()),
+                    fse: None,
+                });
+                Err(AppError::internal(format!("无法建立文件系统监听：{msg}")))
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match muxlayer_index::watcher::WindowsChangeWatcher::start(spec.root.clone(), since, 0.1) {
+            Ok(win) => {
+                let resumed = win.resumed_from_cursor();
+                let mut watchers = shared
+                    .index_watchers
+                    .lock()
+                    .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+                watchers.push(RootWatcher {
+                    root: spec.root.clone(),
+                    scope_fingerprint: spec.scope_fingerprint.clone(),
+                    queue,
+                    exclude_paths,
+                    coverage_context,
+                    watch_available: true,
+                    watch_error: None,
+                    win: Some(win),
+                });
+                Ok(WatcherState {
+                    already_armed: false,
+                    resumed,
+                    continuous_guaranteed: true,
+                })
+            }
+            Err(msg) => {
+                let mut watchers = shared
+                    .index_watchers
+                    .lock()
+                    .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+                watchers.push(RootWatcher {
+                    root: spec.root.clone(),
+                    scope_fingerprint: spec.scope_fingerprint.clone(),
+                    queue,
+                    exclude_paths,
+                    coverage_context,
+                    watch_available: false,
+                    watch_error: Some(msg.clone()),
+                    win: None,
+                });
+                Err(AppError::internal(format!("无法建立文件系统监听：{msg}")))
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let msg = "当前平台不支持文件系统事件监听".to_string();
+        let mut watchers = shared
+            .index_watchers
+            .lock()
+            .map_err(|_| AppError::internal("索引监听状态不可用"))?;
+        watchers.push(RootWatcher {
+            root: spec.root.clone(),
+            scope_fingerprint: spec.scope_fingerprint.clone(),
+            queue,
+            exclude_paths,
+            coverage_context,
+            watch_available: false,
+            watch_error: Some(msg.clone()),
+        });
+        Err(AppError::internal(msg))
+    }
+}
+
+fn path_is_excluded(shared: &CleanupShared, exclude_paths: &[PathBuf], path: &std::path::Path) -> bool {
+    is_self_index_path(shared, path)
+        || exclude_paths
+            .iter()
+            .any(|ex| path == ex.as_path() || path.starts_with(ex))
+}
+
 fn dirty_from_batch(
     shared: &CleanupShared,
     batch: &muxlayer_index::watcher::EventBatch,
+    exclude_paths: &[PathBuf],
 ) -> Vec<DirtyDir> {
     batch
         .events
         .iter()
-        .filter(|e| !is_self_index_path(shared, &e.path))
+        .filter(|e| !path_is_excluded(shared, exclude_paths, &e.path))
         .map(|e| DirtyDir {
             path: e.path.clone(),
-            reason: "fsevent".to_string(),
+            reason: "watcher".to_string(),
             recursive: e.is_dir,
         })
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_index_sync(
     shared: &CleanupShared,
     spec: &ScopeSpec,
@@ -298,6 +573,8 @@ fn run_index_sync(
     events_lost: bool,
     full_rebuild: bool,
     cursor_event_id: Option<i64>,
+    exclude_paths: &[PathBuf],
+    coverage_context: &CoverageContext,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<SyncOutcome, AppError> {
     ensure_index_db(shared)?;
@@ -316,18 +593,13 @@ fn run_index_sync(
                 .unwrap_or_else(|| format!("root:{}", spec.root.display()))
         };
         CursorUpdate {
-            journal_kind: "fsevents".to_string(),
+            journal_kind: platform_journal_kind().to_string(),
             journal_id: volume_id,
             cursor: id,
             valid_from: 0,
         }
     });
-    let exclude_paths = vec![
-        shared.app_data_dir.clone(),
-        shared.quarantine_root.clone(),
-        index_db_path(shared),
-    ];
-    dirty.retain(|d| exclude_paths.iter().all(|ex| !d.path.starts_with(ex)));
+    dirty.retain(|d| !path_is_excluded(shared, exclude_paths, &d.path));
     let req = SyncRequest {
         scope: spec.clone(),
         full_rebuild,
@@ -339,7 +611,8 @@ fn run_index_sync(
             .map(|n| n.get())
             .unwrap_or(2)
             .clamp(1, 8),
-        exclude_paths,
+        exclude_paths: exclude_paths.to_vec(),
+        coverage_context: coverage_context.clone(),
     };
     let mut guard = shared
         .index_db
@@ -350,7 +623,6 @@ fn run_index_sync(
         .ok_or_else(|| AppError::internal("索引数据库不可用"))?;
     let outcome = sync_scope(db, &req, cancel)
         .map_err(|e| AppError::internal(format!("索引同步失败：{e}")))?;
-    let _ = events_lost;
     Ok(outcome)
 }
 
@@ -360,7 +632,13 @@ fn scope_exists(shared: &CleanupShared, scope: &str) -> bool {
     };
     guard
         .as_ref()
-        .map(|db| query::load_scope(&db.conn, scope).ok().flatten().is_some())
+        .map(|db| {
+            query::load_scope(&db.conn, scope)
+                .ok()
+                .flatten()
+                .map(|s| s.active_generation > 0)
+                .unwrap_or(false)
+        })
         .unwrap_or(false)
 }
 
@@ -373,6 +651,46 @@ pub struct IndexSyncInfo {
     pub mode: Option<String>,
     pub fell_back_to_full: bool,
     pub fallback_reason: Option<String>,
+    /// True when no watcher could be armed for at least one root; the index
+    /// was recalibrated from a full walk and cannot be trusted as "no change"
+    /// on the next sync either (R9-044).
+    #[serde(default)]
+    pub watcher_unavailable: bool,
+    #[serde(default)]
+    pub watcher_error: Option<String>,
+    /// Real persisted coverage records for the built roots (R9-040).
+    #[serde(default)]
+    pub coverage: Vec<serde_json::Value>,
+    /// True when the index content changed (full build or non-empty diff).
+    #[serde(default)]
+    pub changed: bool,
+    #[serde(default)]
+    pub entries_changed: u64,
+    #[serde(default)]
+    pub unreadable_dirs: u64,
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    #[serde(default)]
+    pub walk: Option<WalkSummary>,
+}
+
+fn merge_walk(target: &mut WalkSummary, other: &WalkSummary) {
+    target.dirs_enumerated = target.dirs_enumerated.saturating_add(other.dirs_enumerated);
+    target.entries = target.entries.saturating_add(other.entries);
+    target.files = target.files.saturating_add(other.files);
+    target.dirs = target.dirs.saturating_add(other.dirs);
+    target.symlinks = target.symlinks.saturating_add(other.symlinks);
+    target.other = target.other.saturating_add(other.other);
+    target.errors = target.errors.saturating_add(other.errors);
+    target.bulk_calls = target.bulk_calls.saturating_add(other.bulk_calls);
+    target.metadata_calls = target.metadata_calls.saturating_add(other.metadata_calls);
+    target.metadata_backfills = target.metadata_backfills.saturating_add(other.metadata_backfills);
+    target.bulk_fallback_dirs = target.bulk_fallback_dirs.saturating_add(other.bulk_fallback_dirs);
+    target.duplicate_dirs_skipped = target
+        .duplicate_dirs_skipped
+        .saturating_add(other.duplicate_dirs_skipped);
+    target.used_bulk |= other.used_bulk;
+    target.clone_attrs |= other.clone_attrs;
 }
 
 fn merge_accounting(target: &mut AccountingSummary, other: &AccountingSummary) {
@@ -404,6 +722,22 @@ fn merge_accounting(target: &mut AccountingSummary, other: &AccountingSummary) {
     }
 }
 
+/// Drop roots that are contained in another root of the same resolved scope
+/// so overlapping user roots never produce double-counted index scopes.
+fn outermost_roots(roots: &[String]) -> Vec<String> {
+    let mut sorted: Vec<String> = roots.to_vec();
+    sorted.sort_by_key(|r| Path::new(r).components().count());
+    let mut out: Vec<String> = Vec::new();
+    for r in sorted {
+        let p = Path::new(&r);
+        if out.iter().any(|keep| p == Path::new(keep) || p.starts_with(keep)) {
+            continue;
+        }
+        out.push(r);
+    }
+    out
+}
+
 /// Sync the persistent index for every root in a resolved scope.
 pub fn sync_index_for_scope(
     shared: &CleanupShared,
@@ -412,6 +746,7 @@ pub fn sync_index_for_scope(
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<IndexSyncInfo, AppError> {
     ensure_index_db(shared)?;
+    let started = std::time::Instant::now();
     let mut info = IndexSyncInfo {
         accounting: AccountingSummary {
             confidence: "observed".to_string(),
@@ -419,12 +754,36 @@ pub fn sync_index_for_scope(
         },
         ..Default::default()
     };
-    for root in &resolved.roots {
+    let exclude_paths = sync_exclude_paths(shared, resolved);
+    let coverage_context = coverage_context_for(resolved);
+    let roots = outermost_roots(&resolved.roots);
+    for root in &roots {
         let spec = scope_spec_for(resolved, root);
-        if let Err(e) = ensure_watcher(shared, &spec) {
-            eprintln!("[cleanup] watcher unavailable for {root}: {}", e.message);
-        }
+        // R9-044: an unavailable watcher means "no change" cannot be proven.
+        // Recalibrate with a full walk and record that fact in the status.
+        let watch_state = match ensure_watcher(
+            shared,
+            &spec,
+            exclude_paths.clone(),
+            coverage_context.clone(),
+        ) {
+            Ok(state) => Some(state),
+            Err(e) => {
+                eprintln!("[cleanup] watcher unavailable for {root}: {}", e.message);
+                info.watcher_unavailable = true;
+                info.watcher_error = Some(e.message);
+                None
+            }
+        };
+        let watch_ok = watch_state.is_some();
         let existed = scope_exists(shared, &spec.scope_fingerprint);
+        // A newly armed watcher for an existing index must prove it resumed
+        // from a durable cursor (with no unread change gap); otherwise the
+        // previous generation cannot be trusted as "no change".
+        let continuous_since_build = watch_state
+            .map(|st| st.continuous_guaranteed && (st.already_armed || st.resumed))
+            .unwrap_or(false);
+        let must_recalibrate = existed && (!watch_ok || !continuous_since_build);
         let baseline = {
             let watchers = shared.index_watchers.lock().ok();
             watchers
@@ -436,11 +795,28 @@ pub fn sync_index_for_scope(
                 })
                 .unwrap_or(0)
         };
-        let outcome = if !existed || force_full {
-            // Initial full build without a cursor, then apply any events that
-            // arrived during the scan (closing the listen/enumerate race).
-            let full = run_index_sync(shared, &spec, Vec::new(), false, true, None, cancel)?;
-            let post = {
+        let mut did_full = false;
+        let outcome = if !existed || force_full || must_recalibrate {
+            did_full = true;
+            // Initial/full build, then apply any events that arrived during
+            // the scan (closing the listen/enumerate race) when the watcher
+            // is actually armed.
+            let full = run_index_sync(
+                shared,
+                &spec,
+                Vec::new(),
+                false,
+                true,
+                None,
+                &exclude_paths,
+                &coverage_context,
+                cancel,
+            )?;
+            let full_walk = full
+                .full
+                .as_ref()
+                .map(|f| f.walk.clone());
+            let post = if watch_ok {
                 let mut watchers = shared.index_watchers.lock().ok();
                 watchers
                     .as_mut()
@@ -449,35 +825,56 @@ pub fn sync_index_for_scope(
                             .find(|w| w.scope_fingerprint == spec.scope_fingerprint)
                             .and_then(|w| w.take_dirty(false))
                     })
-                    .map(|batch| (dirty_from_batch(shared, &batch), batch))
+                    .map(|batch| {
+                        let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
+                        (dirty, batch)
+                    })
+            } else {
+                None
             };
             match post {
                 Some((dirty, batch)) if !dirty.is_empty() || batch.lost_continuity => {
-                    let latest = batch
-                        .cursor
-                        .max(baseline)
-                        .max(1);
-                    let inc = run_index_sync(
+                    let latest = batch.cursor.max(baseline);
+                    let cursor_update = if latest > 0 { Some(latest) } else { None };
+                    let mut inc = run_index_sync(
                         shared,
                         &spec,
                         dirty,
                         batch.lost_continuity,
                         batch.lost_continuity,
-                        Some(latest),
+                        cursor_update,
+                        &exclude_paths,
+                        &coverage_context,
                         cancel,
                     )?;
-                    if batch.lost_continuity {
-                        inc
-                    } else {
-                        let _ = full;
-                        inc
+                    if !batch.lost_continuity {
+                        // Keep the full-build walk statistics for metrics even
+                        // though the last generation was incremental.
+                        if let Some(w) = full_walk.clone() {
+                            inc.walk = Some(w);
+                        }
+                        let _ = &full;
                     }
+                    inc
                 }
                 _ => {
-                    // No post-scan events: record the baseline cursor.
                     let cursor = if baseline > 0 { Some(baseline) } else { None };
                     if cursor.is_some() {
-                        run_index_sync(shared, &spec, Vec::new(), false, false, cursor, cancel)?
+                        let mut inc = run_index_sync(
+                            shared,
+                            &spec,
+                            Vec::new(),
+                            false,
+                            false,
+                            cursor,
+                            &exclude_paths,
+                            &coverage_context,
+                            cancel,
+                        )?;
+                        if let Some(w) = full_walk.clone() {
+                            inc.walk = Some(w);
+                        }
+                        inc
                     } else {
                         full
                     }
@@ -493,11 +890,15 @@ pub fn sync_index_for_scope(
                             .find(|w| w.scope_fingerprint == spec.scope_fingerprint)
                             .and_then(|w| w.take_dirty(false))
                     })
-                    .map(|batch| (dirty_from_batch(shared, &batch), batch))
+                    .map(|batch| {
+                        let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
+                        (dirty, batch)
+                    })
             };
             match pending {
                 Some((dirty, batch)) => {
-                    let cursor = Some(batch.cursor.max(baseline).max(1));
+                    let value = batch.cursor.max(baseline);
+                    let cursor = if value > 0 { Some(value) } else { None };
                     run_index_sync(
                         shared,
                         &spec,
@@ -505,23 +906,63 @@ pub fn sync_index_for_scope(
                         batch.lost_continuity,
                         batch.lost_continuity,
                         cursor,
+                        &exclude_paths,
+                        &coverage_context,
                         cancel,
                     )?
                 }
                 None => {
                     let cursor = if baseline > 0 { Some(baseline) } else { None };
-                    run_index_sync(shared, &spec, Vec::new(), false, false, cursor, cancel)?
+                    run_index_sync(
+                        shared,
+                        &spec,
+                        Vec::new(),
+                        false,
+                        false,
+                        cursor,
+                        &exclude_paths,
+                        &coverage_context,
+                        cancel,
+                    )?
                 }
             }
         };
         // Remove stale index scopes for the same root (e.g. scope settings or
         // exclusions changed the fingerprint) so summaries never double count
         // and retired watchers do not keep emitting events.
-        prune_stale_scopes(shared, &spec);
-        info.mode = Some(outcome.mode.clone());
+        prune_stale_scopes(shared, &spec, &roots);
+        info.mode = Some(if did_full {
+            "full".to_string()
+        } else {
+            outcome.mode.clone()
+        });
         info.generation = Some(outcome.generation);
         info.fell_back_to_full = outcome.fell_back_to_full;
         info.fallback_reason = outcome.fallback_reason.clone();
+        if let Some(report) = outcome.incremental.as_ref() {
+            let n = report
+                .entries_added
+                .saturating_add(report.entries_updated)
+                .saturating_add(report.entries_removed);
+            info.entries_changed = info.entries_changed.saturating_add(n);
+            info.unreadable_dirs = info.unreadable_dirs.saturating_add(report.unreadable_dirs);
+            if n > 0 || report.unreadable_dirs > 0 || report.requires_full_rescan {
+                info.changed = true;
+            }
+        }
+        if did_full {
+            info.changed = true;
+        }
+        if let Some(cov) = outcome.coverage.as_ref() {
+            if let Ok(v) = serde_json::to_value(cov) {
+                info.coverage.push(v);
+            }
+        }
+        if let Some(full) = outcome.full.as_ref() {
+            let mut walk = info.walk.clone().unwrap_or_default();
+            merge_walk(&mut walk, &full.walk);
+            info.walk = Some(walk);
+        }
         merge_accounting(&mut info.accounting, &outcome.accounting);
         let status = {
             let guard = shared.index_db.lock().ok();
@@ -541,6 +982,7 @@ pub fn sync_index_for_scope(
             info.scopes.push(status);
         }
     }
+    info.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(info)
 }
 
@@ -553,47 +995,9 @@ fn update_unified<F: FnOnce(&mut UnifiedStatus)>(shared: &CleanupShared, job_id:
         if let Some(status) = guard.as_mut() {
             if status.job_id == job_id {
                 f(status);
-                if let Some(started) = Some(status.started_at_ms) {
-                    status.elapsed_ms = now_ms().saturating_sub(started);
-                }
+                status.elapsed_ms = now_ms().saturating_sub(status.started_at_ms);
             }
         }
-    }
-}
-
-fn wait_job(
-    shared: &CleanupShared,
-    job_id: &str,
-    cancel: &AtomicBool,
-    state_fn: &dyn Fn() -> Result<String, AppError>,
-    cancel_fn: &dyn Fn(),
-) -> Result<String, AppError> {
-    let deadline = std::time::Instant::now() + Duration::from_secs(3 * 3600);
-    loop {
-        if cancel.load(Ordering::SeqCst) {
-            cancel_fn();
-            // Give the job a bounded window to stop, then report cancelled.
-            let stop_deadline = std::time::Instant::now() + Duration::from_secs(3);
-            while std::time::Instant::now() < stop_deadline {
-                if state_fn().map(|s| s != "running").unwrap_or(true) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            return Ok("cancelled".to_string());
-        }
-        match state_fn() {
-            Ok(state) if state == "running" => {}
-            Ok(state) => return Ok(state),
-            Err(e) => return Err(e),
-        }
-        if std::time::Instant::now() > deadline {
-            cancel_fn();
-            return Err(AppError::new("TIMEOUT", "扫描超时"));
-        }
-        let _ = job_id;
-        let _ = shared;
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -609,265 +1013,6 @@ fn set_module(shared: &CleanupShared, job_id: &str, name: &str, state: &str, mes
     });
 }
 
-fn run_coordinator(
-    manager: Arc<CleanupManager>,
-    job_id: String,
-    resolved: ResolvedScope,
-    scope_json: String,
-    force_full: bool,
-) {
-    let shared = Arc::clone(&manager.shared);
-    let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-    let cancelled = || cancel.load(Ordering::SeqCst);
-
-    // 1. Persistent index sync (full or incremental).
-    update_unified(&shared, &job_id, |s| s.phase = "disk".to_string());
-    for name in ["disk", "large", "dupes", "dev", "smart"] {
-        set_module(&shared, &job_id, name, "pending", None);
-    }
-    let sync_res = sync_index_for_scope(
-        &shared,
-        &resolved,
-        force_full,
-        Some(&|| cancel.load(Ordering::SeqCst)),
-    );
-    match sync_res {
-        Ok(info) => {
-            update_unified(&shared, &job_id, |s| {
-                s.index_generation = info.generation;
-                s.index_scopes = info.scopes.clone();
-                s.accounting = Some(info.accounting.clone());
-                s.index_mode = info.mode.clone();
-                s.index_fell_back_to_full = info.fell_back_to_full;
-                s.index_fallback_reason = info.fallback_reason.clone();
-            });
-        }
-        Err(e) => {
-            if cancelled() {
-                finalize(&shared, &job_id, "cancelled", None, None);
-            } else {
-                finalize(
-                    &shared,
-                    &job_id,
-                    "failed",
-                    Some(e.code.clone()),
-                    Some(e.message.clone()),
-                );
-            }
-            return;
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-
-    // 2. Existing module jobs driven by the backend in order. The disk scan
-    // still produces the shared snapshot consumed by large/dupes; the index
-    // remains the unified persisted file inventory.
-    let mut failures: Vec<String> = Vec::new();
-
-    // Disk
-    update_unified(&shared, &job_id, |s| s.phase = "disk".to_string());
-    set_module(&shared, &job_id, "disk", "running", None);
-    let disk_res = super::diskj::start_disk_scan(&manager, None, Some(scope_json.clone()));
-    match disk_res {
-        Ok(_) => {
-            let wait = wait_job(
-                &shared,
-                &job_id,
-                &cancel,
-                &|| {
-                    super::diskj::disk_state(&shared)
-                        .map(|v| v.job.state)
-                        .map_err(|e| e)
-                },
-                &|| {
-                    let _ = super::diskj::cancel_disk_scan(&shared);
-                },
-            );
-            match wait {
-                Ok(state) => {
-                    let msg = if state == "completed" {
-                        set_module(&shared, &job_id, "disk", "done", None);
-                        None
-                    } else {
-                        set_module(
-                            &shared,
-                            &job_id,
-                            "disk",
-                            if state == "cancelled" { "cancelled" } else { "failed" },
-                            Some(state.clone()),
-                        );
-                        Some(format!("disk:{state}"))
-                    };
-                    if let Some(m) = msg {
-                        failures.push(m);
-                    }
-                }
-                Err(e) => {
-                    set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
-                    failures.push(format!("disk:{}", e.message));
-                }
-            }
-        }
-        Err(e) => {
-            set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
-            failures.push(format!("disk:{}", e.message));
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-
-    // Large
-    update_unified(&shared, &job_id, |s| s.phase = "large".to_string());
-    set_module(&shared, &job_id, "large", "running", None);
-    match super::largej::start_large_scan(&manager, Vec::new(), None, Some(scope_json.clone())) {
-        Ok(_) => {
-            let wait = wait_job(
-                &shared,
-                &job_id,
-                &cancel,
-                &|| super::largej::large_status(&shared).map(|v| v.state),
-                &|| {
-                    let _ = super::largej::cancel_large_scan(&shared);
-                },
-            );
-            finish_module(&shared, &job_id, "large", wait, &mut failures);
-        }
-        Err(e) => {
-            set_module(&shared, &job_id, "large", "failed", Some(e.message.clone()));
-            failures.push(format!("large:{}", e.message));
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-
-    // Dupes
-    update_unified(&shared, &job_id, |s| s.phase = "dupes".to_string());
-    set_module(&shared, &job_id, "dupes", "running", None);
-    match super::dupesj::start_dupes_scan(&manager, Vec::new(), None, Some(scope_json.clone())) {
-        Ok(_) => {
-            let wait = wait_job(
-                &shared,
-                &job_id,
-                &cancel,
-                &|| super::dupesj::dupes_status(&shared).map(|v| v.state),
-                &|| {
-                    let _ = super::dupesj::cancel_dupes_scan(&shared);
-                },
-            );
-            finish_module(&shared, &job_id, "dupes", wait, &mut failures);
-        }
-        Err(e) => {
-            set_module(&shared, &job_id, "dupes", "failed", Some(e.message.clone()));
-            failures.push(format!("dupes:{}", e.message));
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-
-    // Developer scan
-    update_unified(&shared, &job_id, |s| s.phase = "dev".to_string());
-    set_module(&shared, &job_id, "dev", "running", None);
-    match manager.start_scan() {
-        Ok(_) => {
-            let wait = wait_job(
-                &shared,
-                &job_id,
-                &cancel,
-                &|| {
-                    let status = manager.scan_status()?;
-                    Ok(status
-                        .map(|s| match s.state {
-                            muxlayer_cleanup::types::ScanState::Running => "running".to_string(),
-                            muxlayer_cleanup::types::ScanState::Completed => "completed".to_string(),
-                            muxlayer_cleanup::types::ScanState::Cancelled => "cancelled".to_string(),
-                            muxlayer_cleanup::types::ScanState::Failed => "failed".to_string(),
-                        })
-                        .unwrap_or_else(|| "completed".to_string()))
-                },
-                &|| {
-                    let _ = manager.cancel_scan(None);
-                },
-            );
-            finish_module(&shared, &job_id, "dev", wait, &mut failures);
-        }
-        Err(e) => {
-            set_module(&shared, &job_id, "dev", "failed", Some(e.message.clone()));
-            failures.push(format!("dev:{}", e.message));
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-
-    // Smart cleanup
-    update_unified(&shared, &job_id, |s| s.phase = "smart".to_string());
-    set_module(&shared, &job_id, "smart", "running", None);
-    match super::smart_api::start_smart_scan(&manager) {
-        Ok(_) => {
-            let wait = wait_job(
-                &shared,
-                &job_id,
-                &cancel,
-                &|| super::smart_api::smart_status(&shared).map(|v| v.state),
-                &|| {
-                    let _ = super::smart_api::cancel_smart_scan(&shared);
-                },
-            );
-            finish_module(&shared, &job_id, "smart", wait, &mut failures);
-        }
-        Err(e) => {
-            set_module(&shared, &job_id, "smart", "failed", Some(e.message.clone()));
-            failures.push(format!("smart:{}", e.message));
-        }
-    }
-    if cancelled() {
-        finalize(&shared, &job_id, "cancelled", None, None);
-        return;
-    }
-    if failures.is_empty() {
-        finalize(&shared, &job_id, "completed", None, None);
-    } else {
-        finalize(
-            &shared,
-            &job_id,
-            "partial",
-            Some("MODULE_FAILED".to_string()),
-            Some(failures.join("; ")),
-        );
-    }
-}
-
-fn finish_module(
-    shared: &CleanupShared,
-    job_id: &str,
-    name: &str,
-    wait: Result<String, AppError>,
-    failures: &mut Vec<String>,
-) {
-    match wait {
-        Ok(state) if state == "completed" => set_module(shared, job_id, name, "done", None),
-        Ok(state) => {
-            let module_state = if state == "cancelled" { "cancelled" } else { "failed" };
-            set_module(shared, job_id, name, module_state, Some(state.clone()));
-            failures.push(format!("{name}:{state}"));
-        }
-        Err(e) => {
-            set_module(shared, job_id, name, "failed", Some(e.message.clone()));
-            failures.push(format!("{name}:{}", e.message));
-        }
-    }
-}
-
 fn finalize(
     shared: &CleanupShared,
     job_id: &str,
@@ -881,7 +1026,510 @@ fn finalize(
         s.finished_at_ms = Some(now_ms());
         s.error_code = error_code;
         s.error_message = error_message;
+        s.cancel_requested = false;
     });
+}
+
+/// True when every module cache already holds a current, non-stale result for
+/// this scope at the current generation, so a no-change index sync can skip
+/// re-running the derived jobs entirely.
+fn module_cache_reusable(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    manager: &CleanupManager,
+) -> bool {
+    let fp = &resolved.fingerprint;
+    let gen = shared.generation();
+    let gcd = shared.generation();
+    let disk_ok = shared
+        .disk
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|c| {
+            let job = c.slot.view_snapshot();
+            let scope_ok = c
+                .scope
+                .lock()
+                .ok()
+                .and_then(|s| s.clone())
+                .map(|s| &s.fingerprint == fp)
+                .unwrap_or(false);
+            let result_ok = c.slot.result.lock().ok().map(|r| r.is_some()).unwrap_or(false);
+            job.state == "completed" && job.generation == gen && scope_ok && result_ok
+        })
+        .unwrap_or(false);
+    let large_ok = shared
+        .large
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|c| {
+            let job = c.slot.view_snapshot();
+            let scope_ok = c
+                .scope
+                .lock()
+                .ok()
+                .and_then(|s| s.clone())
+                .map(|s| &s.fingerprint == fp)
+                .unwrap_or(false);
+            let result_ok = c
+                .slot
+                .result
+                .lock()
+                .ok()
+                .and_then(|r| r.clone())
+                .map(|r| r.generation == gcd)
+                .unwrap_or(false);
+            job.state == "completed" && scope_ok && result_ok
+        })
+        .unwrap_or(false);
+    let dupes_ok = shared
+        .dupes
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .map(|c| {
+            let job = c.slot.view_snapshot();
+            let scope_ok = c
+                .scope
+                .lock()
+                .ok()
+                .and_then(|s| s.clone())
+                .map(|s| &s.fingerprint == fp)
+                .unwrap_or(false);
+            let result_ok = c
+                .slot
+                .result
+                .lock()
+                .ok()
+                .and_then(|r| r.clone())
+                .map(|r| r.generation == gcd)
+                .unwrap_or(false);
+            job.state == "completed" && scope_ok && result_ok
+        })
+        .unwrap_or(false);
+    let smart_ok = shared
+        .smart
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|c| {
+            let job = c.slot.view_snapshot();
+            let cached_gen = c
+                .slot
+                .result
+                .lock()
+                .ok()
+                .and_then(|r| r.as_ref().map(|r| r.generation));
+            job.state == "completed" && cached_gen == Some(gcd)
+        }))
+        .unwrap_or(false);
+    disk_ok && large_ok && dupes_ok && smart_ok && manager.dev_scan_reusable()
+}
+
+const ALL_MODULES: [&str; 5] = ["disk", "large", "dupes", "dev", "smart"];
+
+struct ModuleRuntime {
+    name: &'static str,
+    started: bool,
+    terminal: bool,
+    failed: bool,
+}
+
+impl ModuleRuntime {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            started: false,
+            terminal: false,
+            failed: false,
+        }
+    }
+}
+
+fn module_job_state(shared: &CleanupShared, manager: &CleanupManager, name: &str) -> String {
+    match name {
+        "disk" => super::diskj::disk_state(shared)
+            .map(|v| v.job.state)
+            .unwrap_or_else(|_| "failed".to_string()),
+        "large" => super::largej::large_status(shared)
+            .map(|v| v.state)
+            .unwrap_or_else(|_| "failed".to_string()),
+        "dupes" => super::dupesj::dupes_status(shared)
+            .map(|v| v.state)
+            .unwrap_or_else(|_| "failed".to_string()),
+        "smart" => super::smart_api::smart_status(shared)
+            .map(|v| v.state)
+            .unwrap_or_else(|_| "failed".to_string()),
+        "dev" => manager
+            .scan_status()
+            .ok()
+            .flatten()
+            .map(|s| match s.state {
+                muxlayer_cleanup::types::ScanState::Running => "running".to_string(),
+                muxlayer_cleanup::types::ScanState::Completed => "completed".to_string(),
+                muxlayer_cleanup::types::ScanState::Cancelled => "cancelled".to_string(),
+                muxlayer_cleanup::types::ScanState::Failed => "failed".to_string(),
+            })
+            .unwrap_or_else(|| "failed".to_string()),
+        _ => "failed".to_string(),
+    }
+}
+
+fn start_module(
+    shared: &CleanupShared,
+    manager: &Arc<CleanupManager>,
+    job_id: &str,
+    name: &str,
+    scope_json: &str,
+    resolved: &ResolvedScope,
+) -> Result<(), AppError> {
+    set_module(shared, job_id, name, "running", None);
+    let res: Result<(), AppError> = match name {
+        "disk" => super::diskj::start_disk_scan(manager, None, Some(scope_json.to_string())).map(|_| ()),
+        "large" => super::largej::start_large_scan(manager, Vec::new(), None, Some(scope_json.to_string())).map(|_| ()),
+        "dupes" => super::dupesj::start_dupes_scan(manager, Vec::new(), None, Some(scope_json.to_string())).map(|_| ()),
+        "dev" => manager.start_scan_with_resolved(Some(resolved)).map(|_| ()),
+        "smart" => super::smart_api::start_smart_scan_scoped(manager, Some(resolved.clone())).map(|_| ()),
+        _ => Err(AppError::internal("未知扫描模块")),
+    };
+    res
+}
+
+fn cancel_module(shared: &CleanupShared, manager: &CleanupManager, name: &str) {
+    match name {
+        "disk" => {
+            let _ = super::diskj::cancel_disk_scan(shared);
+        }
+        "large" => {
+            let _ = super::largej::cancel_large_scan(shared);
+        }
+        "dupes" => {
+            let _ = super::dupesj::cancel_dupes_scan(shared);
+        }
+        "smart" => {
+            let _ = super::smart_api::cancel_smart_scan(shared);
+        }
+        "dev" => {
+            let _ = manager.cancel_scan(None);
+        }
+        _ => {}
+    }
+}
+
+fn run_coordinator(
+    manager: Arc<CleanupManager>,
+    job_id: String,
+    resolved: ResolvedScope,
+    scope_json: String,
+    force_full: bool,
+) {
+    let shared = Arc::clone(&manager.shared);
+    let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let cancelled = || cancel.load(Ordering::SeqCst);
+    let commands_before = muxlayer_cleanup::proc::commands_executed();
+    let mut metrics = ScanMetrics {
+        scope_fingerprint: resolved.fingerprint.clone(),
+        ..Default::default()
+    };
+
+    // 1. Persistent index sync (full or incremental).
+    update_unified(&shared, &job_id, |s| s.phase = "indexing".to_string());
+    for name in ALL_MODULES {
+        set_module(&shared, &job_id, name, "pending", None);
+    }
+    let t_index = std::time::Instant::now();
+    let sync_res = sync_index_for_scope(
+        &shared,
+        &resolved,
+        force_full,
+        Some(&|| cancel.load(Ordering::SeqCst)),
+    );
+    metrics.index_elapsed_ms = t_index.elapsed().as_millis() as u64;
+    metrics
+        .phase_ms
+        .insert("indexing".to_string(), metrics.index_elapsed_ms as i64);
+    let sync_info = match sync_res {
+        Ok(info) => info,
+        Err(e) => {
+            if cancelled() {
+                for name in ALL_MODULES {
+                    set_module(&shared, &job_id, name, "cancelled", None);
+                }
+                finalize(&shared, &job_id, "cancelled", None, None);
+            } else {
+                finalize(
+                    &shared,
+                    &job_id,
+                    "failed",
+                    Some(e.code.clone()),
+                    Some(e.message.clone()),
+                );
+            }
+            return;
+        }
+    };
+    {
+        let walk = sync_info.walk.clone().unwrap_or_default();
+        metrics.scan_mode = sync_info.mode.clone();
+        metrics.directories_enumerated = walk.dirs_enumerated;
+        metrics.entries_observed = walk.entries;
+        metrics.files_observed = walk.files;
+        metrics.unique_file_objects = sync_info.accounting.files;
+        metrics.metadata_backfills = walk.metadata_backfills;
+        metrics.bulk_fallback_dirs = walk.bulk_fallback_dirs;
+        metrics.duplicate_directory_visits = walk.duplicate_dirs_skipped;
+        metrics.index_errors = walk.errors.saturating_add(sync_info.unreadable_dirs);
+        let index_bytes = shared
+            .index_db
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|db| db.size_on_disk()))
+            .unwrap_or(0);
+        metrics.index_bytes = index_bytes;
+    }
+    update_unified(&shared, &job_id, |s| {
+        s.index_generation = sync_info.generation;
+        s.index_scopes = sync_info.scopes.clone();
+        s.accounting = Some(sync_info.accounting.clone());
+        s.index_mode = sync_info.mode.clone();
+        s.index_fell_back_to_full = sync_info.fell_back_to_full;
+        s.index_fallback_reason = sync_info.fallback_reason.clone();
+        s.watcher_unavailable = sync_info.watcher_unavailable;
+        s.watcher_error = sync_info.watcher_error.clone();
+        s.coverage = sync_info.coverage.clone();
+        s.metrics = metrics.clone();
+    });
+    if cancelled() {
+        for name in ALL_MODULES {
+            set_module(&shared, &job_id, name, "cancelled", None);
+        }
+        finalize(&shared, &job_id, "cancelled", None, None);
+        return;
+    }
+
+    let coverage_partial = sync_info.coverage.iter().any(|c| {
+        c.get("coverageState")
+            .and_then(|v| v.as_str())
+            .map(|s| s == "partial" || s == "cancelled")
+            .unwrap_or(false)
+    });
+
+    // 2a. No-change fast path: valid index + current module results -> reuse.
+    // Coverage partial remains partial even when nothing changed (R9-039).
+    if !sync_info.changed
+        && sync_info.mode.as_deref() == Some("incremental")
+        && module_cache_reusable(&shared, &resolved, &manager)
+    {
+        for name in ALL_MODULES {
+            set_module(
+                &shared,
+                &job_id,
+                name,
+                "skipped",
+                Some("unchanged".to_string()),
+            );
+        }
+        metrics.modules_skipped_unchanged = true;
+        metrics.external_subprocess_count = muxlayer_cleanup::proc::commands_executed()
+            .saturating_sub(commands_before);
+        update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
+        if coverage_partial {
+            finalize(
+                &shared,
+                &job_id,
+                "partial",
+                Some("PARTIAL_COVERAGE".to_string()),
+                Some("coverage partial".to_string()),
+            );
+        } else {
+            finalize(&shared, &job_id, "completed", None, None);
+        }
+        return;
+    }
+
+    // 2b. Run modules: disk, dev and smart start concurrently; large/dupes
+    // reuse the shared snapshot as soon as disk finishes (no second base
+    // traversal). Each module publishes its own completion so the UI can show
+    // partial results while others still run.
+    update_unified(&shared, &job_id, |s| s.phase = "modules".to_string());
+    let t_modules = std::time::Instant::now();
+    let mut runtimes: Vec<ModuleRuntime> = ALL_MODULES
+        .iter()
+        .map(|n| ModuleRuntime::new(n))
+        .collect();
+    let mut failures: Vec<String> = Vec::new();
+    let mut phase_ms_index = 0usize;
+
+    let start = |rt: &mut ModuleRuntime,
+                 shared: &CleanupShared,
+                 manager: &Arc<CleanupManager>,
+                 job_id: &str,
+                 scope_json: &str,
+                 failures: &mut Vec<String>| {
+        match start_module(shared, manager, job_id, rt.name, scope_json, &resolved) {
+            Ok(()) => {
+                rt.started = true;
+            }
+            Err(e) => {
+                rt.started = true;
+                rt.terminal = true;
+                rt.failed = true;
+                set_module(shared, job_id, rt.name, "failed", Some(e.message.clone()));
+                failures.push(format!("{}:{}", rt.name, e.message));
+            }
+        }
+    };
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3 * 3600);
+    let mut cancel_wait_started: Option<std::time::Instant> = None;
+    loop {
+        let cancel_requested = cancelled() || cancel_wait_started.is_some();
+        if cancel_requested {
+            if cancel_wait_started.is_none() {
+                cancel_wait_started = Some(std::time::Instant::now());
+            }
+            for rt in runtimes.iter_mut() {
+                if rt.started && !rt.terminal {
+                    cancel_module(&shared, &manager, rt.name);
+                }
+            }
+            // Bounded wait so all workers stop before we report cancelled.
+            let all_stopped = runtimes.iter().all(|rt| {
+                !rt.started
+                    || rt.terminal
+                    || module_job_state(&shared, &manager, rt.name) != "running"
+            });
+            if all_stopped
+                || cancel_wait_started
+                    .map(|t| t.elapsed() > Duration::from_secs(2))
+                    .unwrap_or(false)
+            {
+                for rt in runtimes.iter_mut() {
+                    if !rt.terminal {
+                        rt.terminal = true;
+                        set_module(&shared, &job_id, rt.name, "cancelled", None);
+                    }
+                }
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        // Start the independent modules on the first iteration.
+        if !runtimes[0].started {
+            for idx in [0usize, 3usize, 4usize] {
+                // disk, dev, smart
+                let shared_ref = &shared;
+                let manager_ref = &manager;
+                let rt = &mut runtimes[idx];
+                start(
+                    rt,
+                    shared_ref,
+                    manager_ref,
+                    &job_id,
+                    &scope_json,
+                    &mut failures,
+                );
+            }
+        }
+        // large/dupes start once disk reached a terminal state (they reuse
+        // the shared snapshot produced by disk when it completed).
+        if runtimes[0].terminal {
+            for idx in [1usize, 2usize] {
+                if !runtimes[idx].started {
+                    let shared_ref = &shared;
+                    let manager_ref = &manager;
+                    let rt = &mut runtimes[idx];
+                    start(
+                        rt,
+                        shared_ref,
+                        manager_ref,
+                        &job_id,
+                        &scope_json,
+                        &mut failures,
+                    );
+                }
+            }
+        }
+        // Poll started modules.
+        for rt in runtimes.iter_mut() {
+            if !rt.started || rt.terminal {
+                continue;
+            }
+            let state = module_job_state(&shared, &manager, rt.name);
+            if state == "running" {
+                continue;
+            }
+            rt.terminal = true;
+            if state == "completed" {
+                set_module(&shared, &job_id, rt.name, "done", None);
+            } else if state == "cancelled" {
+                set_module(&shared, &job_id, rt.name, "cancelled", None);
+                failures.push(format!("{}:cancelled", rt.name));
+            } else {
+                rt.failed = true;
+                set_module(&shared, &job_id, rt.name, "failed", Some(state.clone()));
+                failures.push(format!("{}:{}", rt.name, state));
+            }
+        }
+        if runtimes.iter().all(|rt| rt.terminal) {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            for rt in runtimes.iter_mut() {
+                if rt.started && !rt.terminal {
+                    cancel_module(&shared, &manager, rt.name);
+                }
+            }
+            finalize(
+                &shared,
+                &job_id,
+                "failed",
+                Some("TIMEOUT".to_string()),
+                Some("扫描超时".to_string()),
+            );
+            return;
+        }
+        let _ = phase_ms_index;
+        phase_ms_index += 1;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    metrics
+        .phase_ms
+        .insert("modules".to_string(), t_modules.elapsed().as_millis() as i64);
+    metrics.external_subprocess_count = muxlayer_cleanup::proc::commands_executed()
+        .saturating_sub(commands_before);
+    update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
+
+    if cancelled() {
+        finalize(&shared, &job_id, "cancelled", None, None);
+        return;
+    }
+    if failures.is_empty() && !coverage_partial {
+        finalize(&shared, &job_id, "completed", None, None);
+    } else {
+        let code = if failures.is_empty() {
+            "PARTIAL_COVERAGE"
+        } else {
+            "MODULE_FAILED"
+        };
+        let mut msg = failures.join("; ");
+        if coverage_partial {
+            if !msg.is_empty() {
+                msg.push_str("; ");
+            }
+            msg.push_str("coverage partial");
+        }
+        finalize(
+            &shared,
+            &job_id,
+            "partial",
+            Some(code.to_string()),
+            if msg.is_empty() { None } else { Some(msg) },
+        );
+    }
 }
 
 /// Start (or return the already running) unified cleanup scan.
@@ -896,19 +1544,6 @@ pub fn start_unified_scan(
             "CLEANUP_PLAN_ALREADY_STARTED",
             "清理执行中，请等待完成后再开始扫描",
         ));
-    }
-    // Single-flight: return current running status instead of spawning a
-    // duplicate job.
-    {
-        let guard = shared
-            .unified
-            .lock()
-            .map_err(|_| AppError::internal("扫描协调状态不可用"))?;
-        if let Some(current) = guard.as_ref() {
-            if current.state == "running" {
-                return Ok(current.clone());
-            }
-        }
     }
     // Backend resolves the scope: explicit request, otherwise the saved
     // unified scope setting, otherwise the default entire-Mac scope.
@@ -936,19 +1571,68 @@ pub fn start_unified_scan(
         job_id: job_id.clone(),
         state: "running".to_string(),
         phase: "preparing".to_string(),
+        scope_fingerprint: resolved.fingerprint.clone(),
         started_at_ms: started,
         elapsed_ms: 0,
         ..Default::default()
     };
-    {
-        let mut guard = shared
-            .unified
-            .lock()
-            .map_err(|_| AppError::internal("扫描协调状态不可用"))?;
-        *guard = Some(initial.clone());
+    // Single-flight: check + occupy the status slot under one lock so two
+    // concurrent starts can never both spawn a coordinator. The running task
+    // is shared only for the same scope; a different scope is rejected. If the
+    // running task is already being cancelled, wait briefly so "cancel then
+    // rescan" starts a fresh job.
+    let mut placed = false;
+    for attempt in 0..25 {
+        let wait_for_cancel = {
+            let mut guard = shared
+                .unified
+                .lock()
+                .map_err(|_| AppError::internal("扫描协调状态不可用"))?;
+            if let Some(current) = guard.as_ref() {
+                if current.state == "running" {
+                    if !current.cancel_requested
+                        && current.scope_fingerprint == resolved.fingerprint
+                    {
+                        return Ok(current.clone());
+                    }
+                    if !current.cancel_requested {
+                        return Err(AppError::new(
+                            "CLEANUP_SCAN_IN_PROGRESS",
+                            "另一个范围的扫描正在进行中，请先取消",
+                        ));
+                    }
+                    true
+                } else {
+                    *guard = Some(initial.clone());
+                    placed = true;
+                    false
+                }
+            } else {
+                *guard = Some(initial.clone());
+                placed = true;
+                false
+            }
+        };
+        if placed {
+            break;
+        }
+        if !wait_for_cancel {
+            break;
+        }
+        if attempt == 24 {
+            return Err(AppError::new(
+                "CLEANUP_SCAN_IN_PROGRESS",
+                "上一轮扫描正在停止，请稍后重试",
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    // Store cancel flag in a separate registry keyed by job id (kept in the
-    // module-level map to avoid serializing it).
+    if !placed {
+        return Err(AppError::new(
+            "CLEANUP_SCAN_IN_PROGRESS",
+            "扫描任务正在启动，请稍后重试",
+        ));
+    }
     register_cancel(&job_id, cancel_flag.clone());
     let manager_clone = manager.clone();
     let job_clone = job_id.clone();
@@ -991,11 +1675,14 @@ pub fn unified_status(shared: &CleanupShared) -> Option<UnifiedStatus> {
 
 pub fn cancel_unified_scan(shared: &CleanupShared) -> bool {
     let job_id = {
-        let Ok(guard) = shared.unified.lock() else {
+        let Ok(mut guard) = shared.unified.lock() else {
             return false;
         };
-        match guard.as_ref() {
-            Some(s) if s.state == "running" => s.job_id.clone(),
+        match guard.as_mut() {
+            Some(s) if s.state == "running" => {
+                s.cancel_requested = true;
+                s.job_id.clone()
+            }
             _ => return false,
         }
     };
@@ -1033,7 +1720,13 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
         .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
     let scopes = query::list_scopes(&conn)
         .map_err(|e| AppError::internal(format!("无法读取索引范围：{e}")))?;
-    let mut summaries = Vec::new();
+    // Overlapping scopes (e.g. `/` and `/Users`) must not be double counted in
+    // global totals: only the outermost canonical scope contributes (R9-042).
+    let canonical: std::collections::HashSet<String> =
+        query::canonical_scopes(scopes.clone())
+            .into_iter()
+            .map(|s| s.scope_fingerprint)
+            .collect();
     let mut total = AccountingSummary {
         confidence: "observed".to_string(),
         ..Default::default()
@@ -1042,8 +1735,11 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
     let mut updated_ms = 0i64;
     for s in &scopes {
         let summary = query::summary(&conn, &s.scope_fingerprint).ok().flatten();
-        if let Some(sum) = &summary {
-            merge_accounting(&mut total, sum);
+        let included = canonical.contains(&s.scope_fingerprint);
+        if included {
+            if let Some(sum) = &summary {
+                merge_accounting(&mut total, sum);
+            }
         }
         updated_ms = updated_ms.max(s.updated_ms);
         scope_views.push(serde_json::json!({
@@ -1053,17 +1749,15 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
             "journalKind": s.journal_kind,
             "activeGeneration": s.active_generation,
             "updatedMs": s.updated_ms,
+            "includedInTotal": included,
             "summary": summary,
         }));
-        if let Some(sum) = summary {
-            summaries.push(sum);
-        }
     }
     Ok(serde_json::json!({
         "available": true,
         "path": path.to_string_lossy(),
         "dbBytes": db_bytes,
-        "schemaVersion": 1,
+        "schemaVersion": muxlayer_index::schema::SCHEMA_VERSION,
         "scopes": scope_views,
         "summary": if scopes.is_empty() { serde_json::Value::Null } else { serde_json::to_value(&total).unwrap_or(serde_json::Value::Null) },
         "updatedMs": updated_ms,
@@ -1077,15 +1771,16 @@ fn resolve_query_scope(conn: &rusqlite::Connection, requested: Option<&str>) -> 
             .ok_or_else(|| AppError::new("NOT_FOUND", "索引范围不存在"));
     }
     let scopes = query::list_scopes(conn).map_err(|e| AppError::internal(e.to_string()))?;
-    match scopes.len() {
-        0 => Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引")),
-        1 => Ok(scopes.into_iter().next().unwrap()),
-        _ => {
-            // Pick the most recently updated scope for default single-scope
-            // queries; callers can disambiguate via scope_fingerprint.
-            Ok(scopes.into_iter().next().unwrap())
-        }
+    if scopes.is_empty() {
+        return Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引"));
     }
+    // Prefer the outermost canonical scopes so nested duplicates never become
+    // the implicit default; callers can still select any scope explicitly.
+    let canonical = query::canonical_scopes(scopes);
+    Ok(canonical
+        .into_iter()
+        .max_by_key(|s| s.updated_ms)
+        .expect("non-empty canonical scopes"))
 }
 
 pub fn index_summary(shared: &CleanupShared) -> Result<AccountingSummary, AppError> {
@@ -1099,11 +1794,12 @@ pub fn index_summary(shared: &CleanupShared) -> Result<AccountingSummary, AppErr
     if scopes.is_empty() {
         return Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引"));
     }
+    let canonical = query::canonical_scopes(scopes);
     let mut total = AccountingSummary {
         confidence: "observed".to_string(),
         ..Default::default()
     };
-    for s in &scopes {
+    for s in &canonical {
         if let Some(sum) = query::summary(&conn, &s.scope_fingerprint)
             .map_err(|e| AppError::internal(e.to_string()))?
         {
@@ -1265,14 +1961,24 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
             if running || shared.op_running.load(Ordering::SeqCst) {
                 continue;
             }
-            // Only monitor scopes that were armed.
-            let work: Vec<(ScopeSpec, Vec<DirtyDir>, bool, Option<i64>)> = {
+            // Only monitor scopes whose watcher is armed and usable.
+            let work: Vec<(
+                ScopeSpec,
+                Vec<DirtyDir>,
+                bool,
+                Option<i64>,
+                Vec<PathBuf>,
+                CoverageContext,
+            )> = {
                 let Ok(mut watchers) = shared.index_watchers.lock() else {
                     continue;
                 };
                 let mut work = Vec::new();
                 let now = std::time::Instant::now();
                 for w in watchers.iter_mut() {
+                    if !w.watch_available {
+                        continue;
+                    }
                     w.drain_events();
                     if !w.queue.ready(now) {
                         continue;
@@ -1288,8 +1994,14 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                     // Only persist the cursor that corresponds to the drained
                     // batch; reading a newer live id here could skip events
                     // still buffered in FSEvents across a crash.
-                    let cursor = batch.cursor;
-                    let dirty = dirty_from_batch(shared, &batch);
+                    let cursor = if batch.cursor > 0 {
+                        Some(batch.cursor)
+                    } else {
+                        None
+                    };
+                    let exclude_paths = w.exclude_paths.clone();
+                    let ctx = w.coverage_context.clone();
+                    let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
                     if dirty.is_empty() && !batch.lost_continuity {
                         continue;
                     }
@@ -1297,13 +2009,25 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                         spec,
                         dirty,
                         batch.lost_continuity,
-                        Some(cursor),
+                        cursor,
+                        exclude_paths,
+                        ctx,
                     ));
                 }
                 work
             };
-            for (spec, dirty, lost, cursor) in work {
-                match run_index_sync(shared, &spec, dirty, lost, lost, cursor, None) {
+            for (spec, dirty, lost, cursor, exclude_paths, ctx) in work {
+                match run_index_sync(
+                    shared,
+                    &spec,
+                    dirty,
+                    lost,
+                    lost,
+                    cursor,
+                    &exclude_paths,
+                    &ctx,
+                    None,
+                ) {
                     Ok(outcome) => {
                         if let Ok(mut guard) = shared.unified.lock() {
                             if let Some(status) = guard.as_mut() {
