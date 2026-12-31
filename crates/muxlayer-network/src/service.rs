@@ -23,6 +23,7 @@ use meshvia_gateway::inbound::{DnsRecordResult, HostResolver};
 use meshvia_gateway::mode::{
     EnvironmentOwnership, ModeError, ModeState, NetworkMode, NetworkModeOwnership, TunConflictKind,
 };
+#[cfg(test)]
 use meshvia_gateway::proxy::ProxyTarget;
 use meshvia_gateway::runtime::{
     AppIngressRuntimeView, GatewayConfig, GatewayOptions, GatewayProbe, GatewayRuntime,
@@ -137,6 +138,9 @@ impl GatewaySecretResolver {
 
 #[async_trait]
 impl SecretResolver for GatewaySecretResolver {
+    fn may_prompt(&self) -> bool {
+        self.store.may_prompt()
+    }
     async fn resolve(&self, reference: &str) -> Result<Zeroizing<String>, MeshError> {
         let reference = reference.to_owned();
         let lookup_reference = reference.clone();
@@ -1046,7 +1050,14 @@ impl NetworkService {
         let fresh = !state_dir.try_exists()?;
         let secrets = open_default_secret_store(&state_dir)?;
         let system_proxy = SystemProxyManager::new(&state_dir);
-        Self::open_with_mode(state_dir, secrets, system_proxy, true, fresh)
+        Self::open_with_mode(
+            state_dir,
+            secrets,
+            system_proxy,
+            true,
+            fresh,
+            meshvia_gateway::process_lookup::default_process_lookup(),
+        )
     }
 
     /// Open with injected dependencies (used by tests and platform ports).
@@ -1057,7 +1068,25 @@ impl NetworkService {
     ) -> NetworkResult<Arc<Self>> {
         let state_dir = state_dir.into();
         let fresh = !state_dir.try_exists()?;
-        Self::open_with_mode(state_dir, secrets, system_proxy, false, fresh)
+        Self::open_with_mode(
+            state_dir,
+            secrets,
+            system_proxy,
+            false,
+            fresh,
+            meshvia_gateway::process_lookup::default_process_lookup(),
+        )
+    }
+
+    pub fn open_with_process_lookup(
+        state_dir: impl Into<PathBuf>,
+        secrets: Arc<dyn SecretStore>,
+        system_proxy: Arc<SystemProxyManager>,
+        lookup: Arc<dyn meshvia_gateway::connections::ProcessLookup>,
+    ) -> NetworkResult<Arc<Self>> {
+        let state_dir = state_dir.into();
+        let fresh = !state_dir.try_exists()?;
+        Self::open_with_mode(state_dir, secrets, system_proxy, false, fresh, lookup)
     }
 
     fn open_with_mode(
@@ -1066,6 +1095,7 @@ impl NetworkService {
         system_proxy: Arc<SystemProxyManager>,
         spawn_watchdog: bool,
         fresh: bool,
+        lookup: Arc<dyn meshvia_gateway::connections::ProcessLookup>,
     ) -> NetworkResult<Arc<Self>> {
         let state_dir = state_dir.into();
         std::fs::create_dir_all(&state_dir)?;
@@ -1083,7 +1113,6 @@ impl NetworkService {
             if let Some(profile) = config.active_mut() {
                 profile.inbound.auto_connect = true;
                 profile.inbound.transparent_enabled = true;
-                profile.runtime.fallback_direct = true;
             }
             store.save(&config)?;
         }
@@ -1093,13 +1122,16 @@ impl NetworkService {
             .unwrap_or_default();
         let dns = DnsRuntime::new(dns_config);
         let resolver = Arc::new(GatewaySecretResolver::new(secrets.clone()));
-        let runtime = GatewayRuntime::new(
+        let bundles = crate::apps::BundleIdCache::new();
+        let runtime = GatewayRuntime::new_with_identity(
             resolver.clone(),
             GatewayOptions {
                 allow_port_fallback: true,
                 probe_timeout: Duration::from_secs(5),
                 ..GatewayOptions::default()
             },
+            lookup,
+            Arc::new(move |path| bundles.bundle_id_for_executable(path)),
         );
         runtime.set_host_resolver(Arc::new(DnsHostResolver { dns: dns.clone() }));
         runtime.set_dns_state_path(Some(state_dir.join("dns-fake-ip-state.json")));
@@ -1327,8 +1359,16 @@ impl NetworkService {
                             continue;
                         }
                         if let Some(health) = service.runtime.recovery() {
-                            drop(service);
-                            crate::diagnosis::monitor(health).await;
+                            match service.get_active_profile() {
+                                Ok(profile) => {
+                                    crate::diagnosis::monitor(health, profile.runtime.probe_target)
+                                        .await
+                                }
+                                Err(error) => eprintln!(
+                                    "[network] probe configuration unavailable: {}",
+                                    error.code
+                                ),
+                            }
                         }
                     }
                 }));
@@ -1424,7 +1464,7 @@ impl NetworkService {
                 let status = self.runtime.status().await;
                 if status.state != GatewayState::Running {
                     let result = if profile.inbound.auto_connect {
-                        self.set_connected(true, false).await
+                        self.set_connected_inner(true, false, false).await
                     } else {
                         self.connect_local_only().await
                     };
@@ -1661,6 +1701,18 @@ impl NetworkService {
         let mut next = profile.clone();
         match old {
             Some(old) => {
+                for sub in &next.subscriptions {
+                    if old
+                        .subscription(&sub.id)
+                        .is_some_and(|before| before.name != sub.name)
+                    {
+                        if let Some(group) = crate::config::automatic_group(old, Some(&sub.id)) {
+                            if let Some(current) = next.groups.iter_mut().find(|g| **g == *group) {
+                                current.name = sub.name.clone();
+                            }
+                        }
+                    }
+                }
                 next.created_at_ms = old.created_at_ms;
                 next.updated_at_ms = now;
                 next.revision = old.revision.saturating_add(1);
@@ -1960,18 +2012,8 @@ impl NetworkService {
             prepared.nodes.len() < old.nodes.len()
                 && old.groups == prepared.groups
                 && old.runtime.default_target == prepared.runtime.default_target
-                && crate::subscription::generated_groups(old, None).is_some()
         }) {
-            if prepared.nodes.is_empty() {
-                prepared.groups.clear();
-                prepared.runtime.default_target = Target::Direct;
-            } else {
-                for group in &mut prepared.groups {
-                    group.members.retain(|id| {
-                        old.group(id).is_some() || prepared.nodes.iter().any(|node| node.id == *id)
-                    });
-                }
-            }
+            crate::config::sync_node_groups(old, &mut prepared, None);
         }
         let blocking: Vec<ConfigIssue> = prepared
             .validate()
@@ -2026,6 +2068,7 @@ impl NetworkService {
 
     pub async fn save_profile(&self, incoming: Profile) -> NetworkResult<NativeConfig> {
         let _op = self.lock_control_state().await?;
+        self.secrets.begin_active_operation();
         let (candidate, old_profile, removed) = self.build_candidate_with_profile(incoming)?;
         self.commit_candidate(candidate, old_profile.as_ref(), &removed)
             .await
@@ -2034,20 +2077,9 @@ impl NetworkService {
     // Expand only the untouched all-node selection, never a region, fixed
     // selection, application group or hand-edited subset.
     fn append_nodes(profile: &mut Profile, nodes: Vec<ProxyNode>) {
-        let first = profile.nodes.is_empty() && profile.runtime.default_target == Target::Direct;
-        if let Some((auto, select)) = crate::subscription::generated_groups(profile, None) {
-            for group in &mut profile.groups {
-                if group.id == auto || group.id == select {
-                    group
-                        .members
-                        .extend(nodes.iter().map(|node| node.id.clone()));
-                }
-            }
-        }
+        let previous = profile.clone();
         profile.nodes.extend(nodes);
-        if first {
-            crate::config::ensure_default_groups(profile);
-        }
+        crate::config::sync_node_groups(&previous, profile, None);
     }
 
     pub async fn upsert_node(
@@ -2056,6 +2088,7 @@ impl NetworkService {
         secret: Option<String>,
     ) -> NetworkResult<NativeConfig> {
         let _op = self.lock_control_state().await?;
+        self.secrets.begin_active_operation();
         let config = self.store.load()?;
         let active = config
             .active()
@@ -2241,6 +2274,7 @@ impl NetworkService {
 
     pub async fn import_native_config(&self, json: &str) -> NetworkResult<NativeConfig> {
         let _op = self.lock_control_state().await?;
+        self.secrets.begin_active_operation();
         let imported = import_config(json)?;
         let merged = self.store.load()?;
         let old_active = merged.active().cloned();
@@ -2673,6 +2707,7 @@ impl NetworkService {
 
     pub async fn import_clash_confirm(&self, preview_id: &str) -> NetworkResult<NativeConfig> {
         let _op = self.lock_control_state().await?;
+        self.secrets.begin_active_operation();
         let pending = {
             let mut guard = self
                 .pending_imports
@@ -2758,6 +2793,18 @@ impl NetworkService {
         &self,
         subscription_id: &str,
     ) -> NetworkResult<SubscriptionPlanView> {
+        self.subscription_preview_refresh_inner(subscription_id, true)
+            .await
+    }
+
+    async fn subscription_preview_refresh_inner(
+        &self,
+        subscription_id: &str,
+        user_initiated: bool,
+    ) -> NetworkResult<SubscriptionPlanView> {
+        if user_initiated {
+            self.secrets.begin_active_operation();
+        }
         let config = self.store.load()?;
         let profile = config
             .active()
@@ -3029,7 +3076,18 @@ impl NetworkService {
     }
 
     pub async fn subscription_confirm(&self, plan_id: &str) -> NetworkResult<NativeConfig> {
+        self.subscription_confirm_inner(plan_id, true).await
+    }
+
+    async fn subscription_confirm_inner(
+        &self,
+        plan_id: &str,
+        user_initiated: bool,
+    ) -> NetworkResult<NativeConfig> {
         let _op = self.lock_control_state().await?;
+        if user_initiated {
+            self.secrets.begin_active_operation();
+        }
         let pending = {
             let mut guard = self
                 .pending_subscriptions
@@ -3118,11 +3176,13 @@ impl NetworkService {
             .map(|node| node.id.clone())
             .collect();
         let managed = managed_default_groups(&active, subscription_id);
+        let auto = crate::config::automatic_group(&active, Some(subscription_id));
         let mut issues = Vec::new();
         for group in &active.groups {
-            if managed
-                .as_ref()
-                .is_some_and(|(auto_id, select_id)| group.id == *auto_id || group.id == *select_id)
+            if auto == Some(group)
+                || managed.as_ref().is_some_and(|(auto_id, select_id)| {
+                    group.id == *auto_id || group.id == *select_id
+                })
             {
                 continue;
             }
@@ -3174,7 +3234,7 @@ impl NetworkService {
         if !issues.is_empty() {
             return Err(issues_to_error(issues));
         }
-        let mut profile = active;
+        let mut profile = active.clone();
         profile
             .subscriptions
             .retain(|sub| sub.id != subscription_id);
@@ -3199,6 +3259,11 @@ impl NetworkService {
                 profile.runtime.default_target = Target::Direct;
             }
         }
+        crate::config::sync_node_groups(
+            &active,
+            &mut profile,
+            Some((subscription_id, &subscription.name)),
+        );
         // If a group lost all members, record a clear validation failure.
         let (candidate, old_profile, mut removed) = self.build_candidate_with_profile(profile)?;
         removed.extend(removed_refs);
@@ -3222,10 +3287,16 @@ impl NetworkService {
             if now.saturating_sub(subscription.updated_at_ms) < interval_ms {
                 continue;
             }
-            match self.subscription_preview_refresh(&subscription.id).await {
+            match self
+                .subscription_preview_refresh_inner(&subscription.id, false)
+                .await
+            {
                 Ok(preview) => {
                     if preview.can_confirm {
-                        if let Err(error) = self.subscription_confirm(&preview.plan_id).await {
+                        if let Err(error) = self
+                            .subscription_confirm_inner(&preview.plan_id, false)
+                            .await
+                        {
                             self.record_subscription_error(&subscription.id, &error.message)
                                 .await;
                         }
@@ -3427,7 +3498,19 @@ impl NetworkService {
         enabled: bool,
         force_proxy: bool,
     ) -> NetworkResult<ConnectOutcome> {
+        self.set_connected_inner(enabled, force_proxy, true).await
+    }
+
+    async fn set_connected_inner(
+        &self,
+        enabled: bool,
+        force_proxy: bool,
+        user_initiated: bool,
+    ) -> NetworkResult<ConnectOutcome> {
         let _op = self.lock_control_state().await?;
+        if user_initiated {
+            self.secrets.begin_active_operation();
+        }
         let mut warnings = Vec::new();
         if enabled {
             let mut config = self.store.load()?;
@@ -5115,64 +5198,84 @@ impl NetworkService {
     }
 
     pub async fn probe_node(&self, node_id: &str) -> NetworkResult<GatewayProbe> {
+        let _probe_guard = self.probe_lock.lock().await;
+        self.secrets.begin_active_operation();
         let profile = self.get_active_profile()?;
         let compiled = compile_profile(&profile).map_err(issues_to_error)?;
-        let gateway_id = compiled
+        self.measure_node(&compiled, node_id, &profile.runtime.probe_target)
+            .await
+    }
+
+    async fn measure_node(
+        &self,
+        compiled: &crate::compile::CompiledNetwork,
+        node_id: &str,
+        target: &str,
+    ) -> NetworkResult<GatewayProbe> {
+        use meshvia_gateway::proxy::ProxyHandshake;
+        let outbound = compiled
             .node_outbound_ids
             .get(node_id)
-            .cloned()
+            .and_then(|id| compiled.config.outbounds.iter().find(|o| &o.id == id))
             .ok_or_else(|| NetworkError::new("node_not_found", "节点不存在"))?;
-        let target = compiled.probe_target.clone().unwrap_or_else(|| {
-            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
-        });
-        let probe = self
-            .runtime
-            .probe_outbound(&compiled.config, Some(&gateway_id), &target)
-            .await
-            .map_err(NetworkError::from)?;
+        let recovery = self.runtime.recovery().map(|r| (r.epoch(), r));
+        let connector = self.runtime.probe_connector(outbound).await?;
+        let measurement = crate::probe::measure(connector.as_ref(), target).await;
+        let checked_at_ms = now_ms();
+        let (handshake, detail) = match measurement.result {
+            Ok(ms) => {
+                if let Some((epoch, health)) = recovery {
+                    health.record_manual_success(epoch, &outbound.id, ms, checked_at_ms);
+                }
+                (ProxyHandshake::Available, "verified")
+            }
+            Err(error) => (error.handshake(), error.reason()),
+        };
+        let probe = GatewayProbe {
+            outbound_id: Some(outbound.id.clone()),
+            kind: outbound.kind.as_str().into(),
+            target: measurement.target,
+            available: measurement.result.is_ok(),
+            handshake,
+            tcp: measurement.result.is_ok(),
+            udp: None,
+            latency_ms: measurement.result.ok(),
+            detail: detail.into(),
+            checked_at_ms,
+        };
         self.last_probes
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|p| p.into_inner())
             .insert(node_id.to_owned(), probe.clone());
         Ok(probe)
     }
 
     pub async fn probe_all(&self) -> NetworkResult<Vec<(String, GatewayProbe)>> {
-        let profile = self.get_active_profile()?;
-        let results = self.probe_all_internal(&profile).await;
-        Ok(results)
-    }
-
-    async fn probe_all_internal(&self, profile: &Profile) -> Vec<(String, GatewayProbe)> {
+        use futures_util::{stream, StreamExt, TryStreamExt};
         let _probe_guard = self.probe_lock.lock().await;
-        let Ok(compiled) = compile_profile(profile) else {
-            return Vec::new();
-        };
-        let target = compiled.probe_target.clone().unwrap_or_else(|| {
-            ProxyTarget::new("www.gstatic.com", 80).expect("valid default probe target")
-        });
-        let mut results = Vec::new();
-        for node in profile.nodes.iter().filter(|node| node.enabled) {
-            let Some(gateway_id) = compiled.node_outbound_ids.get(&node.id) else {
-                continue;
-            };
-            if let Ok(probe) = self
-                .runtime
-                .probe_outbound(&compiled.config, Some(gateway_id), &target)
-                .await
-            {
-                self.last_probes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(node.id.clone(), probe.clone());
-                results.push((node.id.clone(), probe));
-            }
-        }
+        self.secrets.begin_active_operation();
+        let profile = self.get_active_profile()?;
+        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
+        let target = &profile.runtime.probe_target;
+        let compiled = &compiled;
+        let jobs: Vec<_> = profile
+            .nodes
+            .iter()
+            .filter(|node| node.enabled)
+            .enumerate()
+            .map(|(index, node)| async move {
+                let probe = self.measure_node(compiled, &node.id, target).await?;
+                Ok::<_, NetworkError>((index, (node.id.clone(), probe)))
+            })
+            .collect();
+        let mut completed: Vec<_> = stream::iter(jobs).buffer_unordered(6).try_collect().await?;
+        completed.sort_unstable_by_key(|(index, _)| *index);
+        let results = completed.into_iter().map(|(_, entry)| entry).collect();
         *self
             .last_probe_at_ms
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(now_ms());
-        results
+        Ok(results)
     }
 
     fn record_traffic(&self, snapshot: &ConnectionSnapshot) {
@@ -5531,7 +5634,7 @@ impl NetworkService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let mut gateway_connections = self.runtime.connections();
-        let planned_ports = crate::compile::planned_app_ingress_ports(&profile);
+
         let mut policies = Vec::new();
         for policy in &profile.app_policies {
             let runtime = ingress_by_id.get(&policy.id);
@@ -5557,22 +5660,15 @@ impl NetworkService {
             let listen = runtime
                 .and_then(|item| item.listen)
                 .map(|addr| addr.to_string());
-            let planned_listen = if policy.enabled {
-                planned_ports
-                    .get(&policy.id)
-                    .map(|port| format!("127.0.0.1:{port}"))
-            } else {
-                None
-            };
+            let planned_port = profile.inbound.mixed_port;
+            let planned_listen =
+                (policy.enabled && planned_port != 0).then(|| format!("127.0.0.1:{planned_port}"));
             let launch_listen = runtime
                 .and_then(|item| item.listen)
                 .map(|addr| (addr.ip().to_string(), addr.port()))
                 .or_else(|| {
-                    policy.enabled.then(|| {
-                        planned_ports
-                            .get(&policy.id)
-                            .map(|port| ("127.0.0.1".to_owned(), *port))
-                    })?
+                    (policy.enabled && planned_port != 0)
+                        .then(|| ("127.0.0.1".to_owned(), planned_port))
                 });
             let launch_env = launch_listen.map(|(ip, port)| {
                 crate::apps::app_proxy_environment_text(&policy.identity_key, &ip, port)
@@ -5962,6 +6058,7 @@ impl NetworkService {
 
     pub async fn generate_https_debug_ca(&self) -> NetworkResult<HttpsDebugView> {
         let _op = self.lock_control_state().await?;
+        self.secrets.begin_active_operation();
         let ca = Arc::new(DebugCa::generate().map_err(NetworkError::from)?);
         let payload = serde_json::json!({
             "cert_pem": ca.cert_pem(),
@@ -6345,6 +6442,18 @@ impl NetworkService {
 
     // ── misc helpers ───────────────────────────────────────────
 
+    fn app_ingress_port(&self, profile: &Profile, policy_id: &str) -> NetworkResult<u16> {
+        self.runtime
+            .app_ingress_status()
+            .into_iter()
+            .find(|item| item.id == policy_id)
+            .and_then(|item| item.listen)
+            .map(|addr| addr.port())
+            .or(Some(profile.inbound.mixed_port))
+            .filter(|port| *port != 0)
+            .ok_or_else(|| NetworkError::new("app_ingress_unavailable", "请先启动本地代理"))
+    }
+
     pub fn app_launch_env(&self, policy_id: &str) -> NetworkResult<String> {
         let profile = self.get_active_profile()?;
         let policy = profile
@@ -6352,30 +6461,73 @@ impl NetworkService {
             .iter()
             .find(|policy| policy.id == policy_id && policy.enabled)
             .ok_or_else(|| NetworkError::new("app_policy_missing", "应用策略不存在或未启用"))?;
-        // The ingress port is derived deterministically from the policy id so
-        // the launch env keeps working across reconnects and restarts even
-        // when the gateway is currently stopped.
-        let compiled = compile_profile(&profile).map_err(issues_to_error)?;
-        let port = compiled
-            .config
-            .app_ingresses
-            .iter()
-            .find(|item| item.id == policy_id)
-            .map(|item| item.listen_port)
-            .filter(|port| *port != 0)
-            .or_else(|| {
-                crate::compile::planned_app_ingress_ports(&profile)
-                    .get(&policy.id)
-                    .copied()
-            })
-            .ok_or_else(|| {
-                NetworkError::new("app_ingress_unavailable", "应用代理入口无法分配端口")
-            })?;
+        let port = self.app_ingress_port(&profile, &policy.id)?;
         Ok(crate::apps::app_proxy_environment_text(
             &policy.identity_key,
             "127.0.0.1",
             port,
         ))
+    }
+
+    /// Quit the application's running processes, then launch it with the
+    /// shared ingress environment. Success only means the process was
+    /// started; whether it routes through the ingress is verified later from
+    /// real gateway connections.
+    pub async fn restart_app(
+        &self,
+        policy_id: &str,
+    ) -> NetworkResult<crate::apps::AppRestartResult> {
+        let _op = self.lock_control_state().await?;
+        let profile = self.get_active_profile()?;
+        let policy = profile
+            .app_policies
+            .iter()
+            .find(|policy| policy.id == policy_id && policy.enabled)
+            .cloned()
+            .ok_or_else(|| NetworkError::new("app_policy_missing", "应用策略不存在或未启用"))?;
+        let installed = crate::apps::list_installed_apps();
+        let target = crate::apps::resolve_app_launch_target(&policy.identity_key, &installed)
+            .ok_or_else(|| {
+                NetworkError::new(
+                    "app_restart_unsupported",
+                    "未找到该应用的可执行程序，无法自动重启（仅支持已安装的 bundle 或 path 身份）",
+                )
+            })?;
+        // A configured port is sufficient for a launch preview, but must not
+        // be injected into a running app unless the shared listener is live.
+        let status = self.runtime.status().await;
+        let port = status
+            .listen
+            .filter(|_| status.state == GatewayState::Running)
+            .ok_or_else(|| {
+                NetworkError::new(
+                    "app_ingress_unavailable",
+                    "本地代理未运行，未退出应用。请先启动代理",
+                )
+            })?
+            .port();
+        let env = crate::apps::app_proxy_environment(&policy.identity_key, "127.0.0.1", port);
+        let executable = target.executable.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::apps::restart_app_process(&target, &env))
+                .await
+                .map_err(|error| {
+                    NetworkError::with_detail(
+                        "app_restart_failed",
+                        "应用重启任务失败",
+                        error.to_string(),
+                    )
+                })?
+                .map_err(|detail| NetworkError::new("app_restart_failed", detail))?;
+        Ok(crate::apps::AppRestartResult {
+            policy_id: policy.id,
+            label: policy.label,
+            was_running: outcome.was_running,
+            terminated: outcome.terminated,
+            launched: outcome.launched,
+            pid: outcome.pid,
+            executable,
+        })
     }
 }
 
@@ -6983,6 +7135,25 @@ mod tun_control_tests {
     }
 
     #[tokio::test]
+    async fn restart_app_waits_for_control_changes_before_reading_policy() {
+        let dir = temp_service_dir("restart-lock");
+        let service = test_service(&dir);
+        let held = service.op.lock().await;
+        let pending = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            service.restart_app("missing"),
+        )
+        .await;
+        drop(held);
+        assert!(pending.is_err());
+        assert_eq!(
+            service.restart_app("missing").await.unwrap_err().code,
+            "app_policy_missing"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn stop_native_tun_is_bounded_while_the_state_lock_is_busy() {
         let dir = temp_service_dir("stop-lock");
         let service = test_service(&dir);
@@ -7554,6 +7725,51 @@ mod takeover_intent_tests {
         assert!(profile.inbound.transparent_enabled);
         assert!(profile.inbound.tun_enabled);
         service.set_connected(false, false).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn probe_all_surfaces_secret_resolution_errors_instead_of_ignoring_them() {
+        let dir = std::env::temp_dir().join(format!(
+            "muxlayer-probe-error-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let service = NetworkService::open_with(
+            &dir,
+            Arc::new(MemorySecretStore::default()),
+            SystemProxyManager::new(&dir),
+        )
+        .unwrap();
+        let mut profile = Profile::default();
+        profile.nodes = vec![ProxyNode {
+            id: "node_missing_secret".to_owned(),
+            label: "missing secret".to_owned(),
+            protocol: ProxyProtocol::Shadowsocks,
+            host: "127.0.0.1".to_owned(),
+            port: 1080,
+            method: Some("aes-256-gcm".to_owned()),
+            secret_ref: Some("node/missing".to_owned()),
+            tls_sni: None,
+            tls_insecure: false,
+            credential_fingerprint: None,
+            enabled: true,
+            favorite: false,
+            tags: Vec::new(),
+            subscription_id: None,
+            source: "manual".to_owned(),
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }];
+        profile.runtime.probe_target = "127.0.0.1:1".to_owned();
+        service.save_profile(profile).await.unwrap();
+        let error = service
+            .probe_all()
+            .await
+            .expect_err("probe_all must not hide per-node credential errors as an empty success");
+        assert_eq!(error.code, "secret_store_failed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

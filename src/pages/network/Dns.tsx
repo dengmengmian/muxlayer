@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { Link } from "react-router-dom";
 import { useRef, useState } from "react";
 import {
@@ -18,7 +19,14 @@ import type {
   DnsServer,
   Profile,
 } from "@/types/network";
-import { Empty, newId, Panel, useResource, useSubmit } from "./shared";
+import {
+  Empty,
+  formatTime,
+  newId,
+  Panel,
+  useResource,
+  useSubmit,
+} from "./shared";
 
 const loadDns = () =>
   Promise.all([networkApi.dnsState(), networkApi.getActiveProfile()]).then(
@@ -32,6 +40,7 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
   const res = useResource(loadDns, 3000);
   const submit = useSubmit();
   const [draft, setDraft] = useState<DnsConfig | null>(null);
+  const [page, setPage] = useState(1);
   const [host, setHost] = useState("");
   const lookupId = useRef(0);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -210,11 +219,17 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
               <Empty>{t("net.dns.recent_empty")}</Empty>
             ) : (
               <div className="flex flex-col divide-y divide-border">
-                {state.recent.slice(0, 12).map((item, index) => (
+                {pageItems(
+                  [...state.recent].sort((a, b) => b.at_ms - a.at_ms),
+                  page
+                ).map((item, index) => (
                   <div
                     key={`${item.at_ms}-${index}`}
                     className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-xs"
                   >
+                    <span className="tabular-nums text-text-muted">
+                      {formatTime(item.at_ms)}
+                    </span>
                     <span className="min-w-[160px] font-mono">
                       {item.domain}
                     </span>
@@ -234,6 +249,11 @@ export function Dns({ lookupOnly }: { lookupOnly: boolean }) {
                 ))}
               </div>
             )}
+            <NetworkPager
+              page={page}
+              total={state.recent.length}
+              onChange={setPage}
+            />
           </Panel>
         </>
       ) : (

@@ -173,7 +173,7 @@ fn app_ingress(id: &str, label: &str, policy: AppIngressPolicy) -> GatewayAppIng
         id: id.to_owned(),
         app_key: format!("bundle:com.example.{id}"),
         label: label.to_owned(),
-        listen_port: 0,
+        listen_port: Some(0),
         policy,
         upload_limit_bps: None,
         download_limit_bps: None,

@@ -286,7 +286,7 @@ fn app_ingress(id: &str, key: &str, policy: AppIngressPolicy) -> GatewayAppIngre
         id: id.to_owned(),
         app_key: key.to_owned(),
         label: id.to_owned(),
-        listen_port: 0,
+        listen_port: None,
         policy,
         upload_limit_bps: None,
         download_limit_bps: None,

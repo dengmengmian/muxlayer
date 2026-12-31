@@ -2268,6 +2268,19 @@ pub fn network_app_launch_env(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn network_restart_app(
+    policy_id: String,
+    state: State<'_, NetworkManager>,
+) -> Result<String, AppError> {
+    let result = service(&state)?
+        .restart_app(&policy_id)
+        .await
+        .map_err(to_app)?;
+    json(&result)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn network_reset_policy_quota(
     policy_id: String,
     state: State<'_, NetworkManager>,

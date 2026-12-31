@@ -210,20 +210,10 @@ fn summarize(node: &ProxyNode) -> SubscriptionNodeSummary {
     }
 }
 
-/// Identify the auto-generated default routing groups created by
-/// `ensure_default_groups` for a node-only subscription profile. They are
-/// updated in place on refresh instead of being treated as user bindings that block
-/// node removal.
+/// Existing subscription pairs can track provider node changes in place.
 pub(crate) fn managed_default_groups(
     profile: &Profile,
     subscription_id: &str,
-) -> Option<(String, String)> {
-    generated_groups(profile, Some(subscription_id))
-}
-
-pub(crate) fn generated_groups(
-    profile: &Profile,
-    source: Option<&str>,
 ) -> Option<(String, String)> {
     if profile.groups.len() != 2 {
         return None;
@@ -231,7 +221,7 @@ pub(crate) fn generated_groups(
     let node_ids: BTreeSet<&str> = profile
         .nodes
         .iter()
-        .filter(|node| source.is_none() || node.subscription_id.as_deref() == source)
+        .filter(|node| node.subscription_id.as_deref() == Some(subscription_id))
         .map(|node| node.id.as_str())
         .collect();
     if node_ids.is_empty() {
@@ -256,11 +246,6 @@ pub(crate) fn generated_groups(
                 .iter()
                 .all(|member| node_ids.contains(member.as_str()))
     })?;
-    if source.is_none()
-        && !matches!(&profile.runtime.default_target, Target::Group { id } if *id == select.id)
-    {
-        return None;
-    }
     Some((auto.id.clone(), select.id.clone()))
 }
 
@@ -373,7 +358,15 @@ pub fn plan_subscription_update(
         .filter(|node| node.subscription_id.as_deref() == Some(id.as_str()))
         .cloned()
         .collect();
-    let managed_default = managed_default_groups(profile, &id);
+    let mut provider_members = existing_subscription
+        .as_ref()
+        .map(|s| s.provider_members.clone())
+        .unwrap_or_default();
+    let managed_default = if provider_members.is_empty() {
+        managed_default_groups(profile, &id)
+    } else {
+        None
+    };
     let old_by_id: BTreeMap<String, ProxyNode> = existing_nodes
         .iter()
         .map(|node| (node.id.clone(), node.clone()))
@@ -385,8 +378,7 @@ pub fn plan_subscription_update(
 
     // On a fresh subscription profile with no user rules/groups, import the
     // provider's actual rule/DNS configuration too. On refresh and on profiles
-    // with existing user rules/groups only nodes are replaced so user routing
-    // is never overwritten.
+    // with existing user rules/groups preserve user routing and DNS.
     let adopt_bundle_config = existing_subscription.is_none()
         && profile.rules.is_empty()
         && profile.rule_sets.is_empty()
@@ -396,10 +388,10 @@ pub fn plan_subscription_update(
         profile_name: profile.name.clone(),
         existing_nodes: existing_nodes.clone(),
         subscription_id: Some(id.clone()),
-        nodes_only: !adopt_bundle_config,
+        nodes_only: !adopt_bundle_config && provider_members.is_empty(),
     };
     let mut bundle: ImportedBundle = import_subscription_payload(payload, &options)?;
-    if adopt_bundle_config && bundle.report.has_blocking() {
+    if !options.nodes_only && bundle.report.has_blocking() {
         // The provider config as a whole is not fully convertible. Keep the
         // subscription usable as a node source instead of rejecting it,
         // preserving the previous nodes-only behaviour and surfacing the
@@ -498,14 +490,58 @@ pub fn plan_subscription_update(
             ));
         }
     }
+    let mut candidate = profile.clone();
+    if !provider_members.is_empty() {
+        // Rebind nested groups by name while retaining local IDs and selections.
+        let mut ids = BTreeMap::new();
+        for fresh in &bundle.profile.groups {
+            if let Some(old) = profile
+                .groups
+                .iter()
+                .find(|g| g.name == fresh.name && provider_members.contains_key(&g.id))
+            {
+                ids.insert(fresh.id.clone(), old.id.clone());
+            }
+        }
+        provider_members.retain(|id, members| {
+            candidate
+                .groups
+                .iter()
+                .any(|g| &g.id == id && &g.members == members)
+        });
+        for fresh in &bundle.profile.groups {
+            let Some(stable) = ids.get(&fresh.id) else {
+                continue;
+            };
+            let Some(members) = provider_members.get_mut(stable) else {
+                continue;
+            };
+            let Some(group) = candidate.groups.iter_mut().find(|g| &g.id == stable) else {
+                continue;
+            };
+            let remap = |id: &String| ids.get(id).unwrap_or(id).clone();
+            group.members = fresh.members.iter().map(remap).collect();
+            if group
+                .selected
+                .as_ref()
+                .is_some_and(|id| !group.members.contains(id))
+            {
+                group.selected = fresh.selected.as_ref().map(remap);
+            }
+            members.clone_from(&group.members);
+        }
+    }
     // References to removed nodes from user-owned objects are blocking.
     // Auto-generated default groups are rebuilt instead of blocking refresh.
     if !removed_ids.is_empty() {
-        let mut reference_profile = profile.clone();
+        let mut reference_profile = candidate.clone();
         if let Some((auto_id, select_id)) = &managed_default {
             reference_profile
                 .groups
                 .retain(|group| group.id != *auto_id && group.id != *select_id);
+        }
+        if let Some(auto) = crate::config::automatic_group(profile, Some(&id)) {
+            reference_profile.groups.retain(|group| group.id != auto.id);
         }
         blocking_issues.extend(find_referenced_nodes(&reference_profile, &removed_ids));
     }
@@ -558,7 +594,6 @@ pub fn plan_subscription_update(
     }
 
     // Build the candidate profile.
-    let mut candidate = profile.clone();
     candidate
         .nodes
         .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
@@ -576,85 +611,40 @@ pub fn plan_subscription_update(
                     .extend(bundle.profile.nodes.iter().map(|node| node.id.clone()));
             }
         }
-    } else if matches!(candidate.runtime.default_target, Target::Direct) {
-        crate::config::ensure_default_groups(&mut candidate);
+    } else if adopt_bundle_config
+        && !bundle.profile.groups.is_empty()
+        && !bundle
+            .profile
+            .groups
+            .iter()
+            .any(|g| g.id.starts_with("auto_"))
+    {
+        // Provider groups already refer to the imported node IDs. Preserve
+        // their names, membership, selection and nested rule references.
+        candidate.groups = bundle.profile.groups.clone();
+        provider_members = candidate
+            .groups
+            .iter()
+            .map(|g| (g.id.clone(), g.members.clone()))
+            .collect();
+        if profile.nodes.is_empty() {
+            candidate.runtime.default_target = bundle.profile.runtime.default_target.clone();
+        }
+    } else if provider_members.is_empty() {
+        crate::config::sync_node_groups(profile, &mut candidate, Some((&id, trimmed_name)));
     }
-    if adopt_bundle_config && !bundle.profile.runtime.smart_defaults {
-        let auto_id = candidate
-            .groups
-            .iter()
-            .find(|group| group.group_type == crate::config::GroupType::UrlTest)
-            .map(|group| group.id.clone());
-        let select_id = candidate
-            .groups
-            .iter()
-            .find(|group| group.group_type == crate::config::GroupType::Select)
-            .map(|group| group.id.clone());
-        // Map the provider's own group ids onto the two managed default
-        // groups. Rules keep their original order and target mapping; a rule
-        // referencing an unsupported extra group is skipped with a warning.
-        let mut group_map = BTreeMap::new();
-        let mut mapped_auto = false;
-        let mut mapped_select = false;
-        for group in &bundle.profile.groups {
-            match group.group_type {
-                crate::config::GroupType::UrlTest => {
-                    if !mapped_auto {
-                        if let Some(id) = &auto_id {
-                            group_map.insert(group.id.clone(), id.clone());
-                            mapped_auto = true;
-                        }
-                    }
-                }
-                crate::config::GroupType::Select => {
-                    if !mapped_select {
-                        if let Some(id) = &select_id {
-                            group_map.insert(group.id.clone(), id.clone());
-                            mapped_select = true;
-                        }
-                    }
-                }
-                crate::config::GroupType::Fallback | crate::config::GroupType::LoadBalance => {}
-            }
-        }
-        let mut skipped_groups = 0usize;
-        let mut mapped_rules = Vec::with_capacity(bundle.profile.rules.len());
-        for mut rule in bundle.profile.rules.iter().cloned() {
-            if let Target::Group { id } = &rule.target {
-                if let Some(mapped) = group_map.get(id) {
-                    rule.target = Target::Group { id: mapped.clone() };
-                } else {
-                    skipped_groups += 1;
-                    continue;
-                }
-            }
-            mapped_rules.push(rule);
-        }
+    if adopt_bundle_config && profile.nodes.is_empty() && !bundle.profile.runtime.smart_defaults {
         candidate.runtime.smart_defaults = false;
-        candidate.runtime.default_target = match &bundle.profile.runtime.default_target {
-            Target::Group { id } => {
-                let Some(mapped) = group_map.get(id) else {
-                    return Err(NetworkError::invalid("订阅默认出口无法映射到可用节点组"));
-                };
-                Target::Group { id: mapped.clone() }
-            }
-            target => target.clone(),
-        };
-        candidate.rules = mapped_rules;
+        candidate.runtime.imported_match = bundle.profile.runtime.imported_match;
+        candidate.runtime.default_target = bundle.profile.runtime.default_target.clone();
+        candidate.rules = bundle.profile.rules.clone();
         candidate.rule_sets = bundle.profile.rule_sets.clone();
         candidate.dns = bundle.profile.dns.clone();
-        if skipped_groups > 0 {
-            candidate.import_issues.push(
-                ConfigIssue::warning(
-                    "subscription_rules_group_unmapped",
-                    "rules",
-                    format!(
-                        "订阅中有 {skipped_groups} 条规则引用了未纳入默认策略组的自定义组，已跳过；其余规则与 DNS 已导入"
-                    ),
-                )
-                .with_id(id.clone()),
-            );
-        }
+    }
+    // A new subscription may offer groups, but must not replace a selected
+    // local exit with its MATCH rule or the new automatic group.
+    if existing_subscription.is_none() && !profile.nodes.is_empty() {
+        candidate.runtime.default_target = profile.runtime.default_target.clone();
     }
     let removed_secret_refs: Vec<String> = old_by_id
         .values()
@@ -663,6 +653,7 @@ pub fn plan_subscription_update(
         .collect();
     let now = now_ms();
     let new_subscription = Subscription {
+        provider_members,
         id: id.clone(),
         name: trimmed_name.to_owned(),
         kind: existing_subscription
@@ -886,10 +877,9 @@ pub fn plan_outline_update(
         .nodes
         .retain(|node| node.subscription_id.as_deref() != Some(id.as_str()));
     candidate.nodes.push(updated_node);
-    if matches!(candidate.runtime.default_target, Target::Direct) {
-        crate::config::ensure_default_groups(&mut candidate);
-    }
+    crate::config::sync_node_groups(profile, &mut candidate, Some((&id, trimmed_name)));
     let new_subscription = Subscription {
+        provider_members: BTreeMap::new(),
         id: id.clone(),
         name: trimmed_name.to_owned(),
         kind: crate::config::SubscriptionKind::OutlineDynamic,
@@ -1031,6 +1021,7 @@ mod tests {
         let bundle = import_clash_yaml(&yaml, &options).unwrap();
         profile.nodes.extend(bundle.profile.nodes.clone());
         profile.subscriptions.push(Subscription {
+            provider_members: BTreeMap::new(),
             id: id.to_owned(),
             name: "旧订阅".to_owned(),
             kind: crate::config::SubscriptionKind::Clash,
@@ -1151,10 +1142,15 @@ mod tests {
             .all(|group| group.members.contains(&refreshed.nodes[1].id)));
         let nodes = plan(yaml.split("rules:").next().unwrap());
         assert!(nodes.runtime.smart_defaults);
-        assert!(matches!(nodes.runtime.default_target, Target::Group { .. }));
+        assert!(matches!(
+            nodes.runtime.default_target,
+            Target::Outbound { .. }
+        ));
         let explicit =
             plan(&yaml.replace("MATCH,DIRECT", "DOMAIN,example.org,DIRECT\n  - MATCH,A"));
         assert!(!explicit.runtime.smart_defaults);
+        let compiled = crate::compile::compile_profile(&explicit).unwrap();
+        assert_eq!(compiled.config.rules.len(), explicit.rules.len());
         assert_eq!(
             explicit.runtime.default_target,
             Target::Outbound {
@@ -1320,6 +1316,134 @@ rules:
         assert_eq!(removal.profile.nodes.len(), 1);
         assert_eq!(removal.summary.removed, 2);
         assert_eq!(removal.profile.rules.len(), 3);
+    }
+
+    #[test]
+    fn adding_a_subscription_keeps_the_selected_local_node() {
+        let mut profile = import_subscription_payload(
+            &payload(&[("local", 9999)]).replace("rules:\n  - MATCH,DIRECT\n", ""),
+            &ImportOptions::default(),
+        )
+        .unwrap()
+        .profile;
+        assert_eq!(profile.nodes.len(), 1);
+        profile.runtime.default_target = Target::Outbound {
+            id: profile.nodes[0].id.clone(),
+        };
+        let plan = plan_subscription_update(
+            &profile,
+            None,
+            "饿饭云",
+            "sub/url",
+            "https://example.com",
+            &payload(&[("A", 1081), ("B", 1082)]),
+            None,
+        )
+        .unwrap();
+        assert!(!plan.summary.blocking);
+        assert_eq!(
+            plan.profile.runtime.default_target,
+            profile.runtime.default_target
+        );
+        assert_eq!(plan.profile.groups.len(), 1);
+        let group = &plan.profile.groups[0];
+        assert_eq!(group.name, "饿饭云");
+        assert_eq!(group.members.len(), 2);
+        assert!(!group.members.contains(&profile.nodes[0].id));
+        let sub = &plan.profile.subscriptions[0];
+        let second = plan_subscription_update(
+            &plan.profile,
+            None,
+            "备用",
+            "sub/url2",
+            "https://example.org",
+            &payload(&[("C", 1083), ("D", 1084)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(second.profile.groups.len(), 2);
+        let refreshed = plan_subscription_update(
+            &second.profile,
+            Some(&sub.id),
+            "饿饭云",
+            "sub/url",
+            "https://example.com",
+            &payload(&[("B", 1082), ("E", 1085)]),
+            None,
+        )
+        .unwrap();
+        assert!(
+            !refreshed.summary.blocking,
+            "{:?}",
+            refreshed.blocking_issues
+        );
+        assert_eq!(refreshed.profile.groups[1], second.profile.groups[1]);
+        assert_eq!(refreshed.profile.groups[0].id, group.id);
+        assert!(refreshed.profile.groups[0]
+            .members
+            .iter()
+            .all(|id| refreshed
+                .profile
+                .node(id)
+                .unwrap()
+                .subscription_id
+                .as_deref()
+                == Some(&sub.id)));
+    }
+
+    #[test]
+    fn simple_subscription_scales_and_preserves_explicit_provider_groups() {
+        let plan = |profile: &Profile, text: &str| {
+            let result = plan_subscription_update(
+                profile,
+                profile.subscriptions.first().map(|s| s.id.as_str()),
+                "订阅",
+                "sub/url",
+                "https://example.com",
+                text,
+                None,
+            )
+            .unwrap();
+            assert!(!result.summary.blocking, "{:?}", result.blocking_issues);
+            result.profile
+        };
+        let one = payload(&[("A", 1081)]).replace("rules:\n  - MATCH,DIRECT\n", "");
+        let single = plan(&Profile::default(), &one);
+        assert!(single.groups.is_empty());
+        let both = plan(
+            &single,
+            &payload(&[("A", 1081), ("B", 1082)]).replace("rules:\n  - MATCH,DIRECT\n", ""),
+        );
+        assert_eq!(both.groups.len(), 1);
+        assert_eq!(both.groups[0].group_type, GroupType::UrlTest);
+        let back = plan(&both, &one);
+        assert!(back.groups.is_empty());
+        assert_eq!(
+            back.runtime.default_target,
+            Target::Outbound {
+                id: back.nodes[0].id.clone()
+            }
+        );
+        let imported = plan(&Profile::default(), &format!("{one}\nproxy-groups:\n  - name: 专线\n    type: select\n    proxies: [A]\nrules:\n  - MATCH,专线\n"));
+        assert_eq!(imported.groups.len(), 1);
+        assert_eq!(imported.groups[0].name, "专线");
+        assert_eq!(
+            imported.runtime.default_target,
+            Target::Group {
+                id: imported.groups[0].id.clone()
+            }
+        );
+        let replacement = payload(&[("B", 1082)]).replace("rules:\n  - MATCH,DIRECT\n", "");
+        let refreshed = plan(&imported, &format!("{replacement}\nproxy-groups:\n  - name: 专线\n    type: select\n    proxies: [B]\nrules:\n  - MATCH,专线\n"));
+        assert_eq!(refreshed.groups[0].id, imported.groups[0].id);
+        assert_eq!(
+            refreshed.groups[0].members,
+            vec![refreshed.nodes[0].id.clone()]
+        );
+        assert_eq!(
+            refreshed.runtime.default_target,
+            imported.runtime.default_target
+        );
     }
 
     #[test]
@@ -1710,7 +1834,7 @@ rules:
             crate::config::SubscriptionKind::OutlineDynamic
         );
         assert_eq!(subscription.source_label, "Outline · outline.example");
-        assert!(!plan1.profile.groups.is_empty());
+        assert!(plan1.profile.groups.is_empty());
         let node_id = node1.id.clone();
         let old_secret_ref = node1.secret_ref.clone().unwrap();
         let old_fingerprint = node1.credential_fingerprint.clone().unwrap();

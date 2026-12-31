@@ -1189,21 +1189,118 @@ fn valid_ai_routing(
     }
 }
 
-/// Give a node-only profile a usable default routing structure: a latency
-/// tested auto group plus a select group whose default is that auto group.
-/// Existing groups/rules are never overwritten so user routing stays intact.
+fn source_members(profile: &Profile, source: Option<&str>) -> Vec<String> {
+    profile
+        .nodes
+        .iter()
+        .filter(|n| n.subscription_id.as_deref() == source)
+        .map(|n| n.id.clone())
+        .collect()
+}
+
+/// A renamed or hand-edited group belongs to the user. Never rebuild it on refresh.
+pub(crate) fn automatic_group<'a>(
+    profile: &'a Profile,
+    source: Option<&str>,
+) -> Option<&'a ProxyGroup> {
+    let name = match source {
+        Some(id) => profile.subscription(id)?.name.as_str(),
+        None => "自动选择",
+    };
+    let members = source_members(profile, source);
+    profile.groups.iter().find(|group| {
+        group.id.starts_with("auto_")
+            && group.name == name
+            && group.enabled
+            && group.group_type == GroupType::UrlTest
+            && group.members == members
+    })
+}
+
+// A one-member group can still be an explicit routing destination.
+fn group_has_bindings(profile: &Profile, id: &str) -> bool {
+    let uses = |target: &Target| matches!(target,Target::Group{id: group} if group==id);
+    let member = |value: &str| value.strip_prefix("group:").unwrap_or(value) == id;
+    profile
+        .groups
+        .iter()
+        .any(|g| g.members.iter().any(|m| member(m)))
+        || profile.rules.iter().any(|r| uses(&r.target))
+        || profile.app_policies.iter().any(|app| {
+            app.target.as_ref().is_some_and(uses)
+                || app.route_after_rules.as_ref().is_some_and(uses)
+                || app.rules.iter().any(|rule| uses(&rule.target))
+        })
+        || profile.ai_routing.providers.iter().any(|r| uses(&r.target))
+        || profile.ai_routing.agents.iter().any(|r| uses(&r.target))
+        || profile
+            .dns
+            .servers
+            .iter()
+            .any(|server| server.via.as_deref().is_some_and(member))
+}
+
+pub(crate) fn sync_node_groups(
+    previous: &Profile,
+    profile: &mut Profile,
+    subscription: Option<(&str, &str)>,
+) {
+    let source = subscription.map(|(id, _)| id);
+    let members = source_members(profile, source);
+    let name = subscription.map_or("自动选择", |(_, name)| name);
+    let mut use_default = previous.nodes.is_empty()
+        && previous.runtime.default_target == Target::Direct
+        && !previous.runtime.imported_match;
+    if let Some(group) = automatic_group(previous, source) {
+        let Some(index) = profile.groups.iter().position(|g| g == group) else {
+            return;
+        };
+        if members.len() >= 2 || (members.len() == 1 && group_has_bindings(profile, &group.id)) {
+            profile.groups[index].members = members;
+            profile.groups[index].name = name.to_owned();
+            return;
+        }
+        profile.groups.remove(index);
+        use_default =
+            matches!(&profile.runtime.default_target,Target::Group{id} if id == &group.id);
+    } else {
+        let old = source_members(previous, source);
+        if let [node] = old.as_slice() {
+            use_default = !previous.runtime.imported_match
+                && matches!(&previous.runtime.default_target, Target::Outbound{id} if id == node);
+        } else if !old.is_empty() {
+            return;
+        }
+        if source.is_none() && previous.groups.iter().any(|g| !g.id.starts_with("auto_")) {
+            return;
+        }
+    }
+    let target = create_source_target(profile, name, members);
+    if use_default {
+        profile.runtime.default_target = target;
+    }
+}
+
 pub fn ensure_default_groups(profile: &mut Profile) {
     if profile.nodes.is_empty() || !profile.groups.is_empty() {
         return;
     }
-    let auto_group_id = crate::util::generate_id("group");
-    let select_group_id = crate::util::generate_id("group");
-    let node_ids: Vec<String> = profile.nodes.iter().map(|node| node.id.clone()).collect();
+    let members = profile.nodes.iter().map(|node| node.id.clone()).collect();
+    profile.runtime.default_target = create_source_target(profile, "自动选择", members);
+}
+
+fn create_source_target(profile: &mut Profile, name: &str, members: Vec<String>) -> Target {
+    match members.as_slice() {
+        [] => return Target::Direct,
+        [id] => return Target::Outbound { id: id.clone() },
+        _ => {}
+    }
+    let id = crate::util::generate_id("auto");
     profile.groups.push(ProxyGroup {
-        id: auto_group_id.clone(),
-        name: "自动选择".to_owned(),
+        id: id.clone(),
+        name: name.to_owned(),
         group_type: GroupType::UrlTest,
-        members: node_ids.clone(),
+        members,
         selected: None,
         interval_seconds: 300,
         timeout_ms: 5000,
@@ -1211,23 +1308,7 @@ pub fn ensure_default_groups(profile: &mut Profile) {
         cooldown_seconds: 30,
         enabled: true,
     });
-    let mut select_members = vec![auto_group_id.clone()];
-    select_members.extend(node_ids);
-    profile.groups.push(ProxyGroup {
-        id: select_group_id.clone(),
-        name: "节点选择".to_owned(),
-        group_type: GroupType::Select,
-        members: select_members,
-        selected: Some(auto_group_id),
-        interval_seconds: 300,
-        timeout_ms: 5000,
-        tolerance_ms: 50,
-        cooldown_seconds: 30,
-        enabled: true,
-    });
-    profile.runtime.default_target = Target::Group {
-        id: select_group_id,
-    };
+    Target::Group { id }
 }
 
 pub fn valid_identity_key(key: &str) -> bool {
@@ -2385,18 +2466,33 @@ pub struct RuntimeConfig {
     pub auto_select: bool,
     #[serde(default = "default_enabled")]
     pub smart_defaults: bool,
+    /// An explicit MATCH/FINAL already handles all remaining destinations.
+    #[serde(default)]
+    pub imported_match: bool,
     #[serde(default)]
     pub mode: RuntimeMode,
     #[serde(default)]
     pub default_target: Target,
-    #[serde(default = "default_probe_target")]
+    #[serde(
+        default = "default_probe_target",
+        deserialize_with = "read_probe_target"
+    )]
     pub probe_target: String,
     #[serde(default = "default_probe_interval")]
     pub probe_interval_seconds: u32,
 }
 
 fn default_probe_target() -> String {
-    "www.gstatic.com:80".to_owned()
+    crate::probe::DEFAULT.into()
+}
+
+fn read_probe_target<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let raw = String::deserialize(d)?;
+    Ok(if raw == "www.gstatic.com:80" {
+        default_probe_target()
+    } else {
+        raw
+    })
 }
 
 fn default_probe_interval() -> u32 {
@@ -2409,6 +2505,7 @@ impl Default for RuntimeConfig {
             fallback_direct: false,
             auto_select: true,
             smart_defaults: true,
+            imported_match: false,
             mode: RuntimeMode::Rule,
             default_target: Target::Direct,
             probe_target: default_probe_target(),
@@ -2455,6 +2552,9 @@ fn default_subscription_kind() -> SubscriptionKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Subscription {
+    /// Last imported members by stable group ID. Local membership edits take ownership.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_members: BTreeMap<String, Vec<String>>,
     pub id: String,
     pub name: String,
     #[serde(default = "default_subscription_kind")]

@@ -140,7 +140,24 @@ export function Settings({
       setFormError(t("net.validation.probe_interval"));
       return;
     }
-    if (!form.probe_target.trim()) {
+    const probe = form.probe_target.trim();
+    try {
+      const legacy = !probe.includes("://") && /:\d+$/.test(probe);
+      const url = new URL(legacy ? "http://" + probe : probe);
+      if (
+        !["http:", "https:"].includes(url.protocol) ||
+        (!legacy && !/^https?:\/\//i.test(probe)) ||
+        url.username ||
+        url.password ||
+        url.port === "0" ||
+        probe.includes("#") ||
+        /[\s\\]/.test(probe) ||
+        probe.length > 512
+      ) {
+        setFormError(t("net.validation.probe_target"));
+        return;
+      }
+    } catch {
       setFormError(t("net.validation.probe_target"));
       return;
     }
@@ -157,7 +174,7 @@ export function Settings({
         ...profile.runtime,
         auto_select: form.auto_select,
         fallback_direct: form.fallback_direct,
-        probe_target: form.probe_target.trim(),
+        probe_target: probe,
         probe_interval_seconds: interval,
       },
     };
@@ -464,7 +481,9 @@ export function Settings({
             {({ id }) => (
               <input
                 id={id}
-                className="form-input max-w-[240px] text-right font-mono text-xs"
+                className="form-input w-full max-w-[400px] font-mono text-xs"
+                maxLength={512}
+                aria-describedby="probe-help"
                 value={form.probe_target}
                 onChange={(e) =>
                   setDraft({ ...form, probe_target: e.target.value })
@@ -472,6 +491,9 @@ export function Settings({
               />
             )}
           </Field>
+          <p id="probe-help" className="text-xs text-text-secondary">
+            {t("net.settings.probeHelp")}
+          </p>
           <Field label={t("net.settings.probe_interval")}>
             {({ id }) => (
               <input

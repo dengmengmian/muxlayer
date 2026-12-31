@@ -51,6 +51,10 @@ pub type ProxyStream = Pin<Box<dyn ProxyStreamIo>>;
 
 #[async_trait]
 pub trait InboundOutbound: Send + Sync {
+    /// Health checks must never initiate interactive credential requests.
+    fn ready_for_background_probe(&self) -> bool {
+        true
+    }
     fn outbound_id(&self) -> &OutboundId;
     async fn connect(&self, target: &ProxyTarget) -> Result<ProxyStream, MeshError>;
 
@@ -1007,6 +1011,7 @@ impl Drop for ActiveConnectionGuard {
 }
 
 pub struct InboundServer {
+    pub(crate) mixed_runtime: Option<std::sync::Weak<crate::runtime::Inner>>,
     listener: TcpListener,
     router: Arc<RouterSlot>,
     limits: InboundLimits,
@@ -1139,6 +1144,7 @@ impl InboundServer {
             )
         })?;
         Ok(Self {
+            mixed_runtime: None,
             listener,
             router,
             limits,
@@ -1198,6 +1204,7 @@ impl InboundServer {
             self.counters.accepted.fetch_add(1, Ordering::Relaxed);
             self.counters.active.fetch_add(1, Ordering::Relaxed);
             let context = IngressContext {
+                mixed_runtime: self.mixed_runtime.clone(),
                 udp_tasks: udp_tasks.clone(),
                 router: self.router.clone(),
                 tracker: self.tracker.clone(),
@@ -1243,6 +1250,7 @@ impl InboundServer {
 /// Everything one accepted connection needs from the server. Bundling it keeps
 /// the handler signature readable as the feature set grows.
 struct IngressContext {
+    mixed_runtime: Option<std::sync::Weak<crate::runtime::Inner>>,
     udp_tasks: TaskTracker,
     router: Arc<RouterSlot>,
     tracker: Arc<ConnectionTracker>,
@@ -1260,15 +1268,16 @@ async fn handle_connection(
     context: IngressContext,
 ) -> Result<(), MeshError> {
     let IngressContext {
+        mixed_runtime,
         udp_tasks,
-        router,
+        mut router,
         tracker,
         counters,
         handshake_timeout,
         udp_idle,
         https_debug,
-        ingress,
-        rate,
+        mut ingress,
+        mut rate,
     } = context;
     let mut first = [0u8; 1];
     if stream.peek(&mut first).await.map_err(|error| {
@@ -1280,6 +1289,31 @@ async fn handle_connection(
     {
         counters.rejected.fetch_add(1, Ordering::Relaxed);
         return Ok(());
+    }
+    let _app_permit;
+    if let Some(runtime) = mixed_runtime.and_then(|weak| weak.upgrade()) {
+        if let Some(app) = runtime.mixed_route(source).await {
+            let limit = u64::from(app.limit.unwrap_or(512));
+            if app
+                .counters
+                .active
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n < limit).then_some(n + 1)
+                })
+                .is_err()
+            {
+                app.counters.rejected.fetch_add(1, Ordering::Relaxed);
+                counters.rejected.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+            app.counters.accepted.fetch_add(1, Ordering::Relaxed);
+            _app_permit = ActiveConnectionGuard {
+                counters: app.counters,
+            };
+            ingress = app.tag;
+            router = app.router;
+            rate = app.rate;
+        }
     }
     let router = router.current();
     if first[0] == 0x05 {
