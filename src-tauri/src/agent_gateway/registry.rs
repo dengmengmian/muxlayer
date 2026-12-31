@@ -2005,6 +2005,15 @@ impl RegistryRuntime {
                 ));
             }
         }
+        if !view.trusted {
+            return Err(AgentError::new(
+                ErrorCode::TrustRequired,
+                format!(
+                    "agent `{}` comes from an untrusted source; confirm/trust it in Desktop or run `agentgate-serve agent enable {}`",
+                    def.id, def.id
+                ),
+            ));
+        }
         // Trust identity is pinned to the discovered realpath + content digest:
         // replacing the binary or retargeting a symlink at the same path must
         // invalidate the old trust instead of silently running new bytes.
@@ -2064,15 +2073,6 @@ impl RegistryRuntime {
                     ),
                 ));
             }
-        }
-        if !view.trusted {
-            return Err(AgentError::new(
-                ErrorCode::TrustRequired,
-                format!(
-                    "agent `{}` comes from an untrusted source; confirm/trust it in Desktop or run `agentgate-serve agent enable {}`",
-                    def.id, def.id
-                ),
-            ));
         }
         if !view.enabled {
             return Err(AgentError::new(
