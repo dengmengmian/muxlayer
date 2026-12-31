@@ -5,5 +5,22 @@
   ],
   "tests_use_tempdir": true,
   "real_user_data": "read-only only; no real files modified",
-  "remaining": "none (logs removed; tests use TempDir; no worktrees/servers left)"
+  "remaining": "none (logs removed; TempDir fixtures auto-cleaned; no worktrees/servers/processes)",
+  "git": {
+    "initial_head": "b45bf4293e7f7e44f788a78eeb1c83e29204a51b",
+    "code_candidate_commit": "c921e1bd37df155ae9f14da790fb5565e78ca4da",
+    "code_candidate_tree": "bf513744d47705aacfe04fdd0dcb5f66ea7c0769",
+    "commits": [
+      "f899928",
+      "78c4093",
+      "ae6d369",
+      "c921e1b",
+      "docs addendum"
+    ],
+    "main_before": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
+    "main_after": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
+    "push": "NOT_EXECUTED",
+    "tag": "NOT_EXECUTED",
+    "release": "NOT_EXECUTED"
+  }
 }
