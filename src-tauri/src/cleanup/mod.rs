@@ -12,6 +12,7 @@ pub mod largej;
 pub mod manager;
 pub mod overview;
 pub mod platform;
+pub mod scope_api;
 pub mod shared;
 pub mod smart_api;
 pub mod startupj;

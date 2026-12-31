@@ -102,6 +102,7 @@ interface R3State {
 
   loadSmartView(): Promise<void>;
   startSmartScan(): Promise<void>;
+  cancelSmartScan(): Promise<void>;
   toggleSmart(id: string, checked: boolean): void;
   selectSmartCategory(category: string, checked: boolean): void;
   selectSmartRecommended(): void;
@@ -446,12 +447,20 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
     }
   },
 
+  async cancelSmartScan() {
+    try {
+      await cleanupR3Api.smartScanCancel();
+    } catch {
+      // Polling observes the final cancelled state.
+    }
+  },
+
   async startSmartScan() {
     set({ smartError: null, smartLoading: true });
     try {
       await cleanupR3Api.smartScanStart();
       await new Promise((r) => setTimeout(r, 350));
-      for (let i = 0; i < 400; i++) {
+      for (;;) {
         const status = await cleanupR3Api.smartScanStatus();
         if (status.state !== "running") break;
         await new Promise((r) => setTimeout(r, 300));

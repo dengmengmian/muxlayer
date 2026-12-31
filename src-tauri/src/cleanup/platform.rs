@@ -83,22 +83,24 @@ use muxlayer_cleanup::app::RunningApp;
 #[cfg(target_os = "macos")]
 pub fn running_apps() -> (Vec<RunningApp>, bool) {
     use objc2_app_kit::NSWorkspace;
-    let ws = NSWorkspace::sharedWorkspace();
-    let list = ws.runningApplications();
-    let mut out = Vec::new();
-    let mut known = true;
-    for app in list.iter() {
-        let bundle_id = app.bundleIdentifier().map(|s| s.to_string());
-        let path = app
-            .bundleURL()
-            .and_then(|url| url.path())
-            .map(|p| p.to_string());
-        if bundle_id.is_none() && path.is_none() {
-            known = false;
+    objc2::rc::autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let list = ws.runningApplications();
+        let mut out = Vec::new();
+        let mut known = true;
+        for app in list.iter() {
+            let bundle_id = app.bundleIdentifier().map(|s| s.to_string());
+            let path = app
+                .bundleURL()
+                .and_then(|url| url.path())
+                .map(|p| p.to_string());
+            if bundle_id.is_none() && path.is_none() {
+                known = false;
+            }
+            out.push(RunningApp { bundle_id, path });
         }
-        out.push(RunningApp { bundle_id, path });
-    }
-    (out, known)
+        (out, known)
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -109,40 +111,75 @@ pub fn running_apps() -> (Vec<RunningApp>, bool) {
 /// Last-used timestamp via Spotlight metadata (`mdls`). Optional metadata
 /// only: failures return None and are shown as unknown, never fabricated.
 pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
+    use std::collections::HashMap;
     use std::ffi::OsString;
+    use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
-    let args: Vec<OsString> = vec![
-        "-name".into(),
-        "kMDItemLastUsedDate".into(),
-        "-raw".into(),
-        path.as_os_str().to_os_string(),
-    ];
-    let env = vec![
-        (
-            OsString::from("PATH"),
-            OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"),
-        ),
-        (OsString::from("LC_ALL"), OsString::from("C")),
-    ];
-    let out = muxlayer_cleanup::proc::run_command(
-        std::ffi::OsStr::new("/usr/bin/mdls"),
-        &args,
-        None,
-        &env,
-        Duration::from_millis(1500),
-        4096,
-    );
-    if out.spawn_error.is_some() || !out.ok() {
-        return None;
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64), (i64, std::time::Instant)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mtime = std::fs::symlink_metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let key = (path.to_string_lossy().into_owned(), mtime);
+    if let Ok(g) = cache.lock() {
+        if let Some((v, at)) = g.get(&key) {
+            // Short TTL: launching an app does not change the bundle mtime,
+            // so "recently used" must not stay stale for the whole session.
+            if at.elapsed().as_secs() < 5 {
+                return Some(*v);
+            }
+        }
     }
-    let raw = out.stdout_lossy();
-    let t = raw.trim();
-    if t.is_empty() || t == "(null)" {
-        return None;
+    let result = (|| -> Option<i64> {
+        let args: Vec<OsString> = vec![
+            "-name".into(),
+            "kMDItemLastUsedDate".into(),
+            "-raw".into(),
+            path.as_os_str().to_os_string(),
+        ];
+        let env = vec![
+            (
+                OsString::from("PATH"),
+                OsString::from("/usr/bin:/bin:/usr/sbin:/sbin"),
+            ),
+            (OsString::from("LC_ALL"), OsString::from("C")),
+        ];
+        let out = muxlayer_cleanup::proc::run_command(
+            std::ffi::OsStr::new("/usr/bin/mdls"),
+            &args,
+            None,
+            &env,
+            Duration::from_millis(1500),
+            4096,
+        );
+        if out.spawn_error.is_some() || !out.ok() {
+            return None;
+        }
+        let raw = out.stdout_lossy();
+        let t = raw.trim();
+        if t.is_empty() || t == "(null)" {
+            return None;
+        }
+        // Format: "2026-12-21 06:34:23 +0000"
+        let parsed = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S %z").ok()?;
+        Some(parsed.and_utc().timestamp_millis())
+    })();
+    if let Some(ts) = result {
+        if let Ok(mut g) = cache.lock() {
+            if g.len() >= 512 {
+                g.retain(|_, (_, at)| at.elapsed().as_secs() < 5);
+                if g.len() >= 512 {
+                    g.clear();
+                }
+            }
+            g.insert(key, (ts, std::time::Instant::now()));
+        }
     }
-    // Format: "2026-12-21 06:34:23 +0000"
-    let parsed = chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S %z").ok()?;
-    Some(parsed.and_utc().timestamp_millis())
+    result
 }
 
 /// Installed package receipts (used only for install-source identification;
@@ -320,29 +357,64 @@ pub fn quicklook_preview(path: &std::path::Path) -> Result<(), AppError> {
 /// letter placeholder in the UI). No file contents are uploaded anywhere.
 #[cfg(target_os = "macos")]
 pub fn app_icon_data_url(path: &std::path::Path) -> Option<String> {
-    use objc2::runtime::AnyObject;
-    use objc2_app_kit::{
-        NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSWorkspace,
-    };
-    use objc2_foundation::{NSDictionary, NSString};
-    let ws = NSWorkspace::sharedWorkspace();
-    let ns_path = NSString::from_str(&path.to_string_lossy());
-    let icon = ws.iconForFile(&ns_path);
-    let tiff = icon.TIFFRepresentation()?;
-    let rep = NSBitmapImageRep::imageRepWithData(&tiff)?;
-    let props: objc2::rc::Retained<NSDictionary<NSBitmapImageRepPropertyKey, AnyObject>> =
-        NSDictionary::new();
-    let png =
-        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props)? };
-    let bytes = png.to_vec();
-    if bytes.is_empty() || bytes.len() > 512 * 1024 {
-        return None;
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    // R7: bounded LRU-ish icon cache keyed by path + mtime + size. The main
+    // process RSS peak historically came from uncached full-size icon decoding
+    // (NSImage 1024px TIFF ~70MB per icon without an autorelease pool).
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64, u64), Option<String>>>> = OnceLock::new();
+    static ICON_LOCK: Mutex<()> = Mutex::new(());
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    let key = (path.to_string_lossy().into_owned(), mtime_ns, meta.len());
+    if let Ok(g) = cache.lock() {
+        if let Some(v) = g.get(&key) {
+            return v.clone();
+        }
     }
-    use base64::Engine;
-    Some(format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(bytes)
-    ))
+    // Serialize decoding to cap concurrent AppKit/CoreGraphics memory.
+    let _serial = ICON_LOCK.lock().ok();
+    let result = objc2::rc::autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let ns_path = NSString::from_str(&key.0);
+        let icon = ws.iconForFile(&ns_path);
+        // Rendered at 88pt so a 44 CSS px inspector on Retina stays sharp; the
+        // list uses 36 CSS px. Never decode/PNG-encode the full 1024px icon.
+        let mut rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(88., 88.));
+        // SAFETY: AppKit receives a live, writable rectangle and no hint dictionary.
+        let image = unsafe { icon.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
+        let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &image);
+        // SAFETY: An empty dictionary uses the default PNG encoding options.
+        let png = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+        }?;
+        let bytes = png.to_vec();
+        if bytes.is_empty() || bytes.len() > 512 * 1024 {
+            return None;
+        }
+        use base64::Engine;
+        Some(format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        ))
+    });
+    if let Ok(mut g) = cache.lock() {
+        if g.len() >= 256 {
+            g.clear();
+        }
+        g.insert(key, result.clone());
+    }
+    result
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -380,4 +452,23 @@ pub fn os_version() -> Option<String> {
             }
         })
         .clone()
+}
+
+/// Open macOS Privacy & Security → Full Disk Access (user-initiated navigation
+/// only; never modifies TCC or any system setting).
+#[cfg(target_os = "macos")]
+pub fn open_full_disk_access_settings() -> Result<bool, AppError> {
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+        .status()
+        .map_err(|e| AppError::internal(format!("无法打开系统设置：{e}")))?;
+    Ok(status.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_full_disk_access_settings() -> Result<bool, AppError> {
+    Err(AppError::new(
+        "INVALID_INPUT",
+        "当前平台不支持完全磁盘访问权限设置",
+    ))
 }

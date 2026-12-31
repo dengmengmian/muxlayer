@@ -38,7 +38,10 @@ const BRANDS: readonly (readonly [RegExp, BrandLogo])[] = [
   [/^(kimi|kimicli)$/, { src: kimi, brand: "kimi", mono: true }],
   [/^(grok|grokbuild)$/, { src: grok, brand: "grok", mono: true }],
   [/^(deepseek|deepseekharness|dsh)$/, { src: deepseek, brand: "deepseek" }],
-  [/^(codeleveler|leveler)$/, { src: codeleveler, brand: "codeleveler", mono: true }],
+  [
+    /^(codeleveler|leveler)$/,
+    { src: codeleveler, brand: "codeleveler", mono: true },
+  ],
 ];
 
 export function ToolLogo({

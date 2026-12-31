@@ -81,7 +81,7 @@ export function HistoryPage() {
             </div>
             {error && (
               <div className="mt-3">
-                <Notice tone="bad">{error}</Notice>
+                <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
               </div>
             )}
             {loading && history.length === 0 && <Loading />}

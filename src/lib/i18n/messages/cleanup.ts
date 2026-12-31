@@ -2804,31 +2804,12 @@ export const cleanup: MessageTable = {
     "Scanning… {n} entries · {dirs} directories",
   ],
   "cleanup.disk.pickTitle": ["选择分析范围", "Choose analysis scope"],
-  "cleanup.disk.pickDesc": [
-    "可以分析用户目录、整个启动卷或任意目录。扫描只读元数据，不会删除或建议删除任何文件。",
-    "Analyze your home folder, the startup volume or any directory. Scans read metadata only and never delete.",
-  ],
   "cleanup.disk.pickFailed": [
     "无法打开目录选择器",
     "Could not open the folder picker",
   ],
-  "cleanup.disk.scanHome": ["扫描用户目录", "Scan home folder"],
-  "cleanup.disk.chooseFolder": ["选择目录…", "Choose folder…"],
-  "cleanup.disk.scanVolume": ["扫描整个启动卷", "Scan startup volume"],
-  "cleanup.disk.pathPlaceholder": ["输入绝对路径…", "Enter an absolute path…"],
-  "cleanup.disk.scanPath": ["扫描此路径", "Scan path"],
-  "cleanup.disk.homePath": ["用户目录：{path}", "Home folder: {path}"],
   "cleanup.disk.volumesTitle": ["卷", "Volumes"],
   "cleanup.disk.currentVolume": ["用户目录所在卷", "Volume containing home"],
-  "cleanup.disk.scanThisVolume": [
-    "扫描此卷：{path}",
-    "Scan this volume: {path}",
-  ],
-  "cleanup.disk.networkUnsupported": [
-    "网络卷仅列信息，不支持扫描",
-    "Network volumes are listed only; scanning is unsupported",
-  ],
-  "cleanup.disk.readOnly": ["只读", "Read-only"],
   "cleanup.disk.local": ["本地", "Local"],
   "cleanup.disk.network": ["网络", "Network"],
   "cleanup.disk.volumeFootnote": [
@@ -3069,32 +3050,7 @@ export const cleanup: MessageTable = {
     "按大小阈值查找占用空间的大文件。大文件不等于垃圾文件，默认不勾选；清理需你逐一确认",
     "Find large files by size threshold. Large does not mean junk; nothing is preselected and cleanup needs your confirmation",
   ],
-  "cleanup.large.notice": [
-    "大文件可能是工作成果、照片、虚拟机磁盘或个人资料。所有项目默认未选中；受保护内容不可勾选；移入隔离区后可恢复，但不立即释放空间。",
-    "Large files may be work results, photos, VM disks or personal data. Nothing is preselected; protected items cannot be selected; quarantine is recoverable but does not free space immediately.",
-  ],
-  "cleanup.large.pageTitle": ["扫描范围与阈值", "Scan scope & threshold"],
-  "cleanup.large.noRoots": [
-    "尚未添加扫描目录（不会默认扫描整个用户目录）",
-    "No scan folders added (never scans the entire home folder by default)",
-  ],
-  "cleanup.large.removeRoot": [
-    "移除扫描目录 {path}",
-    "Remove scan folder {path}",
-  ],
-  "cleanup.large.addFolder": ["添加目录…", "Add folder…"],
-  "cleanup.large.addPath": ["添加路径", "Add path"],
-  "cleanup.large.addPathLabel": [
-    "输入要扫描的目录路径",
-    "Enter a directory path to scan",
-  ],
-  "cleanup.large.absPathRequired": [
-    "请输入以 / 开头的绝对路径",
-    "Enter an absolute path starting with /",
-  ],
-  "cleanup.large.useDiskRoot": ["使用磁盘分析目录", "Use disk analysis root"],
   "cleanup.large.threshold": ["最小大小", "Minimum size"],
-  "cleanup.large.thresholdSetting": ["跟随设置", "Use setting"],
   "cleanup.large.thresholdCustom": [
     "自定义阈值（MB）",
     "Custom threshold (MB)",
@@ -3227,27 +3183,10 @@ export const cleanup: MessageTable = {
     "按大小、抽样指纹与完整 SHA-256 分级确认内容完全相同的文件；每组至少保留一份经重新校验的副本",
     "Confirm byte-identical files via size, sampled fingerprint and full SHA-256; every group keeps one re-verified copy",
   ],
-  "cleanup.dupes.notice": [
-    "重复文件默认不勾选，删除前会再次校验保留副本与待清理副本的内容和身份。副本移入隔离区（可恢复，不立即释放空间）。",
-    "Nothing is preselected; both the keep copy and each candidate are re-verified before removal. Copies move to quarantine (recoverable, space not freed immediately).",
-  ],
-  "cleanup.dupes.pageTitle": [
-    "扫描范围与最小大小",
-    "Scan scope & minimum size",
-  ],
-  "cleanup.dupes.noRoots": [
-    "尚未添加扫描目录（不会扫描 ~/Library、系统目录或包/仓库内部）",
-    "No scan folders added (~/Library, system dirs and package/repo internals are never scanned)",
-  ],
-  "cleanup.dupes.addFolder": ["添加目录…", "Add folder…"],
   "cleanup.dupes.minSize": ["最小文件大小", "Minimum file size"],
   "cleanup.dupes.invalidThreshold": [
     "最小大小必须在 0–102400 MB 之间",
     "Minimum size must be between 0 and 102400 MB",
-  ],
-  "cleanup.dupes.scopeNote": [
-    "跳过：~/Library 全部、.app/.photoslibrary 包、.git/node_modules/target 等内部、数据库、虚拟机磁盘、受保护文件（.env/密钥等）、符号链接、零字节文件与隐藏目录。硬链接单列，不作为重复副本。",
-    "Skipped: all of ~/Library, .app/.photoslibrary packages, .git/node_modules/target internals, databases, VM disks, protected files (.env/keys), symlinks, zero-byte files and hidden dirs. Hardlinks are listed separately and never treated as copies.",
   ],
   "cleanup.dupes.scan": ["开始扫描", "Start scan"],
   "cleanup.dupes.rescan": ["重新扫描", "Rescan"],
@@ -3691,6 +3630,18 @@ export const cleanup: MessageTable = {
     "Unsupported volume type",
   ],
   "cleanup.error.REFRESH_FAILED": ["刷新失败", "Refresh failed"],
+  "cleanup.error.REFRESH_CANCELLED": [
+    "刷新已取消，已保留原有结果",
+    "Refresh cancelled; previous results kept",
+  ],
+  "cleanup.error.REFRESH_IN_PROGRESS": [
+    "刷新正在进行中，请稍候",
+    "A refresh is already running; please wait",
+  ],
+  "cleanup.error.REFRESH_RETRY": [
+    "快照已被更新，请重试",
+    "The snapshot changed; please retry",
+  ],
   "cleanup.error.INVALID_TOKEN": ["确认令牌无效", "Invalid confirmation token"],
   "cleanup.error.PLAN_ALREADY_STARTED": [
     "该计划已开始执行或已失效",
@@ -3705,8 +3656,308 @@ export const cleanup: MessageTable = {
     "Quarantine unavailable",
   ],
 
+  "cleanup.disk.scanButton": ["开始扫描", "Start scan"],
+  "cleanup.disk.pickDescWhole": [
+    "在上方选择扫描范围后点击开始扫描；默认扫描整个 Mac。",
+    "Choose a scan scope above and start scanning; Entire Mac is the default.",
+  ],
   "cleanup.disk.refreshCurrent": ["刷新当前目录", "Refresh current folder"],
+  "cleanup.disk.refreshCancel": ["取消刷新", "Cancel refresh"],
+  "cleanup.disk.incrementalRefresh": ["增量刷新快照", "Refresh snapshot"],
+  "cleanup.disk.incrementalCancel": ["取消增量刷新", "Cancel snapshot refresh"],
+  "cleanup.disk.incrementalDone": [
+    "快照已增量刷新：新增 {added}、更新 {updated}、移除 {removed}（版本 {version}，{ms} ms）",
+    "Snapshot refreshed: {added} added, {updated} updated, {removed} removed (v{version}, {ms} ms)",
+  ],
+  "cleanup.disk.incrementalBaselineNote": [
+    "基准扫描总量保持不变；已记录文件与版本已更新，派生页面需重新扫描以使用新快照。",
+    "Baseline scan totals are unchanged; only recorded files and version were refreshed. Derived pages rescan to use the new snapshot.",
+  ],
   "cleanup.disk.rescanCurrent": ["重新扫描当前目录", "Rescan current folder"],
-  "cleanup.disk.chooseOther": ["分析其他目录", "Analyze another folder"],
-  "cleanup.disk.backToResult": ["返回分析结果", "Back to results"],
+
+  // ---------------- R7 unified ScanScope / coverage / cache ----------------
+  "cleanup.scope.loading": ["加载扫描范围…", "Loading scan scope…"],
+  "cleanup.scope.label": ["扫描范围", "Scan scope"],
+  "cleanup.scope.entireMac": ["整个 Mac", "Entire Mac"],
+  "cleanup.scope.home": ["个人目录", "Home folder"],
+  "cleanup.scope.volumes": ["指定磁盘", "Selected volumes"],
+  "cleanup.scope.directories": ["指定目录", "Custom folders"],
+  "cleanup.scope.manageExclusions": ["管理排除项", "Manage exclusions"],
+  "cleanup.scope.summary": [
+    "扫描 {roots} 个位置 · 排除 {excluded} 项",
+    "Scans {roots} location(s) · {excluded} exclusion(s)",
+  ],
+  "cleanup.scope.selectedRoots": ["扫描位置：{paths}", "Scanning: {paths}"],
+  "cleanup.scope.entireMacDesc": [
+    "自动发现本机内部磁盘中当前可访问的内容；不扫描外接磁盘、网络卷、系统快照或无法安全访问的区域。",
+    "Automatically scans accessible content on this Mac's internal disk; external disks, network volumes, snapshots and unsafe areas are skipped.",
+  ],
+  "cleanup.scope.homeDesc": [
+    "扫描当前用户的个人目录",
+    "Scans your personal home folder",
+  ],
+  "cleanup.scope.fallbackNotice": [
+    "已保存的扫描范围不可用，已恢复为整个 Mac",
+    "The saved scan scope is no longer available; using Entire Mac",
+  ],
+  "cleanup.scope.addFolder": ["添加目录", "Add folder"],
+  "cleanup.scope.advancedPath": ["输入路径", "Enter path"],
+  "cleanup.scope.advancedPathPlaceholder": [
+    "绝对路径（可选）",
+    "Absolute path (optional)",
+  ],
+  "cleanup.scope.advancedPathInvalid": [
+    "请输入以 / 开头的绝对路径",
+    "Enter an absolute path starting with /",
+  ],
+  "cleanup.scope.removeDir": ["移除目录 {path}", "Remove folder {path}"],
+  "cleanup.scope.noDirs": ["尚未选择目录", "No folders selected"],
+  "cleanup.scope.noVolumes": ["尚未选择磁盘", "No volumes selected"],
+  "cleanup.scope.volumesTitle": ["可扫描磁盘", "Available volumes"],
+  "cleanup.scope.vol.internal": ["内置", "Internal"],
+  "cleanup.scope.vol.external": ["外接", "External"],
+  "cleanup.scope.vol.network": ["网络", "Network"],
+  "cleanup.scope.vol.unavailable": ["不可用", "Unavailable"],
+  "cleanup.scope.vol.readOnly": ["只读", "Read-only"],
+  "cleanup.scope.vol.free": ["可用 {size}", "{size} free"],
+  "cleanup.scope.vol.total": ["共 {size}", "{size} total"],
+  "cleanup.scope.skip.network_volume": [
+    "网络卷默认跳过",
+    "Network volumes skipped",
+  ],
+  "cleanup.scope.skip.virtual_filesystem": [
+    "虚拟文件系统",
+    "Virtual filesystem",
+  ],
+  "cleanup.scope.skip.time_machine": ["Time Machine 快照", "Time Machine"],
+  "cleanup.scope.skip.system_support": ["系统支持卷", "System support volume"],
+  "cleanup.scope.skip.read_only": ["只读卷", "Read-only volume"],
+  "cleanup.scope.skip.not_selectable": ["当前不可选择", "Not selectable"],
+  "cleanup.scope.skip.permission_denied": ["权限不足", "Permission denied"],
+  "cleanup.scope.exclusionsTitle": ["扫描排除项", "Scan exclusions"],
+  "cleanup.scope.exclusionsDesc": [
+    "被排除的目录或文件不会出现在扫描结果中，也不会被清理；磁盘分析、大文件和重复文件共享该配置。",
+    "Excluded folders or files never appear in scan results or cleanup plans; shared across disk analysis, large files and duplicates.",
+  ],
+  "cleanup.scope.addExclusion": ["添加排除项", "Add exclusion"],
+  "cleanup.scope.noExclusions": ["暂无自定义排除项", "No custom exclusions"],
+  "cleanup.scope.removeExclusion": [
+    "移除排除项 {path}",
+    "Remove exclusion {path}",
+  ],
+  "cleanup.scope.exclusionsImpact": [
+    "当前生效 {n} 项排除",
+    "{n} exclusions active",
+  ],
+  "cleanup.scope.exclusionAdded": ["已添加排除项", "Exclusion added"],
+  "cleanup.scope.exclusionFailed": [
+    "添加排除项失败",
+    "Failed to add exclusion",
+  ],
+  "cleanup.scope.warn.volume_not_found": [
+    "{path}：未找到匹配的磁盘",
+    "{path}: no matching volume",
+  ],
+  "cleanup.scope.warn.not_found": [
+    "{path}：路径不存在",
+    "{path}: path does not exist",
+  ],
+  "cleanup.scope.warn.symlink_root": [
+    "{path}：符号链接目录不能作为扫描根",
+    "{path}: symlink folder cannot be a scan root",
+  ],
+  "cleanup.scope.warn.not_directory": [
+    "{path}：不是目录",
+    "{path}: not a folder",
+  ],
+  "cleanup.scope.warn.network_volume": [
+    "{path}：网络卷默认跳过",
+    "{path}: network volume skipped",
+  ],
+  "cleanup.scope.warn.virtual_filesystem": [
+    "{path}：虚拟文件系统不扫描",
+    "{path}: virtual filesystem skipped",
+  ],
+  "cleanup.scope.warn.time_machine": [
+    "{path}：Time Machine 快照不扫描",
+    "{path}: Time Machine snapshot skipped",
+  ],
+  "cleanup.scope.warn.permission_denied": [
+    "{path}：权限不足，无法访问",
+    "{path}: permission denied",
+  ],
+  "cleanup.scope.warn.covered_by_parent": [
+    "{path}：已被父目录范围覆盖，已去重",
+    "{path}: already covered by a parent folder (deduplicated)",
+  ],
+  "cleanup.scope.warn.invalid_exclusion": [
+    "{path}：排除路径无效",
+    "{path}: invalid exclusion path",
+  ],
+  "cleanup.scope.warn.exclusions_truncated": [
+    "排除项超过 100 项，超出部分未生效",
+    "More than 100 exclusions; extra entries ignored",
+  ],
+  "cleanup.coverage.title": ["扫描覆盖报告", "Scan coverage"],
+  "cleanup.coverage.complete": ["完整扫描", "Complete scan"],
+  "cleanup.coverage.partial": ["部分结果", "Partial results"],
+  "cleanup.coverage.dirs": ["已检查目录", "Directories checked"],
+  "cleanup.coverage.files": ["已检查文件", "Files checked"],
+  "cleanup.coverage.allocated": ["已统计占用", "Accounted size"],
+  "cleanup.coverage.logical": ["逻辑大小", "Logical size"],
+  "cleanup.coverage.skipped": ["已跳过项目", "Skipped items"],
+  "cleanup.coverage.permission": ["无权限目录", "Permission denied"],
+  "cleanup.coverage.systemSkipped": ["系统保护项", "System protected"],
+  "cleanup.coverage.excluded": ["用户排除项", "User excluded"],
+  "cleanup.coverage.cloud": ["云端占位文件", "Cloud placeholders"],
+  "cleanup.coverage.specialPaths": ["特殊路径跳过", "Special paths skipped"],
+  "cleanup.coverage.unknown": ["未归属空间", "Unattributed space"],
+  "cleanup.coverage.roots": ["扫描位置", "Scanned roots"],
+  "cleanup.coverage.volumes": [
+    "已扫描卷 / 已发现卷",
+    "Volumes scanned / discovered",
+  ],
+  "cleanup.coverage.exclusions": ["排除项", "Exclusions"],
+  "cleanup.coverage.partialLabel": [
+    "部分原因：{reason}",
+    "Partial reason: {reason}",
+  ],
+  "cleanup.coverage.permissionTitle": [
+    "权限受限说明",
+    "Permission diagnostics",
+  ],
+  "cleanup.coverage.permissionDesc": [
+    "以下位置当前无法读取，扫描已继续处理其他可访问内容。完全磁盘访问权限不会绕过所有 macOS 保护，也不代表可以读取全部文件。",
+    "Some locations could not be read; the scan continued over accessible content. Full Disk Access does not bypass all macOS protections and is not a guarantee of reading every file.",
+  ],
+  "cleanup.coverage.permissionCat.privacy_protected": [
+    "系统隐私保护",
+    "macOS privacy-protected",
+  ],
+  "cleanup.coverage.permissionCat.system_protected": [
+    "系统保护区域",
+    "System-protected",
+  ],
+  "cleanup.coverage.permissionCat.permission_denied": [
+    "普通权限不足",
+    "Permission denied",
+  ],
+  "cleanup.coverage.permissionCat.not_found": [
+    "扫描期间消失",
+    "Disappeared during scan",
+  ],
+  "cleanup.coverage.permissionCat.io_error": ["I/O 错误", "I/O error"],
+  "cleanup.coverage.openFda": [
+    "打开完全磁盘访问权限设置",
+    "Open Full Disk Access settings",
+  ],
+  "cleanup.coverage.recheckHint": [
+    "授权后可重新扫描或刷新当前目录",
+    "Rescan or refresh after granting access",
+  ],
+  "cleanup.coverage.snapshotReused": ["复用扫描快照", "Reused scan snapshot"],
+  "cleanup.coverage.fullRescan": ["已执行完整扫描", "Full rescan"],
+  "cleanup.coverage.snapshotFloor": [
+    "快照记录 {size} 以上文件",
+    "Snapshot records files ≥ {size}",
+  ],
+  "cleanup.coverage.recordedFiles": ["快照记录文件", "Recorded files"],
+  "cleanup.coverage.treeTruncated": [
+    "目录导航树达到节点上限：忽略 {n} 个节点仅计数，扫描统计与快照完整。",
+    "Directory navigation tree hit its node cap: {n} nodes were counted without navigation entries; scan totals and snapshot are complete.",
+  ],
+  "cleanup.coverage.snapshotTruncated": [
+    "快照文件记录达到存储上限，快照不完整且不会被复用；扫描统计仍为完整遍历结果。",
+    "Snapshot file records hit the storage cap; the snapshot is incomplete and will not be reused. Scan totals still cover the full traversal.",
+  ],
+  "cleanup.coverage.baselineTotals": [
+    "增量刷新后，总量统计保留基准扫描口径；已记录文件数按增量更新。",
+    "After an incremental refresh, aggregate totals stay on the baseline scan basis; recorded-file counts are updated incrementally.",
+  ],
+  "cleanup.coverage.reason.snapshot_record_limit_truncated": [
+    "快照文件记录达到存储上限，快照不完整",
+    "Snapshot file-record limit reached; snapshot incomplete",
+  ],
+  "cleanup.coverage.reason.scan_cancelled": ["扫描已取消", "Scan cancelled"],
+  "cleanup.coverage.reason.permission_partial": [
+    "部分目录权限不足",
+    "Some folders were unreadable",
+  ],
+  "cleanup.coverage.reason.node_limit_truncated": [
+    "节点数量达到上限",
+    "Node limit reached",
+  ],
+  "cleanup.coverage.reason.io_errors_partial": [
+    "部分项目读取失败",
+    "Some items could not be read",
+  ],
+  "cleanup.coverage.reason.special_path_skipped": [
+    "包含无法可靠表示的特殊路径",
+    "Special paths were skipped",
+  ],
+  "cleanup.coverage.reason.candidate_limit_truncated": [
+    "候选数量达到上限",
+    "Candidate limit reached",
+  ],
+  "cleanup.coverage.reason.candidate_or_group_limit_truncated": [
+    "候选或分组数量达到上限",
+    "Candidate or group limit reached",
+  ],
+  "cleanup.coverage.reason.invalid_roots": ["扫描范围无效", "Invalid roots"],
+  "cleanup.coverage.reason.scan_failed": ["扫描失败", "Scan failed"],
+  "cleanup.large.thresholdFollow": [
+    "跟随设置（{mb} MB）",
+    "Use setting ({mb} MB)",
+  ],
+  "cleanup.large.thresholdCustomOption": ["自定义…", "Custom…"],
+  "cleanup.dupes.thresholdFollow": [
+    "跟随设置（{mb} MB）",
+    "Use setting ({mb} MB)",
+  ],
+  "cleanup.dupes.thresholdCustomOption": ["自定义…", "Custom…"],
+  "cleanup.dupes.phase.comparing": [
+    "逐字节一致性确认",
+    "Byte-for-byte verification",
+  ],
+  "cleanup.error.NO_VALID_ROOTS": [
+    "所选目录不存在或不可访问",
+    "Selected folders are missing or unreadable",
+  ],
+  "cleanup.error.VOLUME_UNAVAILABLE": [
+    "所选磁盘不可用",
+    "Selected volume is unavailable",
+  ],
+  "cleanup.error.SCOPE_ROOT_UNREADABLE": [
+    "扫描范围不可访问",
+    "Scan root is unreadable",
+  ],
+  "cleanup.error.INVALID_SCOPE": ["扫描范围无效", "Invalid scan scope"],
+  "cleanup.error.SPECIAL_PATH_UNSUPPORTED": [
+    "路径包含无法可靠表示的字符",
+    "Path cannot be represented reliably",
+  ],
+  "cleanup.error.PROTECTION_UNAVAILABLE": [
+    "保护规则不可用，已中止",
+    "Protection rules unavailable; aborted",
+  ],
+  "cleanup.error.QUARANTINE_STATE_WRITE_FAILED": [
+    "隔离状态写入失败",
+    "Quarantine state write failed",
+  ],
+  "cleanup.error.PURGE_STATE_WRITE_FAILED": [
+    "清空状态写入失败",
+    "Purge state write failed",
+  ],
+  "cleanup.error.RESTORE_STATE_WRITE_FAILED": [
+    "恢复状态写入失败",
+    "Restore state write failed",
+  ],
+  "cleanup.error.HISTORY_DB_FAILED": [
+    "历史记录写入失败",
+    "History write failed",
+  ],
+  "cleanup.error.RESTORE_VERIFY_FAILED": [
+    "恢复结果校验失败",
+    "Restore verification failed",
+  ],
 };

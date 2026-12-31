@@ -103,8 +103,11 @@ export function QuarantinePage() {
     } else {
       toast(
         "error",
-        useCleanupR3.getState().quarantineError ??
-          t("cleanup.quarantine.restoreFailed")
+        localizeBackendText(
+          useCleanupR3.getState().quarantineError ??
+            t("cleanup.quarantine.restoreFailed"),
+          locale
+        )
       );
     }
   };
@@ -132,13 +135,19 @@ export function QuarantinePage() {
         </div>
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") || planError.message}
+              {t(`cleanup.error.${planError.code}`, "") ||
+                localizeBackendText(planError.message, locale)}
+              {t(`cleanup.error.${planError.code}`, "") && planError.message ? (
+                <div className="text-[11px] opacity-80">
+                  {localizeBackendText(planError.message, locale)}
+                </div>
+              ) : null}
             </Notice>
           </div>
         )}

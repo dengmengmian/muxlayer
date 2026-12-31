@@ -79,7 +79,7 @@ pub struct LeftoverView {
 pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError> {
     let shared = &manager.shared;
     let settings = shared.load_settings()?;
-    let policy = shared.policy_now();
+    let policy = shared.try_policy_now()?;
     let extra_dirs: Vec<PathBuf> = settings.app_extra_dirs.iter().map(PathBuf::from).collect();
     let (running, running_known) = platform::running_apps();
     let receipts = platform::pkg_receipts();
@@ -274,7 +274,7 @@ pub fn scan_app_associations(
         .ok_or_else(|| AppError::new("NOT_FOUND", "应用不存在，请刷新应用列表"))?
         .clone();
     let (running, running_known) = platform::running_apps();
-    let policy = shared.policy_now();
+    let policy = shared.try_policy_now()?;
     let own_groups: Vec<String> = match app.bundle_id.as_deref() {
         Some(bid) => snap
             .group_claims
@@ -324,7 +324,7 @@ pub fn scan_app_associations(
 pub fn scan_leftovers_view(manager: &Arc<CleanupManager>) -> Result<LeftoverView, AppError> {
     let shared = &manager.shared;
     let snap = ensure_apps(shared)?;
-    let policy = shared.policy_now();
+    let policy = shared.try_policy_now()?;
     let installed = muxlayer_cleanup::app::installed_bundle_id_set(&snap.apps);
     let scan = scan_leftovers(&muxlayer_cleanup::app::LeftoverInput {
         home: &shared.home,
@@ -473,6 +473,7 @@ pub fn create_app_plan(
                 group_keep: None,
                 sha256: None,
                 copy_identity: None,
+                scan_identity: None,
                 entry: None,
             });
         } else {
@@ -523,6 +524,7 @@ pub fn create_app_plan(
                 group_keep: None,
                 sha256: None,
                 copy_identity: None,
+                scan_identity: None,
                 entry: None,
             });
         }
@@ -568,7 +570,7 @@ pub fn create_leftovers_plan(
             "应用列表已过期，请刷新应用列表并重新扫描残留",
         ));
     }
-    let policy = shared.policy_now();
+    let policy = shared.try_policy_now()?;
     let installed = muxlayer_cleanup::app::installed_bundle_id_set(&snap.apps);
     let scan = scan_leftovers(&muxlayer_cleanup::app::LeftoverInput {
         home: &shared.home,
@@ -618,6 +620,7 @@ pub fn create_leftovers_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: None,
             entry: None,
         });
     }

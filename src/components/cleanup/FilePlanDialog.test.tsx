@@ -116,7 +116,9 @@ describe("FilePlanDialog", () => {
         <FilePlanDialog />
       </I18nProvider>
     );
-    expect(screen.getByText("智能清理")).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/智能清理|Smart cleanup/).length
+    ).toBeGreaterThan(0);
     expect(
       screen.getAllByText(/尚未释放空间|Not freed yet/).length
     ).toBeGreaterThan(0);

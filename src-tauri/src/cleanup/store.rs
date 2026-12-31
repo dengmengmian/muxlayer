@@ -31,6 +31,8 @@ pub struct CleanupSettings {
     pub app_extra_dirs: Vec<String>,
     /// R4: smart cleanup category toggles (JSON).
     pub smart_scope_json: String,
+    /// R7: unified ScanScope selection (JSON; empty = default entire Mac).
+    pub scan_scope_json: String,
 }
 
 impl Default for CleanupSettings {
@@ -40,11 +42,12 @@ impl Default for CleanupSettings {
             keep_days: 7,
             scan_concurrency: 2,
             plan_ttl_minutes: 10,
-            large_file_threshold_mb: 500,
+            large_file_threshold_mb: 100,
             duplicate_min_size_mb: 4,
             quarantine_auto_purge_days: 0,
             app_extra_dirs: Vec::new(),
             smart_scope_json: String::new(),
+            scan_scope_json: String::new(),
         }
     }
 }
@@ -181,6 +184,11 @@ pub fn load_settings(conn: &Connection) -> Result<CleanupSettings, AppError> {
     if let Some(raw) = setting_get(conn, "smart_scope")? {
         settings.smart_scope_json = raw;
     }
+    if let Some(raw) = setting_get(conn, "scan_scope")? {
+        if raw.len() <= 100_000 {
+            settings.scan_scope_json = raw;
+        }
+    }
     Ok(settings)
 }
 
@@ -225,6 +233,9 @@ pub fn save_settings(conn: &Connection, settings: &CleanupSettings) -> Result<()
     setting_set(conn, "app_extra_dirs", &extras)?;
     if !settings.smart_scope_json.is_empty() {
         setting_set(conn, "smart_scope", &settings.smart_scope_json)?;
+    }
+    if !settings.scan_scope_json.is_empty() {
+        setting_set(conn, "scan_scope", &settings.scan_scope_json)?;
     }
     Ok(())
 }
@@ -376,14 +387,16 @@ pub fn mark_interrupted_history(conn: &Connection, finished_at: &str) -> Result<
                   AND LOWER(i.status) IN ('failed', 'interrupted')),
             freed_bytes = COALESCE((SELECT SUM(i.freed_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id), 0),
+            quarantined_bytes = COALESCE((SELECT SUM(i.quarantined_bytes) FROM cleanup_history_items i
+                WHERE i.history_id = cleanup_history.id), 0),
             skipped_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id
                   AND LOWER(i.status) IN ('skipped', 'blocked', 'cancelled')), 0),
             failed_bytes = COALESCE((SELECT SUM(i.planned_bytes) FROM cleanup_history_items i
                 WHERE i.history_id = cleanup_history.id
                   AND LOWER(i.status) IN ('failed', 'interrupted')), 0)
-         WHERE status = 'RecoveryRequired' AND finished_at = ?1",
-        [finished_at],
+         WHERE status = 'RecoveryRequired'",
+        rusqlite::params![],
     )
     .map_err(AppError::database)?;
     tx.commit().map_err(AppError::database)?;
@@ -1161,7 +1174,7 @@ pub fn quarantine_usage(conn: &Connection) -> Result<(u32, u64), AppError> {
     let row: (i64, i64) = conn
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM cleanup_quarantine
-             WHERE state IN ('quarantined', 'moving', 'recovery_required')",
+             WHERE state IN ('quarantined', 'moving', 'recovery_required', 'purging', 'restoring')",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
@@ -1623,6 +1636,7 @@ mod tests {
             quarantine_auto_purge_days: 0,
             app_extra_dirs: vec!["/tmp/extra-apps".into()],
             smart_scope_json: "{\"temp\":false}".into(),
+            scan_scope_json: String::new(),
         };
         save_settings(&conn, &next).unwrap();
         let loaded = load_settings(&conn).unwrap();

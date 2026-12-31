@@ -6,7 +6,11 @@ import { useI18n } from "@/lib/i18n";
 import type { HostIntegrationStatus } from "@/lib/bindings";
 import { agentErrorText } from "./model";
 
-type NoticeState = { tone: "ok" | "warn" | "bad"; text: string; force?: boolean };
+type NoticeState = {
+  tone: "ok" | "warn" | "bad";
+  text: string;
+  force?: boolean;
+};
 
 function hostStateKey(host: HostIntegrationStatus): string {
   if (host.integration_mode === "unsupported") return "unsupported";
@@ -42,7 +46,9 @@ function verificationLabel(
   return t(`agents.host.verify_state.${state}`);
 }
 
-function hostTone(host: HostIntegrationStatus): "live" | "warn" | "bad" | "neutral" {
+function hostTone(
+  host: HostIntegrationStatus
+): "live" | "warn" | "bad" | "neutral" {
   switch (hostStateKey(host)) {
     case "verified":
       return "live";
@@ -104,9 +110,12 @@ export function HostIntegrations({
   const setup = (host: HostIntegrationStatus, repair: boolean) => {
     const labelKey = setupLabelKey(host);
     ask({
-      title: t(repair ? "agents.host.repair_title" : "agents.host.setup_title", {
-        name: host.name,
-      }),
+      title: t(
+        repair ? "agents.host.repair_title" : "agents.host.setup_title",
+        {
+          name: host.name,
+        }
+      ),
       body: t("agents.host.setup_body", { name: host.name }),
       confirmLabel: t(labelKey),
       run: () => {
@@ -132,10 +141,14 @@ export function HostIntegrations({
                     mcp: t(`agents.host.mcp.${outcome.mcp_state}`),
                     skill: t(`agents.host.skill.${outcome.skill_state}`),
                   });
-            const verification = verificationLabel(outcome.verification_state, t);
+            const verification = verificationLabel(
+              outcome.verification_state,
+              t
+            );
             const verified = outcome.verification_state === "verified";
             const parts = [base];
-            if (verification) parts.push(`${t("agents.host.verify_label")} ${verification}`);
+            if (verification)
+              parts.push(`${t("agents.host.verify_label")} ${verification}`);
             if (!verified && outcome.verification_detail) {
               parts.push(outcome.verification_detail);
             }
@@ -285,7 +298,7 @@ export function HostIntegrations({
                   </span>
                   <span className="mt-0.5 block font-mono text-xs leading-relaxed text-text-secondary [overflow-wrap:anywhere]">
                     {host.installed
-                      ? host.version ?? host.executable ?? "—"
+                      ? (host.version ?? host.executable ?? "—")
                       : t("agents.host.not_installed")}
                     {" · "}
                     {t(`agents.host.mode.${host.integration_mode}`)}

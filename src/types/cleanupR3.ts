@@ -205,6 +205,14 @@ export interface SmartItem {
   logicalBytes: number;
   files: number;
   mtimeMs: number | null;
+  scanIdentity?: {
+    dev: number;
+    ino: number;
+    size: number;
+    blocks: number;
+    mtimeMs: number;
+    regular: boolean;
+  } | null;
   reason: string;
   impact: string;
   guard: string;
@@ -297,6 +305,9 @@ export interface DiskErrorCounts {
   skippedDirs?: number;
   truncated?: boolean;
   samples?: DiskErrorSample[];
+  skippedSpecialPaths?: number;
+  skippedCloudPlaceholders?: number;
+  hardlinkAliases?: number;
 }
 
 export interface DiskErrorSample {
@@ -326,6 +337,7 @@ export interface DiskSnapshotMeta {
   networkVolume: boolean;
   refreshedAtMs: number | null;
   version: number;
+  coverage?: ScanCoverage;
 }
 
 export interface DiskOverview {
@@ -341,6 +353,7 @@ export interface DiskStateView {
   generation: number;
   meta: DiskSnapshotMeta | null;
   overview: DiskOverview;
+  scope?: ResolvedScope | null;
 }
 
 export interface DiskCategoryBytes {
@@ -460,6 +473,9 @@ export interface LargeView {
   typeKeys: string[];
   sizePresets: number[];
   maxCandidates: number;
+  coverage?: ScanCoverage | null;
+  counters?: ScanCounters;
+  scope?: ResolvedScope | null;
 }
 
 export interface LargeQuery {
@@ -527,6 +543,9 @@ export interface DupErrorCounts {
   other: number;
   skippedDirs: number;
   unconfirmed: number;
+  skippedSpecialPaths?: number;
+  skippedCloudPlaceholders?: number;
+  skippedScanExcluded?: number;
 }
 
 export interface DupesView {
@@ -558,6 +577,9 @@ export interface DupesView {
   offset: number;
   limit: number;
   query: string;
+  coverage?: ScanCoverage | null;
+  counters?: ScanCounters;
+  scope?: ResolvedScope | null;
 }
 
 export interface DupRemovalRequest {
@@ -807,4 +829,154 @@ export interface OverviewView {
   protectionsCount: number;
   generation: number;
   warnings: string[];
+}
+
+// ---------------- R7 unified scope / coverage / cache ----------------
+
+export type ScanScopeKind = "entireMac" | "home" | "volumes" | "directories";
+
+export interface ScanScope {
+  kind: ScanScopeKind;
+  volumes: string[];
+  directories: string[];
+  exclusions: string[];
+}
+
+export interface VolumeView {
+  id: string;
+  name: string;
+  mountPoint: string;
+  path: string;
+  device: string | null;
+  fsType: string;
+  totalBytes: number;
+  freeBytes: number;
+  availableBytes: number;
+  usedBytes: number;
+  readOnly: boolean;
+  local: boolean;
+  network: boolean;
+  internal: boolean;
+  external: boolean;
+  system: boolean;
+  data: boolean;
+  virtualFs: boolean;
+  timeMachine: boolean;
+  mounted: boolean;
+  accessible: boolean;
+  selectable: boolean;
+  role: string;
+  volumeGroup: string | null;
+  skipReason: string | null;
+}
+
+export interface ResolvedScope {
+  kind: ScanScopeKind;
+  labelKey: string;
+  roots: string[];
+  rootsDisplay: string[];
+  volumeIds: string[];
+  exclusions: string[];
+  skippedVolumes: VolumeView[];
+  warnings: string[];
+  fingerprint: string;
+}
+
+export interface ScopeInfoView {
+  scope: ScanScope;
+  resolved: ResolvedScope;
+  fallbackUsed: boolean;
+}
+
+export interface PermissionDeniedGroup {
+  category: string;
+  count: number;
+  samples: string[];
+}
+
+export interface PhaseTiming {
+  phase: string;
+  elapsedMs: number;
+}
+
+export interface ScanCounters {
+  directoriesEnumerated: number;
+  filesEnumerated: number;
+  metadataLookups: number;
+  cacheHits: number;
+  cacheMisses: number;
+  bytesRead: number;
+  hashBytesRead: number;
+  snapshotReused: boolean;
+  snapshotReuseReason: string | null;
+  fullRescanCount: number;
+  incrementalRefreshCount: number;
+  ipcBytes: number;
+  elapsedMs: number;
+  phases: PhaseTiming[];
+}
+
+export interface ScanCoverage {
+  scopeKind: string;
+  scopeLabelKey: string;
+  scopeFingerprint: string;
+  rootsScanned: string[];
+  rootsDisplay: string[];
+  volumeIds: string[];
+  volumesDiscovered: number;
+  volumesScanned: number;
+  skippedVolumes: string[];
+  exclusions: string[];
+  directoriesChecked: number;
+  filesChecked: number;
+  totalAllocatedBytes: number;
+  totalLogicalBytes: number;
+  skippedItems: number;
+  permissionDeniedDirs: number;
+  systemProtectedSkips: number;
+  userExcludedItems: number;
+  cloudPlaceholders: number;
+  specialPathSkips: number;
+  unknownUnattributedBytes: number | null;
+  complete: boolean;
+  partialReason: string | null;
+  permissionGroups: PermissionDeniedGroup[];
+  snapshotId: string | null;
+  snapshotMinRecordedBytes: number;
+  recordedFiles?: number;
+  recordedAllocatedBytes?: number;
+  recordedLogicalBytes?: number;
+  totalsBasis?: string;
+  treeTruncated?: boolean;
+  treeNodesMaterialized?: number;
+  treeNodesOmitted?: number;
+  snapshotTruncated?: boolean;
+  counters: ScanCounters;
+}
+
+export interface SnapshotStatusView {
+  loaded: boolean;
+  meta: Record<string, unknown> | null;
+  valid: boolean;
+  invalidReason: string | null;
+  counters: ScanCounters | null;
+  resolved: ResolvedScope | null;
+  recordCount: number;
+}
+
+export interface IncrementalRefreshStats {
+  dirsEnumerated: number;
+  filesChecked: number;
+  addedFiles: number;
+  removedFiles: number;
+  updatedFiles: number;
+  addedDirs: number;
+  removedDirs: number;
+  durationMs: number;
+  version: number;
+}
+
+export interface IncrementalRefreshResult {
+  stats: IncrementalRefreshStats;
+  meta: Record<string, unknown>;
 }

@@ -151,7 +151,10 @@ export function AgentGateway() {
         void (async () => {
           try {
             await api.removeAgentGatewayManifest(agent.id);
-            toast("success", t("agents.manifest_removed", { name: agent.name }));
+            toast(
+              "success",
+              t("agents.manifest_removed", { name: agent.name })
+            );
             await detect();
           } catch (reason) {
             toast("error", agentErrorText(reason as api.AppError, t));

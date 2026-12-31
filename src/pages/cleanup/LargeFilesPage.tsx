@@ -4,12 +4,12 @@ import {
   ChevronRight,
   Eye,
   FileSearch,
-  FolderPlus,
   RefreshCw,
   ShieldOff,
-  X,
 } from "lucide-react";
 import { Button, Notice, Tag } from "@/components/ui";
+import { ScanScopeSelector } from "@/components/cleanup/ScanScopeSelector";
+import { CoverageCard } from "@/components/cleanup/CoverageCard";
 import { Checkbox } from "@/components/cleanup/Bits";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
@@ -32,13 +32,11 @@ export function LargeFilesPage() {
   const loading = useCleanupDisk((s) => s.largeLoading);
   const error = useCleanupDisk((s) => s.largeError);
   const scanning = useCleanupDisk((s) => s.largeScanning);
-  const roots = useCleanupDisk((s) => s.largeRoots);
+  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
   const query = useCleanupDisk((s) => s.largeQuery);
   const selected = useCleanupDisk((s) => s.largeSelected);
   const selectedBytes = useCleanupDisk((s) => s.largeSelectedBytes);
   const loadView = useCleanupDisk((s) => s.loadLargeView);
-  const addRoot = useCleanupDisk((s) => s.addLargeRoot);
-  const removeRoot = useCleanupDisk((s) => s.removeLargeRoot);
   const startScan = useCleanupDisk((s) => s.startLargeScan);
   const cancelScan = useCleanupDisk((s) => s.cancelLargeScan);
   const setQuery = useCleanupDisk((s) => s.setLargeQuery);
@@ -47,21 +45,19 @@ export function LargeFilesPage() {
   const clearSel = useCleanupDisk((s) => s.clearLargeSelection);
   const createPlan = useCleanupDisk((s) => s.createLargePlan);
   const addExclusion = useCleanupDisk((s) => s.addLargeExclusion);
-  const disk = useCleanupDisk((s) => s.disk);
+  const scanScope = useCleanupDisk((s) => s.scanScope);
+  const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
+  const loadScope = useCleanupDisk((s) => s.loadScope);
   const settings = useCleanup((s) => s.settings);
   const planBusy = useCleanupR3((s) => s.filePlanBusy);
   const planError = useCleanupR3((s) => s.filePlanError);
   const clearPlanError = useCleanupR3((s) => s.clearFilePlanError);
-  const [rootInput, setRootInput] = useState("");
-  const [minMb, setMinMb] = useState<string>(() =>
-    String(settings?.largeFileThresholdMb ?? 500)
-  );
-  const thresholdTouched = useRef(false);
-  useEffect(() => {
-    if (!thresholdTouched.current && settings?.largeFileThresholdMb != null) {
-      setMinMb(String(settings.largeFileThresholdMb));
-    }
-  }, [settings?.largeFileThresholdMb]);
+  const [minMb, setMinMb] = useState<string>("");
+  const [customMode, setCustomMode] = useState(false);
+  const scopeReady =
+    scopeLoaded &&
+    (scanScope.kind !== "directories" || scanScope.directories.length > 0) &&
+    (scanScope.kind !== "volumes" || scanScope.volumes.length > 0);
   const [qText, setQText] = useState(query.query ?? "");
   const [timeSel, setTimeSel] = useState<string>(() => {
     if (!query.modifiedAfterMs) return "all";
@@ -76,6 +72,7 @@ export function LargeFilesPage() {
 
   useEffect(() => {
     clearPlanError();
+    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
     void loadView(query);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -99,26 +96,6 @@ export function LargeFilesPage() {
     selectableOnPage.length > 0 &&
     selectableOnPage.every((id) => selected.has(id));
 
-  const addPicked = async () => {
-    try {
-      const picked = await cleanupApi.pickFolder();
-      if (picked) addRoot(picked);
-    } catch {
-      toast("error", t("cleanup.disk.pickFailed"));
-    }
-  };
-
-  const addTyped = () => {
-    const p = rootInput.trim();
-    if (!p) return;
-    if (!p.startsWith("/")) {
-      toast("error", t("cleanup.large.absPathRequired"));
-      return;
-    }
-    addRoot(p);
-    setRootInput("");
-  };
-
   const applyQuery = (patch: Partial<LargeQuery>) => {
     void setQuery({ ...patch, offset: 0 });
   };
@@ -128,11 +105,15 @@ export function LargeFilesPage() {
     if (debounce.current) clearTimeout(debounce.current);
     debounce.current = setTimeout(
       () => applyQuery({ query: value || undefined }),
-      320
+      80
     );
   };
 
   const doScan = (overrideMin?: number | null) => {
+    if (overrideMin === undefined && customMode && minMb.trim() === "") {
+      toast("error", t("cleanup.large.invalidThreshold"));
+      return;
+    }
     const mb =
       overrideMin !== undefined
         ? overrideMin
@@ -306,13 +287,6 @@ export function LargeFilesPage() {
     );
   };
 
-  const prefs = view?.sizePresets ?? [];
-  const presetLabels: Record<number, string> = {
-    104857600: "100 MB",
-    524288000: "500 MB",
-    1073741824: "1 GB",
-  };
-
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5">
       <div className="mx-auto max-w-[1320px] pb-8 pt-4">
@@ -334,7 +308,7 @@ export function LargeFilesPage() {
             <Button
               kind="primary"
               busy={scanning}
-              disabled={roots.length === 0}
+              disabled={!scopeReady || scopeRefreshing}
               onClick={() => doScan()}
             >
               <RefreshCw className="size-3.5" />
@@ -345,104 +319,73 @@ export function LargeFilesPage() {
           </div>
         </div>
 
-        <div className="mt-3">
-          <Notice tone="warn">{t("cleanup.large.notice")}</Notice>
-        </div>
         {error && (
           <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
           </div>
         )}
         {planError && (
           <div className="mt-3">
             <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") || planError.message}
+              {(() => {
+                const title = t(`cleanup.error.${planError.code}`, "");
+                const detail = localizeBackendText(planError.message, locale);
+                if (!title) return detail;
+                if (!detail || detail === title) return title;
+                return `${title}: ${detail}`;
+              })()}
             </Notice>
           </div>
         )}
 
-        <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
-          <div className="text-[13px] font-semibold">
-            {t("cleanup.large.pageTitle")}
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            {roots.length === 0 ? (
-              <span className="text-xs text-text-muted">
-                {t("cleanup.large.noRoots")}
-              </span>
-            ) : (
-              roots.map((r) => (
-                <span
-                  key={r}
-                  className="flex max-w-full items-center gap-1 rounded-md bg-selected px-2 py-0.5 font-mono text-[11px]"
-                >
-                  <span className="truncate" title={r}>
-                    {r}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t("cleanup.large.removeRoot", { path: r })}
-                    onClick={() => removeRoot(r)}
-                    className="rounded p-0.5 hover:bg-hover"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </span>
-              ))
-            )}
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button kind="default" onClick={() => void addPicked()}>
-              <FolderPlus className="size-3.5" />
-              {t("cleanup.large.addFolder")}
-            </Button>
-            <div className="flex items-center gap-1">
-              <input
-                type="text"
-                value={rootInput}
-                onChange={(e) => setRootInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") addTyped();
-                }}
-                placeholder={t("cleanup.disk.pathPlaceholder")}
-                aria-label={t("cleanup.large.addPathLabel")}
-                className="h-8 w-[240px] rounded-md border border-border bg-bg px-2 font-mono text-xs"
-              />
-              <Button
-                kind="default"
-                disabled={!rootInput.trim()}
-                onClick={addTyped}
-              >
-                {t("cleanup.large.addPath")}
-              </Button>
-            </div>
-            {disk?.meta?.root && !roots.includes(disk.meta.root) && (
-              <Button kind="ghost" onClick={() => addRoot(disk.meta!.root)}>
-                {t("cleanup.large.useDiskRoot")}
-              </Button>
-            )}
-            <label className="ml-auto flex items-center gap-1.5 text-xs text-text-secondary">
-              {t("cleanup.large.threshold")}
-              <select
-                aria-label={t("cleanup.large.threshold")}
-                value={minMb}
-                onChange={(e) => {
-                  thresholdTouched.current = true;
-                  setMinMb(e.target.value);
-                }}
-                className="h-8 rounded-md border border-border bg-bg px-1.5 text-xs"
-              >
-                <option value="">{t("cleanup.large.thresholdSetting")}</option>
-                {prefs.map((p) => (
-                  <option key={p} value={String(Math.round(p / 1048576))}>
-                    {presetLabels[p] ?? formatBytes(p)}
-                  </option>
-                ))}
-                {minMb !== "" &&
-                  !prefs.some(
-                    (p) => String(Math.round(p / 1048576)) === minMb
-                  ) && <option value={minMb}>{minMb} MB</option>}
-              </select>
+        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
+
+        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+          <span className="text-xs font-semibold text-text-secondary">
+            {t("cleanup.large.threshold")}
+          </span>
+          <select
+            aria-label={t("cleanup.large.threshold")}
+            value={customMode ? "custom" : minMb}
+            disabled={scanning}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "custom") {
+                setCustomMode(true);
+                setMinMb("");
+              } else {
+                setCustomMode(false);
+                setMinMb(v);
+              }
+            }}
+            className="h-8 rounded-md border border-border bg-bg px-2 text-xs"
+          >
+            <option value="">
+              {t("cleanup.large.thresholdFollow", {
+                mb: settings?.largeFileThresholdMb ?? 100,
+              })}
+            </option>
+            {(
+              view?.sizePresets ?? [
+                10 * 1024 * 1024,
+                50 * 1024 * 1024,
+                100 * 1024 * 1024,
+                500 * 1024 * 1024,
+                1024 * 1024 * 1024,
+                5 * 1024 * 1024 * 1024,
+                10 * 1024 * 1024 * 1024,
+              ]
+            ).map((p) => (
+              <option key={p} value={String(Math.round(p / 1048576))}>
+                {formatBytes(p)}
+              </option>
+            ))}
+            <option value="custom">
+              {t("cleanup.large.thresholdCustomOption")}
+            </option>
+          </select>
+          {customMode && (
+            <>
               <input
                 type="number"
                 min={1}
@@ -452,9 +395,9 @@ export function LargeFilesPage() {
                 aria-label={t("cleanup.large.thresholdCustom")}
                 className="h-8 w-20 rounded-md border border-border bg-bg px-1.5 text-xs tabular-nums"
               />
-              MB
-            </label>
-          </div>
+              <span className="text-xs text-text-secondary">MB</span>
+            </>
+          )}
         </div>
 
         {scanning && (
@@ -502,7 +445,7 @@ export function LargeFilesPage() {
               <div className="mt-3">
                 <Notice tone="warn">
                   {view.invalidRoots.map((r, i) => (
-                    <div key={i}>{r}</div>
+                    <div key={i}>{localizeBackendText(r, locale)}</div>
                   ))}
                 </Notice>
               </div>
@@ -516,6 +459,8 @@ export function LargeFilesPage() {
                 ))}
               </div>
             )}
+            <CoverageCard coverage={view.coverage} counters={view.counters} />
+
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div className="rounded-lg border border-border bg-card px-3 py-2">
                 <div className="text-xs text-text-secondary">
@@ -748,7 +693,7 @@ export function LargeFilesPage() {
             </p>
             <Button
               kind="primary"
-              disabled={roots.length === 0}
+              disabled={!scopeReady}
               onClick={() => doScan()}
             >
               {t("cleanup.large.scan")}

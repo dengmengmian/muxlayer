@@ -126,7 +126,21 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
         let (running, running_known) = platform::running_apps();
         let settings = shared.load_settings().unwrap_or_default();
         let scope = parse_scope(shared);
-        let policy = shared.policy_now();
+        let policy = match shared.try_policy_now() {
+            Ok(p) => p,
+            Err(e) => {
+                if let Ok(slot_guard) = shared.smart.lock() {
+                    if let Some(cache) = slot_guard.as_ref() {
+                        cache.slot.finish(
+                            "failed",
+                            "failed",
+                            Some(format!("保护规则不可用，已中止扫描：{}", e.message)),
+                        );
+                    }
+                }
+                return;
+            }
+        };
         let temp = temp_dir();
         // App refresh can bump the cross-module generation when the installed
         // set changed; capture the generation after it so a fresh scan is not
@@ -206,6 +220,17 @@ fn smart_job(shared: &CleanupShared) -> Result<JobView, AppError> {
 
 pub fn smart_status(shared: &CleanupShared) -> Result<JobView, AppError> {
     smart_job(shared)
+}
+
+pub fn cancel_smart_scan(shared: &CleanupShared) -> Result<bool, AppError> {
+    let slot_guard = shared
+        .smart
+        .lock()
+        .map_err(|_| AppError::internal("智能清理状态不可用"))?;
+    Ok(slot_guard
+        .as_ref()
+        .map(|cache| cache.slot.request_cancel())
+        .unwrap_or(false))
 }
 
 pub fn smart_view(shared: &CleanupShared) -> Result<SmartView, AppError> {
@@ -321,6 +346,7 @@ pub fn create_smart_plan(
             group_keep: None,
             sha256: None,
             copy_identity: None,
+            scan_identity: item.scan_identity,
             entry: None,
         });
     }

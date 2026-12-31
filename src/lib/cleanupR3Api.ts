@@ -12,6 +12,7 @@ import type {
   DiskNodeResponse,
   DiskStateView,
   DupRemovalRequest,
+  IncrementalRefreshResult,
   DupesView,
   FilePlanResult,
   FilePlanView,
@@ -22,10 +23,15 @@ import type {
   OverviewView,
   QuarantineEntryView,
   QuarantineListView,
+  ResolvedScope,
+  ScanScope,
+  ScopeInfoView,
   SmartView,
+  SnapshotStatusView,
   StartupView,
   TrashInfo,
   TrashPurgeHistory,
+  VolumeView,
 } from "@/types/cleanupR3";
 
 function normalize(error: unknown): AppError {
@@ -100,6 +106,7 @@ export const cleanupR3Api = {
   // Smart cleanup
   smartScanStart: () => callJson<JobView>("cleanup_smart_scan_start"),
   smartScanStatus: () => callJson<JobView>("cleanup_smart_scan_status"),
+  smartScanCancel: () => call<boolean>("cleanup_smart_scan_cancel"),
   smartView: () => callJson<SmartView>("cleanup_smart_view"),
   smartPlanCreate: (itemIds: string[]) =>
     callJson<FilePlanView>("cleanup_smart_plan_create", { itemIds }),
@@ -108,8 +115,11 @@ export const cleanupR3Api = {
     callJson<TrashPurgeHistory>("cleanup_trash_purge", { confirm }),
   // Disk analysis
   diskState: () => callJson<DiskStateView>("cleanup_disk_state"),
-  diskScanStart: (root: string | null) =>
-    callJson<JobView>("cleanup_disk_scan_start", { root }),
+  diskScanStart: (root: string | null, scopeJson?: string | null) =>
+    callJson<JobView>("cleanup_disk_scan_start", {
+      root,
+      scopeJson: scopeJson ?? null,
+    }),
   diskScanCancel: () => call<boolean>("cleanup_disk_scan_cancel"),
   diskNode: (
     nodeId: number | null,
@@ -125,9 +135,18 @@ export const cleanupR3Api = {
     }),
   diskRefresh: (nodeId: number, sort = "size") =>
     callJson<DiskNodeResponse>("cleanup_disk_refresh", { nodeId, sort }),
+  diskRefreshCancel: () => call<boolean>("cleanup_disk_refresh_cancel"),
   // Large files
-  largeScanStart: (roots: string[], minSizeMb: number | null) =>
-    callJson<JobView>("cleanup_large_scan_start", { roots, minSizeMb }),
+  largeScanStart: (
+    roots: string[],
+    minSizeMb: number | null,
+    scopeJson?: string | null
+  ) =>
+    callJson<JobView>("cleanup_large_scan_start", {
+      roots,
+      minSizeMb,
+      scopeJson: scopeJson ?? null,
+    }),
   largeStatus: () => callJson<JobView>("cleanup_large_status"),
   largeCancel: () => call<boolean>("cleanup_large_cancel"),
   largeView: (query: LargeQuery | null) =>
@@ -139,8 +158,16 @@ export const cleanupR3Api = {
   largeAddExclusion: (path: string) =>
     callJson<ProtectionRule>("cleanup_large_add_exclusion", { path }),
   // Duplicates
-  dupesScanStart: (roots: string[], minSizeMb: number | null) =>
-    callJson<JobView>("cleanup_dupes_scan_start", { roots, minSizeMb }),
+  dupesScanStart: (
+    roots: string[],
+    minSizeMb: number | null,
+    scopeJson?: string | null
+  ) =>
+    callJson<JobView>("cleanup_dupes_scan_start", {
+      roots,
+      minSizeMb,
+      scopeJson: scopeJson ?? null,
+    }),
   dupesStatus: () => callJson<JobView>("cleanup_dupes_status"),
   dupesCancel: () => call<boolean>("cleanup_dupes_cancel"),
   dupesView: (offset: number, limit: number, query: string | null) =>
@@ -169,6 +196,25 @@ export const cleanupR3Api = {
     call<boolean>("cleanup_startup_open_login_items"),
   startupCapabilities: () =>
     callJson<CapabilityRow[]>("cleanup_startup_capabilities"),
+  // R7 unified ScanScope / shared snapshot
+  scopeVolumes: () => callJson<VolumeView[]>("cleanup_scope_volumes"),
+  scopeGet: () => callJson<ScopeInfoView>("cleanup_scope_get"),
+  scopeSet: (scope: ScanScope) =>
+    callJson<ScopeInfoView>("cleanup_scope_set", {
+      scopeJson: JSON.stringify(scope),
+    }),
+  scopeResolve: (scope: ScanScope) =>
+    callJson<ResolvedScope>("cleanup_scope_resolve", {
+      scopeJson: JSON.stringify(scope),
+    }),
+  scopeSnapshotStatus: () =>
+    callJson<SnapshotStatusView>("cleanup_scope_snapshot_status"),
+  scopeIncrementalRefresh: () =>
+    callJson<IncrementalRefreshResult>("cleanup_scope_incremental_refresh"),
+  scopeIncrementalRefreshCancel: () =>
+    call<boolean>("cleanup_scope_incremental_refresh_cancel"),
+  openFullDiskAccessSettings: () =>
+    call<boolean>("cleanup_open_full_disk_access_settings"),
   // Navigation helpers (user-initiated)
   openPath: (path: string) => call<boolean>("cleanup_open_path", { path }),
   quicklook: (path: string) => call<boolean>("cleanup_quicklook", { path }),

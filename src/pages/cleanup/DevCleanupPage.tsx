@@ -585,7 +585,11 @@ export function DevCleanupPage() {
           <p className="text-sm text-text-secondary">
             {t("cleanup.dev.first_desc")}
           </p>
-          {settingsError && <Notice tone="bad">{settingsError}</Notice>}
+          {settingsError && (
+            <Notice tone="bad">
+              {localizeBackendText(settingsError, locale)}
+            </Notice>
+          )}
           <div className="flex flex-wrap items-center justify-center gap-2">
             <Button
               kind="primary"
@@ -735,7 +739,11 @@ export function DevCleanupPage() {
               <>
                 <div className="mt-3 flex flex-col gap-2">
                   {rootBar}
-                  {settingsError && <Notice tone="bad">{settingsError}</Notice>}
+                  {settingsError && (
+                    <Notice tone="bad">
+                      {localizeBackendText(settingsError, locale)}
+                    </Notice>
+                  )}
                   {scanningBar}
                   {scanErrorNotice}
                   {status?.state === "cancelled" && (

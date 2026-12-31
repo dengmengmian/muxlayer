@@ -23,7 +23,7 @@ use crate::app::{
 use crate::fileops::{capture_target, delete_confirmed_file, delete_confirmed_tree, PlanTarget};
 use crate::platform::meta_mtime_ms;
 use crate::protection::ProtectionPolicy;
-use crate::types::OutcomeStatus;
+use crate::types::{OutcomeStatus, ScanIdentity};
 use crate::util::{fnv1a_hex, is_reverse_dns, now_ms};
 
 pub const SMART_RULES_VERSION: &str = "r4.2026-12-29.1";
@@ -291,6 +291,8 @@ pub struct SmartItem {
     pub logical_bytes: u64,
     pub files: u64,
     pub mtime_ms: Option<i64>,
+    #[serde(default)]
+    pub scan_identity: Option<ScanIdentity>,
     pub reason: String,
     pub impact: String,
     pub guard: String,
@@ -365,8 +367,27 @@ fn path_display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn scan_identity_from_meta(meta: &fs::Metadata, regular: bool) -> ScanIdentity {
+    #[cfg(unix)]
+    let (dev, ino, blocks) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino(), meta.blocks())
+    };
+    #[cfg(not(unix))]
+    let (dev, ino, blocks) = (0u64, 0u64, 0u64);
+    ScanIdentity {
+        dev,
+        ino,
+        size: if regular { meta.len() } else { 0 },
+        blocks: if regular { blocks } else { 0 },
+        mtime_ms: meta_mtime_ms(meta),
+        regular,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 struct PathSize {
+    identity: Option<ScanIdentity>,
     size_known: bool,
     accessible: bool,
     allocated_bytes: u64,
@@ -394,10 +415,12 @@ fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
             ..Default::default()
         };
     }
+    let identity = scan_identity_from_meta(&meta, meta.is_file());
     if meta.is_dir() {
         let summary = summarize_dir_cancellable(path, &|_| false, Some(cancel));
         if summary.error.is_some() {
             return PathSize {
+                identity: Some(identity),
                 kind: "dir".to_string(),
                 size_known: false,
                 accessible: false,
@@ -408,6 +431,7 @@ fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
             };
         }
         return PathSize {
+            identity: Some(identity),
             kind: "dir".to_string(),
             size_known: true,
             accessible: true,
@@ -421,6 +445,7 @@ fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
     if meta.is_file() {
         let s = stat_file(path);
         return PathSize {
+            identity: Some(identity),
             kind: "file".to_string(),
             size_known: s.is_some(),
             accessible: true,
@@ -432,6 +457,7 @@ fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
         };
     }
     PathSize {
+        identity: None,
         kind: "other".to_string(),
         accessible: false,
         error: Some("unsupported_kind".to_string()),
@@ -487,6 +513,7 @@ fn make_item(
         logical_bytes: ps.logical_bytes,
         files: ps.files,
         mtime_ms: ps.mtime_ms,
+        scan_identity: ps.identity,
         reason: reason.to_string(),
         impact: impact.to_string(),
         guard: guard.to_string(),
@@ -1159,6 +1186,7 @@ fn collect_leftovers(
             logical_bytes: l.logical_bytes,
             files: l.files,
             mtime_ms: l.mtime_ms,
+            scan_identity: ps.identity,
             reason: l.reason,
             impact: "cleanup.smart.impact.leftovers".to_string(),
             guard: "user_confirm".to_string(),

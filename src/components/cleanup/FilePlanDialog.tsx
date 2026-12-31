@@ -116,7 +116,7 @@ export function FilePlanDialog() {
   return (
     <Dialog
       open={open}
-      title={plan.title}
+      title={localizeBackendText(plan.title, locale)}
       onClose={close}
       footer={footer}
       wide
@@ -142,9 +142,12 @@ export function FilePlanDialog() {
 
         {error && result === null && (
           <Notice tone="bad">
-            {t(`cleanup.error.${error.code}`, "") || error.message}
+            {t(`cleanup.error.${error.code}`, "") ||
+              localizeBackendText(error.message, locale)}
             {error.message && t(`cleanup.error.${error.code}`, "") ? (
-              <div className="mt-0.5 text-xs opacity-80">{error.message}</div>
+              <div className="mt-0.5 text-xs opacity-80">
+                {localizeBackendText(error.message, locale)}
+              </div>
             ) : null}
           </Notice>
         )}
@@ -351,7 +354,9 @@ export function FilePlanDialog() {
                   </span>
                 </div>
                 {result.errorMessage && (
-                  <Notice tone="bad">{result.errorMessage}</Notice>
+                  <Notice tone="bad">
+                    {localizeBackendText(result.errorMessage, locale)}
+                  </Notice>
                 )}
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <div className="rounded-lg border border-border bg-card px-3 py-2">
@@ -405,7 +410,9 @@ export function FilePlanDialog() {
                   </div>
                 </div>
                 {result.historyError && (
-                  <Notice tone="bad">{result.historyError}</Notice>
+                  <Notice tone="bad">
+                    {localizeBackendText(result.historyError, locale)}
+                  </Notice>
                 )}
                 <ul className="max-h-[260px] divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
                   {result.outcomes.slice(0, MAX_OUTCOME_ROWS).map((o) => (

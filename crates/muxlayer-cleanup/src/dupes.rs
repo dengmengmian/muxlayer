@@ -20,6 +20,9 @@ use sha2::{Digest, Sha256};
 use crate::large::LargeErrorCounts;
 use crate::platform::meta_mtime_ms;
 use crate::protection::ProtectionPolicy;
+use crate::snapshot::{
+    ScanCounters, ScanCoverage, ScanSnapshot, DIR_DUPES_SKIP, DIR_HAS_GIT, FILE_DATALESS,
+};
 use crate::types::FileIdentity;
 use crate::util::{fnv1a_hex, now_ms};
 
@@ -38,27 +41,6 @@ const SKIP_DIR_NAMES: &[&str] = &[
     ".gradle",
     "DerivedData",
     ".cache",
-];
-
-const PACKAGE_DIR_EXT: &[&str] = &[
-    "app",
-    "appex",
-    "framework",
-    "bundle",
-    "plugin",
-    "kext",
-    "xcodeproj",
-    "xcworkspace",
-    "photoslibrary",
-    "imovielibrary",
-    "tvlibrary",
-    "rtfd",
-    "logicx",
-    "vmwarevm",
-    "pvm",
-    "utm",
-    "sparsebundle",
-    "backupbundle",
 ];
 
 const DATABASE_EXT: &[&str] = &[
@@ -148,6 +130,12 @@ pub struct DupErrorCounts {
     pub other: u64,
     pub skipped_dirs: u64,
     pub unconfirmed: u64,
+    #[serde(default)]
+    pub skipped_special_paths: u64,
+    #[serde(default)]
+    pub skipped_cloud_placeholders: u64,
+    #[serde(default)]
+    pub skipped_scan_excluded: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -184,6 +172,10 @@ pub struct DupScanResult {
     pub warnings: Vec<String>,
     pub invalid_roots: Vec<String>,
     pub clone_uncertain: bool,
+    #[serde(default)]
+    pub coverage: Option<ScanCoverage>,
+    #[serde(default)]
+    pub counters: ScanCounters,
 }
 
 #[derive(Debug, Clone)]
@@ -206,6 +198,16 @@ fn validate_root(root: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
     if norm == Path::new("/") {
         return Err("不能扫描整个磁盘根目录，请选择具体目录".to_string());
     }
+    // Canonicalize BEFORE the banned-prefix checks so a symlinked root cannot
+    // bypass the system / ~/Library exclusions.
+    let canon = fs::canonicalize(&norm).map_err(|e| format!("目录不存在或不可访问：{e}"))?;
+    let meta = fs::symlink_metadata(&canon).map_err(|e| e.to_string())?;
+    if !meta.is_dir() {
+        return Err("扫描范围必须是目录".to_string());
+    }
+    if canon == Path::new("/") {
+        return Err("不能扫描整个磁盘根目录，请选择具体目录".to_string());
+    }
     for banned in [
         "/System",
         "/Library",
@@ -213,27 +215,23 @@ fn validate_root(root: &Path, home: Option<&Path>) -> Result<PathBuf, String> {
         "/private/etc",
         "/Applications",
     ] {
-        if norm.starts_with(banned) {
+        if canon.starts_with(banned) {
             return Err(format!("系统目录不可作为重复文件扫描范围：{banned}"));
         }
     }
+    if canon.starts_with("/usr") && !canon.starts_with("/usr/local") {
+        return Err("系统目录不可作为重复文件扫描范围：/usr".to_string());
+    }
     if let Some(h) = home {
-        if norm.starts_with(h.join("Library")) {
+        if canon.starts_with(h.join("Library")) {
             return Err("重复文件扫描不包含 ~/Library 内部（应用数据与浏览器资料）".to_string());
         }
-    }
-    let canon = fs::canonicalize(&norm).map_err(|e| format!("目录不存在或不可访问：{e}"))?;
-    let meta = fs::symlink_metadata(&canon).map_err(|e| e.to_string())?;
-    if !meta.is_dir() {
-        return Err("扫描范围必须是目录".to_string());
     }
     Ok(canon)
 }
 
 fn is_package_dir_name(name: &str) -> bool {
-    name.rsplit_once('.')
-        .map(|(_, e)| PACKAGE_DIR_EXT.contains(&e.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
+    crate::snapshot::is_package_dir_name(name)
 }
 
 fn identity_from_meta(meta: &fs::Metadata) -> FileIdentity {
@@ -524,17 +522,102 @@ pub fn verify_duplicate_keep(keep: &DupKeepRef, cancel: &dyn Fn() -> bool) -> Re
     verify_duplicate_copy(Path::new(&keep.path), &keep.identity, &keep.sha256, cancel)
 }
 
-/// Scan roots for duplicate files. Duplicate discovery only — never
-/// automatically selects or removes any copy.
-pub fn scan_duplicates(
-    opts: &DupScanOptions,
-    home: Option<&Path>,
-    policy: &ProtectionPolicy,
+type HardlinkMap = HashMap<(u64, u64), Vec<(String, u64, u64)>>;
+
+struct DupAnalyzeInput {
+    candidates: Vec<Candidate>,
+    hardlinks: HardlinkMap,
+    roots: Vec<String>,
+    min_size_bytes: u64,
+    max_groups: usize,
+    errors: DupErrorCounts,
+    warnings: Vec<String>,
+    invalid_roots: Vec<String>,
+    cancelled: bool,
+    truncated: bool,
+    unconfirmed: u64,
+    counters: ScanCounters,
+    coverage: ScanCoverage,
+    scan_id_parts: Vec<String>,
+    started: std::time::Instant,
+    started_ms: i64,
+}
+
+fn compare_files_verified(
+    rep_path: &Path,
+    rep_ident: &FileIdentity,
+    other_path: &Path,
+    other_ident: &FileIdentity,
+    cancel: &dyn Fn() -> bool,
+    bytes_read: &mut u64,
+) -> Result<bool, ReadErr> {
+    let mut a = open_verified(rep_path, rep_ident)?;
+    let mut b = open_verified(other_path, other_ident)?;
+    let mut buf_a = vec![0u8; 1024 * 1024];
+    let mut buf_b = vec![0u8; 1024 * 1024];
+    loop {
+        if cancel() {
+            return Err(ReadErr::Cancelled);
+        }
+        let na = read_full(&mut a, &mut buf_a)?;
+        let nb = read_full(&mut b, &mut buf_b)?;
+        if na != nb {
+            return Ok(false);
+        }
+        if na == 0 {
+            break;
+        }
+        if buf_a[..na] != buf_b[..nb] {
+            return Ok(false);
+        }
+        *bytes_read += (na + nb) as u64;
+    }
+    verify_fd_identity(&a, rep_ident)?;
+    verify_fd_identity(&b, other_ident)?;
+    Ok(true)
+}
+
+fn read_full(file: &mut fs::File, buf: &mut [u8]) -> Result<usize, ReadErr> {
+    let mut total = 0usize;
+    while total < buf.len() {
+        match file.read(&mut buf[total..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                total += n;
+                if total == buf.len() {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(ReadErr::Unreadable),
+        }
+    }
+    Ok(total)
+}
+
+fn analyze_duplicates(
+    input: DupAnalyzeInput,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DupProgress),
 ) -> DupScanResult {
-    let started = std::time::Instant::now();
-    let started_ms = now_ms();
+    let DupAnalyzeInput {
+        candidates,
+        hardlinks,
+        roots,
+        min_size_bytes: min_size,
+        max_groups: max_groups_opt,
+        mut errors,
+        mut warnings,
+        invalid_roots,
+        mut cancelled,
+        mut truncated,
+        mut unconfirmed,
+        mut counters,
+        mut coverage,
+        scan_id_parts,
+        started,
+        started_ms,
+    } = input;
     let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
         progress(DupProgress {
             phase: phase.to_string(),
@@ -544,182 +627,6 @@ pub fn scan_duplicates(
             elapsed_ms: started.elapsed().as_millis() as i64,
         });
     };
-    let mut errors = DupErrorCounts::default();
-    let mut warnings: Vec<String> = Vec::new();
-    let mut invalid_roots: Vec<String> = Vec::new();
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for r in &opts.roots {
-        match validate_root(Path::new(r), home) {
-            Ok(p) => {
-                if !roots.contains(&p) {
-                    roots.push(p);
-                }
-            }
-            Err(msg) => invalid_roots.push(format!("{r}: {msg}")),
-        }
-    }
-    // Drop nested/duplicate roots so a file is never enumerated twice.
-    roots.sort_by_key(|p| p.components().count());
-    let mut unique_roots: Vec<PathBuf> = Vec::new();
-    for r in roots {
-        if unique_roots.iter().any(|p| r.starts_with(p)) {
-            continue;
-        }
-        unique_roots.push(r);
-    }
-    let roots = unique_roots;
-    let mut candidates: Vec<Candidate> = Vec::new();
-    type HardlinkMap = HashMap<(u64, u64), Vec<(String, u64, u64)>>;
-    let mut hardlinks: HardlinkMap = HashMap::new();
-    let mut truncated = false;
-    let mut cancelled = false;
-    let min_size = opts.min_size_bytes;
-    let max_candidates = opts.max_candidates.max(2);
-    let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
-
-    emit("enumerating", 0, 0, 0);
-    'roots: for root in &roots {
-        let root_dev = fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
-        let mut stack: VecDeque<(PathBuf, bool)> = VecDeque::new();
-        stack.push_back((root.clone(), false));
-        while let Some((dir, in_repo)) = stack.pop_back() {
-            if cancel() {
-                cancelled = true;
-                break 'roots;
-            }
-            // Skip ~/Library entirely (application data, browser profiles, mail).
-            if let Some(h) = home {
-                if dir == h.join("Library") {
-                    errors.skipped_dirs += 1;
-                    continue;
-                }
-            }
-            let rd = match fs::read_dir(&dir) {
-                Ok(rd) => rd,
-                Err(e) => {
-                    match e.kind() {
-                        std::io::ErrorKind::PermissionDenied => errors.permission_denied += 1,
-                        std::io::ErrorKind::NotFound => errors.not_found += 1,
-                        _ => errors.other += 1,
-                    }
-                    continue;
-                }
-            };
-            let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
-            for entry in rd {
-                if cancel() {
-                    cancelled = true;
-                    break;
-                }
-                let Ok(entry) = entry else {
-                    errors.other += 1;
-                    continue;
-                };
-                let p = entry.path();
-                let name = entry.file_name().to_string_lossy().into_owned();
-                match fs::symlink_metadata(&p) {
-                    Ok(meta) => entries.push((p, name, meta)),
-                    Err(e) => {
-                        if e.kind() == std::io::ErrorKind::PermissionDenied {
-                            errors.permission_denied += 1;
-                        } else {
-                            errors.other += 1;
-                        }
-                    }
-                }
-            }
-            if cancelled {
-                break 'roots;
-            }
-            let has_git = in_repo || entries.iter().any(|(_, n, m)| n == ".git" && m.is_dir());
-            for (path, name, meta) in entries {
-                if cancel() {
-                    cancelled = true;
-                    break 'roots;
-                }
-                let ft = meta.file_type();
-                if ft.is_symlink() {
-                    continue;
-                }
-                if ft.is_dir() {
-                    if meta.dev() != root_dev {
-                        errors.skipped_dirs += 1;
-                        continue;
-                    }
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                    if SKIP_DIR_NAMES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
-                        errors.skipped_dirs += 1;
-                        continue;
-                    }
-                    if is_package_dir_name(&name) {
-                        errors.skipped_dirs += 1;
-                        continue;
-                    }
-                    if let Some(h) = home {
-                        if path == h.join("Library")
-                            || path == h.join("Library/Mobile Documents")
-                            || path == h.join("Library/CloudStorage")
-                            || path == h.join(".Trash")
-                        {
-                            errors.skipped_dirs += 1;
-                            continue;
-                        }
-                    }
-                    stack.push_back((path, has_git));
-                    continue;
-                }
-                if !ft.is_file() {
-                    continue;
-                }
-                let size = meta.len();
-                if size == 0 || size < min_size || size > max_size {
-                    continue;
-                }
-                if is_skipped_file_name(&name, home, &path) {
-                    continue;
-                }
-                if policy.is_protected(&path).is_some() || policy.is_excluded(&path) {
-                    continue; // never read or list protected/excluded files
-                }
-                let nlink = meta.nlink();
-                if nlink > 1 {
-                    // Hardlinks are a separate view; never duplicate-cleanup candidates.
-                    hardlinks
-                        .entry((meta.dev(), meta.ino()))
-                        .or_default()
-                        .push((
-                            path.to_string_lossy().into_owned(),
-                            size,
-                            meta.blocks().saturating_mul(512),
-                        ));
-                    continue;
-                }
-                if candidates.len() >= max_candidates {
-                    truncated = true;
-                    break 'roots;
-                }
-                let identity = identity_from_meta(&meta);
-                let path_str = path.to_string_lossy().into_owned();
-                let dir = path
-                    .parent()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let warning_tags = tags_for(&path, home, has_git);
-                candidates.push(Candidate {
-                    path,
-                    path_str,
-                    name,
-                    dir,
-                    size,
-                    identity,
-                    mtime_ms: meta_mtime_ms(&meta),
-                    warning_tags,
-                });
-            }
-        }
-    }
 
     // Stage 1: group by exact size.
     let mut by_size: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -729,7 +636,6 @@ pub fn scan_duplicates(
     let mut size_groups: Vec<Vec<usize>> = by_size.into_values().filter(|v| v.len() >= 2).collect();
     size_groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
     let fp_total: u64 = size_groups.iter().map(|g| g.len() as u64).sum();
-    let mut unconfirmed: u64 = 0;
 
     // Stage 2: quick fingerprint within same size.
     let mut fp_groups: HashMap<(u64, String), Vec<usize>> = HashMap::new();
@@ -813,6 +719,64 @@ pub fn scan_duplicates(
         }
         emit("hashing", hash_done, hash_total, bytes_hashed);
     }
+
+    // Stage 4: final content confirmation. SHA-256 equality is corroborated
+    // by a streaming byte-for-byte comparison against one representative copy
+    // per group (bounded 1 MiB buffers, cancel-aware, identity re-checked
+    // before/after reading). Every member is compared once, not pairwise.
+    let mut compared_bytes = 0u64;
+    let mut confirmed_groups: Vec<(u64, String, Vec<usize>)> = Vec::new();
+    let compare_total: u64 = full_groups
+        .iter()
+        .map(|(_, _, m)| m.len().saturating_sub(1) as u64)
+        .sum();
+    if !cancelled {
+        emit("comparing", 0, compare_total, bytes_hashed);
+        let mut done = 0u64;
+        'cmp: for (size, hash, members) in full_groups {
+            let rep_idx = members[0];
+            let rep = &candidates[rep_idx];
+            let mut kept: Vec<usize> = vec![rep_idx];
+            for &idx in members.iter().skip(1) {
+                if cancel() {
+                    cancelled = true;
+                    break 'cmp;
+                }
+                let other = &candidates[idx];
+                match compare_files_verified(
+                    &rep.path,
+                    &rep.identity,
+                    &other.path,
+                    &other.identity,
+                    cancel,
+                    &mut compared_bytes,
+                ) {
+                    Ok(true) => kept.push(idx),
+                    Ok(false) => {
+                        unconfirmed += 1;
+                    }
+                    Err(ReadErr::Cancelled) => {
+                        cancelled = true;
+                        break 'cmp;
+                    }
+                    Err(ReadErr::Changed) => unconfirmed += 1,
+                    Err(ReadErr::Unreadable) => {
+                        unconfirmed += 1;
+                        errors.other += 1;
+                    }
+                }
+                done += 1;
+                if done.is_multiple_of(4) {
+                    emit("comparing", done, compare_total, bytes_hashed);
+                }
+            }
+            if kept.len() >= 2 {
+                confirmed_groups.push((size, hash, kept));
+            }
+        }
+        emit("comparing", done, compare_total, bytes_hashed);
+    }
+    let full_groups = confirmed_groups;
     errors.unconfirmed = unconfirmed;
 
     // Build groups: choose recommended keep = earliest mtime, then path.
@@ -870,7 +834,7 @@ pub fn scan_duplicates(
             .cmp(&a.reclaimable_estimated_bytes)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let max_groups = opts.max_groups.max(1);
+    let max_groups = max_groups_opt.max(1);
     if groups.len() > max_groups {
         groups.truncate(max_groups);
         truncated = true;
@@ -910,22 +874,69 @@ pub fn scan_duplicates(
     };
     emit("done", 0, 0, bytes_hashed);
     let candidates_scanned = candidates.len() as u64;
+    counters.hash_bytes_read = bytes_hashed;
+    counters.bytes_read = counters
+        .bytes_read
+        .saturating_add(bytes_hashed + compared_bytes);
+    counters.elapsed_ms = duration_ms;
+    let own_partial_reason = if state == "failed" {
+        Some("invalid_roots".to_string())
+    } else if cancelled {
+        Some("scan_cancelled".to_string())
+    } else if truncated {
+        Some("candidate_or_group_limit_truncated".to_string())
+    } else if errors.permission_denied > 0 {
+        Some("permission_partial".to_string())
+    } else if errors.not_found + errors.other > 0 {
+        Some("io_errors_partial".to_string())
+    } else if errors.skipped_special_paths > 0 {
+        Some("special_path_skipped".to_string())
+    } else {
+        None
+    };
+    if counters.snapshot_reused {
+        // Snapshot-derived dupes must preserve the source snapshot's partial
+        // state, skip/permission counters and scanned totals: reusing a
+        // permission-partial disk snapshot must never flip to "complete".
+        let own_skipped = errors.skipped_dirs
+            + errors.permission_denied
+            + errors.skipped_special_paths
+            + errors.skipped_scan_excluded;
+        let terminal = state == "failed" || cancelled || truncated;
+        let final_partial = if terminal {
+            own_partial_reason
+        } else {
+            coverage.partial_reason.clone().or(own_partial_reason)
+        };
+        let base_complete = coverage.complete;
+        coverage.skipped_items = coverage.skipped_items.max(own_skipped);
+        coverage.cloud_placeholders = coverage
+            .cloud_placeholders
+            .max(errors.skipped_cloud_placeholders);
+        coverage.complete = state == "completed" && final_partial.is_none() && base_complete;
+        coverage.partial_reason = final_partial;
+    } else {
+        coverage.skipped_items = errors.skipped_dirs
+            + errors.permission_denied
+            + errors.skipped_special_paths
+            + errors.skipped_scan_excluded;
+        coverage.permission_denied_dirs = errors.permission_denied;
+        coverage.system_protected_skips = errors.skipped_dirs;
+        coverage.user_excluded_items = errors.skipped_scan_excluded;
+        coverage.cloud_placeholders = errors.skipped_cloud_placeholders;
+        coverage.special_path_skips = errors.skipped_special_paths;
+        coverage.total_allocated_bytes =
+            groups.iter().map(|g| g.total_allocated_bytes).sum::<u64>();
+        coverage.total_logical_bytes = groups.iter().map(|g| g.total_logical_bytes).sum::<u64>();
+        coverage.complete = state == "completed" && own_partial_reason.is_none();
+        coverage.partial_reason = own_partial_reason;
+    }
+    coverage.counters = counters.clone();
     DupScanResult {
-        scan_id: fnv1a_hex(&[
-            "dupscan",
-            &started_ms.to_string(),
-            &roots
-                .iter()
-                .map(|r| r.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("|"),
-        ]),
+        scan_id: fnv1a_hex(&scan_id_parts.iter().map(|s| s.as_str()).collect::<Vec<_>>()),
         scanned_at_ms: started_ms,
         duration_ms,
-        roots: roots
-            .iter()
-            .map(|r| r.to_string_lossy().into_owned())
-            .collect(),
+        roots,
         min_size_bytes: min_size,
         state: state.to_string(),
         cancelled,
@@ -942,7 +953,554 @@ pub fn scan_duplicates(
         warnings,
         invalid_roots,
         clone_uncertain: true,
+        coverage: Some(coverage),
+        counters,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enumerate_candidates(
+    roots: &[PathBuf],
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    emit: &dyn Fn(&str, u64, u64, u64),
+    counters: &mut ScanCounters,
+    errors: &mut DupErrorCounts,
+    truncated: &mut bool,
+    cancelled: &mut bool,
+    unconfirmed: &mut u64,
+) -> (Vec<Candidate>, HardlinkMap) {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut hardlinks: HardlinkMap = HashMap::new();
+    let min_size = opts.min_size_bytes;
+    let max_candidates = opts.max_candidates.max(2);
+    let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
+    emit("enumerating", 0, 0, 0);
+    'roots: for root in roots {
+        let root_dev = fs::symlink_metadata(root).map(|m| m.dev()).unwrap_or(0);
+        let mut stack: VecDeque<(PathBuf, bool)> = VecDeque::new();
+        stack.push_back((root.clone(), false));
+        while let Some((dir, in_repo)) = stack.pop_back() {
+            if cancel() {
+                *cancelled = true;
+                break 'roots;
+            }
+            // Skip current-user Library entirely for duplicate scanning.
+            if let Some(h) = home {
+                if dir == h.join("Library") {
+                    errors.skipped_dirs += 1;
+                    continue;
+                }
+            }
+            let rd = match fs::read_dir(&dir) {
+                Ok(rd) => {
+                    counters.directories_enumerated += 1;
+                    rd
+                }
+                Err(e) => {
+                    match e.kind() {
+                        std::io::ErrorKind::PermissionDenied => errors.permission_denied += 1,
+                        std::io::ErrorKind::NotFound => errors.not_found += 1,
+                        _ => errors.other += 1,
+                    }
+                    continue;
+                }
+            };
+            let mut entries: Vec<(PathBuf, String, fs::Metadata)> = Vec::new();
+            for entry in rd {
+                if cancel() {
+                    *cancelled = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    errors.other += 1;
+                    continue;
+                };
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                counters.metadata_lookups += 1;
+                match fs::symlink_metadata(&p) {
+                    Ok(meta) => entries.push((p, name, meta)),
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::PermissionDenied {
+                            errors.permission_denied += 1;
+                        } else {
+                            errors.other += 1;
+                        }
+                    }
+                }
+            }
+            if *cancelled {
+                break 'roots;
+            }
+            let has_git = in_repo || entries.iter().any(|(_, n, m)| n == ".git" && m.is_dir());
+            for (path, name, meta) in entries {
+                if cancel() {
+                    *cancelled = true;
+                    break 'roots;
+                }
+                if policy.is_excluded(&path) {
+                    errors.skipped_scan_excluded += 1;
+                    continue;
+                }
+                let ft = meta.file_type();
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    if meta.dev() != root_dev {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if crate::scope::is_pseudo_scan_path(&path)
+                        || crate::scope::is_system_metadata_dir(&name)
+                    {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if path.to_str().is_none() {
+                        errors.skipped_special_paths += 1;
+                        continue;
+                    }
+                    if name.starts_with('.') {
+                        continue;
+                    }
+                    if SKIP_DIR_NAMES.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if is_package_dir_name(&name) {
+                        errors.skipped_dirs += 1;
+                        continue;
+                    }
+                    if let Some(h) = home {
+                        if path == h.join("Library")
+                            || path == h.join("Library/Mobile Documents")
+                            || path == h.join("Library/CloudStorage")
+                            || path == h.join(".Trash")
+                        {
+                            errors.skipped_dirs += 1;
+                            continue;
+                        }
+                    }
+                    stack.push_back((path, has_git));
+                    continue;
+                }
+                if !ft.is_file() {
+                    continue;
+                }
+                counters.files_enumerated += 1;
+                let size = meta.len();
+                if size == 0 || size < min_size || size > max_size {
+                    continue;
+                }
+                if path.to_str().is_none() {
+                    errors.skipped_special_paths += 1;
+                    continue;
+                }
+                if meta.is_dataless() {
+                    errors.skipped_cloud_placeholders += 1;
+                    continue;
+                }
+                if is_skipped_file_name(&name, home, &path) {
+                    continue;
+                }
+                if policy.is_protected(&path).is_some() || policy.is_excluded(&path) {
+                    continue; // never read or list protected/excluded files
+                }
+                let nlink = meta.nlink();
+                if nlink > 1 {
+                    hardlinks
+                        .entry((meta.dev(), meta.ino()))
+                        .or_default()
+                        .push((
+                            path.to_string_lossy().into_owned(),
+                            size,
+                            meta.blocks().saturating_mul(512),
+                        ));
+                    continue;
+                }
+                if candidates.len() >= max_candidates {
+                    *truncated = true;
+                    break 'roots;
+                }
+                let identity = identity_from_meta(&meta);
+                let path_str = path.to_string_lossy().into_owned();
+                let dir = path
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let warning_tags = tags_for(&path, home, has_git);
+                candidates.push(Candidate {
+                    path,
+                    path_str,
+                    name,
+                    dir,
+                    size,
+                    identity,
+                    mtime_ms: meta_mtime_ms(&meta),
+                    warning_tags,
+                });
+            }
+        }
+    }
+    let _ = unconfirmed;
+    (candidates, hardlinks)
+}
+
+fn base_coverage(roots: &[PathBuf], counters: &ScanCounters) -> ScanCoverage {
+    let displays: Vec<String> = roots
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    ScanCoverage {
+        scope_kind: "directories".to_string(),
+        scope_label_key: "cleanup.scope.directories".to_string(),
+        roots_scanned: displays.clone(),
+        roots_display: displays,
+        volumes_scanned: roots.len() as u32,
+        counters: counters.clone(),
+        ..Default::default()
+    }
+}
+
+/// Scan roots for duplicate files. Duplicate discovery only — never
+/// automatically selects or removes any copy.
+pub fn scan_duplicates(
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let mut invalid_roots: Vec<String> = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for r in &opts.roots {
+        match validate_root(Path::new(r), home) {
+            Ok(p) => {
+                if !roots.contains(&p) {
+                    roots.push(p);
+                }
+            }
+            Err(msg) => invalid_roots.push(format!("{r}: {msg}")),
+        }
+    }
+    // Drop nested/duplicate roots so a file is never enumerated twice.
+    roots.sort_by_key(|p| p.components().count());
+    let mut unique_roots: Vec<PathBuf> = Vec::new();
+    for r in roots {
+        if unique_roots.iter().any(|p| r.starts_with(p)) {
+            continue;
+        }
+        unique_roots.push(r);
+    }
+    let roots = unique_roots;
+    let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
+        progress(DupProgress {
+            phase: phase.to_string(),
+            files_done: done,
+            files_total: total,
+            bytes_hashed: bytes,
+            elapsed_ms: started.elapsed().as_millis() as i64,
+        })
+    };
+    let mut errors = DupErrorCounts::default();
+    let warnings: Vec<String> = Vec::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let mut unconfirmed = 0u64;
+    let mut counters = ScanCounters {
+        cache_misses: 1,
+        ..Default::default()
+    };
+    let (candidates, hardlinks) = enumerate_candidates(
+        &roots,
+        opts,
+        home,
+        policy,
+        cancel,
+        &emit,
+        &mut counters,
+        &mut errors,
+        &mut truncated,
+        &mut cancelled,
+        &mut unconfirmed,
+    );
+    let coverage = base_coverage(&roots, &counters);
+    let root_strings: Vec<String> = roots
+        .iter()
+        .map(|r| r.to_string_lossy().into_owned())
+        .collect();
+    analyze_duplicates(
+        DupAnalyzeInput {
+            candidates,
+            hardlinks,
+            roots: root_strings.clone(),
+            min_size_bytes: opts.min_size_bytes,
+            max_groups: opts.max_groups,
+            errors,
+            warnings,
+            invalid_roots,
+            cancelled,
+            truncated,
+            unconfirmed,
+            counters,
+            coverage,
+            scan_id_parts: vec![
+                "dupscan".to_string(),
+                started_ms.to_string(),
+                root_strings.join("|"),
+            ],
+            started,
+            started_ms,
+        },
+        cancel,
+        progress,
+    )
+}
+
+/// Scan resolved scope roots (already validated by `scope::resolve_scope`).
+pub fn scan_duplicates_resolved_roots(
+    roots: &[String],
+    min_size_bytes: u64,
+    max_groups: usize,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let mut valid: Vec<PathBuf> = Vec::new();
+    let mut invalid_roots: Vec<String> = Vec::new();
+    for raw in roots {
+        let p = PathBuf::from(raw);
+        if p.to_str().is_none() || !p.is_dir() || crate::scope::is_pseudo_scan_path(&p) {
+            invalid_roots.push(format!("{raw}: invalid_or_unreadable"));
+            continue;
+        }
+        let canon = fs::canonicalize(&p).unwrap_or(p);
+        if !valid.contains(&canon) {
+            valid.push(canon);
+        }
+    }
+    let opts = DupScanOptions {
+        roots: roots.to_vec(),
+        min_size_bytes,
+        max_size_bytes: None,
+        max_candidates: 500_000,
+        max_groups,
+    };
+    let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
+        progress(DupProgress {
+            phase: phase.to_string(),
+            files_done: done,
+            files_total: total,
+            bytes_hashed: bytes,
+            elapsed_ms: started.elapsed().as_millis() as i64,
+        })
+    };
+    let mut errors = DupErrorCounts::default();
+    let warnings: Vec<String> = Vec::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let mut unconfirmed = 0u64;
+    let mut counters = ScanCounters {
+        cache_misses: 1,
+        ..Default::default()
+    };
+    let (candidates, hardlinks) = enumerate_candidates(
+        &valid,
+        &opts,
+        home,
+        policy,
+        cancel,
+        &emit,
+        &mut counters,
+        &mut errors,
+        &mut truncated,
+        &mut cancelled,
+        &mut unconfirmed,
+    );
+    let coverage = base_coverage(&valid, &counters);
+    let root_strings: Vec<String> = roots.to_vec();
+    analyze_duplicates(
+        DupAnalyzeInput {
+            candidates,
+            hardlinks,
+            roots: root_strings.clone(),
+            min_size_bytes,
+            max_groups,
+            errors,
+            warnings,
+            invalid_roots,
+            cancelled,
+            truncated,
+            unconfirmed,
+            counters,
+            coverage,
+            scan_id_parts: vec![
+                "dupscan".to_string(),
+                started_ms.to_string(),
+                root_strings.join("|"),
+            ],
+            started,
+            started_ms,
+        },
+        cancel,
+        progress,
+    )
+}
+
+/// Derive duplicate candidates from the shared disk snapshot (no directory
+/// enumeration / no lstat). Content fingerprint/hash/byte-comparison still
+/// runs on the candidates; cloud placeholders are never opened.
+pub fn scan_duplicates_from_snapshot(
+    snap: &ScanSnapshot,
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    let started = std::time::Instant::now();
+    let started_ms = now_ms();
+    let mut errors = DupErrorCounts::default();
+    let mut candidates: Vec<Candidate> = Vec::new();
+    let mut hardlinks: HardlinkMap = HashMap::new();
+    let mut truncated = false;
+    let mut cancelled = false;
+    let min_size = opts.min_size_bytes;
+    let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
+    let max_candidates = opts.max_candidates.max(2);
+    let mut dir_ok = vec![false; snap.dirs.len()];
+    let mut dir_git = vec![false; snap.dirs.len()];
+    for (i, d) in snap.dirs.iter().enumerate() {
+        dir_ok[i] = !d.removed && (d.flags & DIR_DUPES_SKIP == 0);
+        dir_git[i] = d.flags & DIR_HAS_GIT != 0;
+    }
+    let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
+        progress(DupProgress {
+            phase: phase.to_string(),
+            files_done: done,
+            files_total: total,
+            bytes_hashed: bytes,
+            elapsed_ms: started.elapsed().as_millis() as i64,
+        })
+    };
+    emit("enumerating", 0, 0, 0);
+    'files: for sf in &snap.files {
+        if cancel() {
+            cancelled = true;
+            break;
+        }
+        if !dir_ok.get(sf.dir as usize).copied().unwrap_or(false) {
+            continue;
+        }
+        if sf.size == 0 || sf.size < min_size || sf.size > max_size {
+            continue;
+        }
+        let Some(path) = snap.file_path(sf) else {
+            continue;
+        };
+        if is_skipped_file_name(&sf.name, home, &path) {
+            continue;
+        }
+        if sf.flags & FILE_DATALESS != 0 {
+            errors.skipped_cloud_placeholders += 1;
+            continue;
+        }
+        if policy.is_protected(&path).is_some() || policy.is_excluded(&path) {
+            continue;
+        }
+        if sf.nlink > 1 {
+            hardlinks.entry((sf.dev, sf.ino)).or_default().push((
+                path.to_string_lossy().into_owned(),
+                sf.size,
+                sf.allocated,
+            ));
+            continue;
+        }
+        if candidates.len() >= max_candidates {
+            truncated = true;
+            break 'files;
+        }
+        let identity = FileIdentity {
+            dev: sf.dev,
+            ino: sf.ino,
+            size: sf.size,
+            mtime_ns: (sf.mtime_ms / 1000)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(sf.mtime_nsec),
+            nlink: sf.nlink as u64,
+            blocks: sf.allocated / 512,
+            regular: true,
+        };
+        let path_str = path.to_string_lossy().into_owned();
+        let dir = path
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let in_repo = dir_git.get(sf.dir as usize).copied().unwrap_or(false);
+        let warning_tags = tags_for(&path, home, in_repo);
+        candidates.push(Candidate {
+            path,
+            path_str,
+            name: sf.name.clone(),
+            dir,
+            size: sf.size,
+            identity,
+            mtime_ms: sf.mtime_ms,
+            warning_tags,
+        });
+    }
+    let counters = ScanCounters {
+        directories_enumerated: 0,
+        files_enumerated: 0,
+        metadata_lookups: 0,
+        cache_hits: 1,
+        cache_misses: 0,
+        snapshot_reused: true,
+        snapshot_reuse_reason: Some("exact_snapshot_match".to_string()),
+        ..Default::default()
+    };
+    let mut coverage = snap.coverage_from_meta();
+    coverage.scope_kind = snap.meta.scope_kind.clone();
+    coverage.scope_label_key = snap.meta.scope_label_key.clone();
+    coverage.snapshot_id = Some(snap.meta.snapshot_id.clone());
+    coverage.snapshot_min_recorded_bytes = snap.meta.min_recorded_size_bytes;
+    coverage.counters = counters.clone();
+    let root_strings: Vec<String> = opts.roots.clone();
+    analyze_duplicates(
+        DupAnalyzeInput {
+            candidates,
+            hardlinks,
+            roots: root_strings.clone(),
+            min_size_bytes: min_size,
+            max_groups: opts.max_groups,
+            errors,
+            warnings: Vec::new(),
+            invalid_roots: Vec::new(),
+            cancelled,
+            truncated,
+            unconfirmed: 0,
+            counters,
+            coverage,
+            scan_id_parts: vec![
+                "dupscan".to_string(),
+                snap.meta.snapshot_id.clone(),
+                started_ms.to_string(),
+            ],
+            started,
+            started_ms,
+        },
+        cancel,
+        progress,
+    )
 }
 
 /// Unused import guard (keeps the shared error type referenced for API

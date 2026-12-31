@@ -1,0 +1,1480 @@
+{
+  "note": "Historical R3-Final acceptance report (docs/cleanup-center/r3-final/acceptance.md) records 454 checks at scenario-group granularity; no per-check IDs were persisted there. This tracked reconciliation maps each original group to the final candidate scenario checks actually executed on Debug and Release (all PASS), with added stricter assertions shown by final_count > original_count. Original groups are preserved (none deleted or weakened).",
+  "original_total": 454,
+  "groups": [
+    {
+      "id": "R3",
+      "original_scenarios": "R3-01..08",
+      "original_checks": 86,
+      "modes": {
+        "debug": {
+          "final_checks": 87,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R3-01",
+              "final_checks": 12,
+              "checks": [
+                "compact apps list loaded",
+                "Alpha row has bundle version path",
+                "Beta row distinct same display name",
+                "Gamma identifies official uninstaller need",
+                "Vault marked sensitive app",
+                "RunningDemo shown as running",
+                "MuxLayer self row protected + duplicate bundle copy tag",
+                "scan warning notice for skipped symlink",
+                "bundle id search narrows to Alpha only",
+                "display name search matches both same-name apps",
+                "filter and sort controls present",
+                "footer discloses unknown last-used"
+              ]
+            },
+            {
+              "scenario": "R3-02",
+              "final_checks": 8,
+              "checks": [
+                "inspector warning: group claims conservatively incomplete",
+                "all association items and evidence labels surfaced",
+                "unclaimed group container not offered for deletion",
+                "normal mode selects only the app bundle on open",
+                "uninstall action reflects bundle-only scope",
+                "weak-evidence heuristic item cannot be selected",
+                "deep mode preselects bundle + cache/logs/httpstorages",
+                "normal mode restores bundle-only selection"
+              ]
+            },
+            {
+              "scenario": "R3-03",
+              "final_checks": 6,
+              "checks": [
+                "running app shows running notice and no force quit",
+                "running app bundle not selectable",
+                "clicking bundle checkbox while running has no effect",
+                "deep mode cannot select anything while app running",
+                "lab RunningDemo process terminated",
+                "after quitting and rechecking bundle becomes selected"
+              ]
+            },
+            {
+              "scenario": "R3-04",
+              "final_checks": 8,
+              "checks": [
+                "Gamma blocked as official-uninstaller app",
+                "Gamma bundle not selected and zero selection",
+                "Gamma cannot be selected for bundle removal",
+                "Vault marked sensitive with non-preselection warning",
+                "Vault normal mode selects only bundle (explicit confirmation)",
+                "incomplete bundle listed in discovery",
+                "incomplete bundle blocked from deep uninstall",
+                "incomplete bundle default selection zero"
+              ]
+            },
+            {
+              "scenario": "R3-05",
+              "final_checks": 15,
+              "checks": [
+                "baseline normal mode bundle-only",
+                "cache checkbox located",
+                "bundle + cache selected (2 items, 264 KB)",
+                "plan dialog shows uninstall title, source, quarantine-only semantics",
+                "execution result completed 2/2 quarantined, 0 permanently freed",
+                "result states quarantine not freed yet",
+                "Alpha.app removed from original location",
+                "selected cache removed from original location",
+                "unselected prefs/app support/container/scripts/launch agent/logs/http/webkit/saved state preserved intact",
+                "two quarantine rows recorded with source app_uninstall and state quarantined",
+                "quarantine copies located inside app-data quarantine root",
+                "quarantined bundle and cache contents match hashes",
+                "quarantined byte totals sum to 264 KiB (270336)",
+                "history row Completed with quarantined bytes and zero freed",
+                "history items record quarantine action/source/reason"
+              ]
+            },
+            {
+              "scenario": "R3-06",
+              "final_checks": 12,
+              "checks": [
+                "quarantine shows two active entries occupying 264 KB",
+                "restore button located for Alpha entry",
+                "restore conflict surfaces concrete reason and next step",
+                "conflict path preserved untouched",
+                "conflicting entry remains safely quarantined",
+                "failed restore recorded in history with RESTORE_CONFLICT",
+                "Alpha.app restored to original path with identical contents",
+                "quarantine row marked restored with timestamp",
+                "restore button located for cache entry",
+                "cache restored with identical contents",
+                "all quarantine entries restored, active count 0",
+                "both restores recorded as Completed history"
+              ]
+            },
+            {
+              "scenario": "R3-07",
+              "final_checks": 17,
+              "checks": [
+                "leftovers list uninstalled-app remnants with caveat",
+                "own app data dir listed as protected and not selectable",
+                "all leftovers default unselected",
+                "protected own data dir cannot be selected",
+                "leftover checkbox located",
+                "single leftover selected",
+                "leftover plan dialog shows 1 item and quarantine explain",
+                "stale leftover item blocked at execution (no false completion)",
+                "mutated leftover content preserved untouched",
+                "no active quarantine copy recorded for blocked stale item (failure journal only)",
+                "failed attempt journal explains original untouched",
+                "rescan after stale refusal keeps leftover listed",
+                "modified leftover selectable after rescan",
+                "valid leftover quarantined successfully",
+                "quarantined leftover removed from original path",
+                "quarantine row source leftovers state quarantined",
+                "history records completed leftovers cleanup"
+              ]
+            },
+            {
+              "scenario": "R3-08",
+              "final_checks": 9,
+              "checks": [
+                "extra app dir field contains exact path",
+                "extra dir add button located next to field",
+                "extra app directory persisted in settings",
+                "apps view marked stale after extra dir change",
+                "app in user-selected extra dir discovered",
+                "remove button located for extra dir",
+                "extra app directory removed from settings",
+                "ExtraApp no longer listed after removing extra dir",
+                "extra app files untouched (no deletion by discovery/removal)"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 87,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R3-01",
+              "final_checks": 12,
+              "checks": [
+                "compact apps list loaded",
+                "Alpha row has bundle version path",
+                "Beta row distinct same display name",
+                "Gamma identifies official uninstaller need",
+                "Vault marked sensitive app",
+                "RunningDemo shown as running",
+                "MuxLayer self row protected + duplicate bundle copy tag",
+                "scan warning notice for skipped symlink",
+                "bundle id search narrows to Alpha only",
+                "display name search matches both same-name apps",
+                "filter and sort controls present",
+                "footer discloses unknown last-used"
+              ]
+            },
+            {
+              "scenario": "R3-02",
+              "final_checks": 8,
+              "checks": [
+                "inspector warning: group claims conservatively incomplete",
+                "all association items and evidence labels surfaced",
+                "unclaimed group container not offered for deletion",
+                "normal mode selects only the app bundle on open",
+                "uninstall action reflects bundle-only scope",
+                "weak-evidence heuristic item cannot be selected",
+                "deep mode preselects bundle + cache/logs/httpstorages",
+                "normal mode restores bundle-only selection"
+              ]
+            },
+            {
+              "scenario": "R3-03",
+              "final_checks": 6,
+              "checks": [
+                "running app shows running notice and no force quit",
+                "running app bundle not selectable",
+                "clicking bundle checkbox while running has no effect",
+                "deep mode cannot select anything while app running",
+                "lab RunningDemo process terminated",
+                "after quitting and rechecking bundle becomes selected"
+              ]
+            },
+            {
+              "scenario": "R3-04",
+              "final_checks": 8,
+              "checks": [
+                "Gamma blocked as official-uninstaller app",
+                "Gamma bundle not selected and zero selection",
+                "Gamma cannot be selected for bundle removal",
+                "Vault marked sensitive with non-preselection warning",
+                "Vault normal mode selects only bundle (explicit confirmation)",
+                "incomplete bundle listed in discovery",
+                "incomplete bundle blocked from deep uninstall",
+                "incomplete bundle default selection zero"
+              ]
+            },
+            {
+              "scenario": "R3-05",
+              "final_checks": 15,
+              "checks": [
+                "baseline normal mode bundle-only",
+                "cache checkbox located",
+                "bundle + cache selected (2 items, 264 KB)",
+                "plan dialog shows uninstall title, source, quarantine-only semantics",
+                "execution result completed 2/2 quarantined, 0 permanently freed",
+                "result states quarantine not freed yet",
+                "Alpha.app removed from original location",
+                "selected cache removed from original location",
+                "unselected prefs/app support/container/scripts/launch agent/logs/http/webkit/saved state preserved intact",
+                "two quarantine rows recorded with source app_uninstall and state quarantined",
+                "quarantine copies located inside app-data quarantine root",
+                "quarantined bundle and cache contents match hashes",
+                "quarantined byte totals sum to 264 KiB (270336)",
+                "history row Completed with quarantined bytes and zero freed",
+                "history items record quarantine action/source/reason"
+              ]
+            },
+            {
+              "scenario": "R3-06",
+              "final_checks": 12,
+              "checks": [
+                "quarantine shows two active entries occupying 264 KB",
+                "restore button located for Alpha entry",
+                "restore conflict surfaces concrete reason and next step",
+                "conflict path preserved untouched",
+                "conflicting entry remains safely quarantined",
+                "failed restore recorded in history with RESTORE_CONFLICT",
+                "Alpha.app restored to original path with identical contents",
+                "quarantine row marked restored with timestamp",
+                "restore button located for cache entry",
+                "cache restored with identical contents",
+                "all quarantine entries restored, active count 0",
+                "both restores recorded as Completed history"
+              ]
+            },
+            {
+              "scenario": "R3-07",
+              "final_checks": 17,
+              "checks": [
+                "leftovers list uninstalled-app remnants with caveat",
+                "own app data dir listed as protected and not selectable",
+                "all leftovers default unselected",
+                "protected own data dir cannot be selected",
+                "leftover checkbox located",
+                "single leftover selected",
+                "leftover plan dialog shows 1 item and quarantine explain",
+                "stale leftover item blocked at execution (no false completion)",
+                "mutated leftover content preserved untouched",
+                "no active quarantine copy recorded for blocked stale item (failure journal only)",
+                "failed attempt journal explains original untouched",
+                "rescan after stale refusal keeps leftover listed",
+                "modified leftover selectable after rescan",
+                "valid leftover quarantined successfully",
+                "quarantined leftover removed from original path",
+                "quarantine row source leftovers state quarantined",
+                "history records completed leftovers cleanup"
+              ]
+            },
+            {
+              "scenario": "R3-08",
+              "final_checks": 9,
+              "checks": [
+                "extra app dir field contains exact path",
+                "extra dir add button located next to field",
+                "extra app directory persisted in settings",
+                "apps view marked stale after extra dir change",
+                "app in user-selected extra dir discovered",
+                "remove button located for extra dir",
+                "extra app directory removed from settings",
+                "ExtraApp no longer listed after removing extra dir",
+                "extra app files untouched (no deletion by discovery/removal)"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "R4",
+      "original_scenarios": "R4-01..04",
+      "original_checks": 75,
+      "modes": {
+        "debug": {
+          "final_checks": 75,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "R4-01",
+              "final_checks": 47,
+              "checks": [
+                "smart scan completed with recommended/review/protected groups",
+                "recommended preselection matches default count exactly",
+                "tier A low-risk only preselected (no tier C/D in default)",
+                "app cache recommended: Caches/com.test.alpha",
+                "app cache recommended: Caches/com.test.beta",
+                "app cache recommended: Caches/com.test.running",
+                "review/manual item found: old log (old.log)",
+                "review/manual item found: old temp file (old.tmp)",
+                "review/manual item found: old temp dir (old-dir)",
+                "review/manual item found: old crash report (old.ips)",
+                "review/manual item found: installer dmg (old-setup.dmg)",
+                "review/manual item found: second installer dmg (app-setup.dmg)",
+                "review/manual item found: installer pkg (tool.pkg)",
+                "review/manual item found: homebrew cache (Caches/Homebrew)",
+                "review/manual item found: leftover cache (huge.cache)",
+                "active log not offered",
+                "new crash report not offered",
+                "new temp file not offered",
+                "new temp dir not offered",
+                "zip archive not treated as installer",
+                "plain notes not installer",
+                "browser user data not offered: Chrome/Default/Cookies",
+                "browser user data not offered: Chrome/Default/Login Data",
+                "browser user data not offered: Chrome/Default/History",
+                "browser user data not offered: Chrome/Default/Bookmarks",
+                "browser user data not offered: Chrome/Default/Local Storage",
+                "browser user data not offered: Chrome/Default/IndexedDB",
+                "browser user data not offered: Chrome/Default/Session Storage",
+                "browser user data not offered: Chrome/Default/Extensions",
+                "browser user data not offered: Chrome/Profile 1/Cookies",
+                "browser user data not offered: Chrome/Profile 1/Bookmarks",
+                "browser user data not offered: Firefox/Profiles/p1/cookies.sqlite",
+                "browser user data not offered: Firefox/Profiles/p1/prefs.js",
+                "browser cache directory offered: Chrome/Default/Cache",
+                "browser cache directory offered: Chrome/Profile 1/Code Cache",
+                "browser cache directory offered: Edge/Default/Cache",
+                "browser cache directory offered: Brave-Browser/Default/Cache",
+                "browser cache directory offered: Chromium/Default/Cache",
+                "browser cache directory offered: Firefox/Profiles/p1/cache2",
+                "sensitive app cache listed as protected",
+                "own app data dir listed as protected",
+                "protected sensitive cache cannot be selected",
+                "own data dir checkbox click has no effect",
+                "installer checkbox located",
+                "manual installer selectable only by explicit click",
+                "clear selection empties selection",
+                "select recommended restores exact default set"
+              ]
+            },
+            {
+              "scenario": "R4-02",
+              "final_checks": 13,
+              "checks": [
+                "smart scan available with default selection",
+                "smart plan dialog shows source smart, item count and quarantine mode",
+                "plan content lists recommended caches",
+                "smart execution completed all items into quarantine, 0 freed",
+                "selected cache directories removed from originals",
+                "browser cookies/login/history/bookmarks/local storage/IndexedDB/sessions/extensions untouched",
+                "unselected manual items, sensitive app, logs/temp/crash/installers/leftovers intact",
+                "quarantine rows recorded for all smart items",
+                "smart quarantine rows all in app-data quarantine root",
+                "history row Completed with matching quarantined bytes and 0 freed",
+                "smart view marks results stale after execution",
+                "rescan no longer offers cleaned caches",
+                "rescan still offers unselected manual items (old log/temp/installer)"
+              ]
+            },
+            {
+              "scenario": "R4-03",
+              "final_checks": 8,
+              "checks": [
+                "fake running browser fixture launched",
+                "running browser guard warning shown",
+                "running Chrome caches blocked and not offered for default",
+                "non-running browser caches remain recommended (8 items)",
+                "default selection excludes running app and running browser caches (10 items)",
+                "blocked running app/browser cache checkboxes cannot be selected",
+                "running app cache listed as blocked not recommended",
+                "after quitting processes, rescanned defaults include previously blocked caches"
+              ]
+            },
+            {
+              "scenario": "R4-04",
+              "final_checks": 7,
+              "checks": [
+                "trash card shows lab trash occupancy and not freed hint",
+                "lab trash fixture present before emptying",
+                "trash confirm dialog explains irreversible deletion and requires acknowledgement",
+                "confirm button disabled before acknowledgement",
+                "confirm button enabled after acknowledgement",
+                "lab Trash contents permanently deleted",
+                "trash purge recorded in history as trash_purge Completed with freed bytes > 0"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 75,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "R4-01",
+              "final_checks": 47,
+              "checks": [
+                "smart scan completed with recommended/review/protected groups",
+                "recommended preselection matches default count exactly",
+                "tier A low-risk only preselected (no tier C/D in default)",
+                "app cache recommended: Caches/com.test.alpha",
+                "app cache recommended: Caches/com.test.beta",
+                "app cache recommended: Caches/com.test.running",
+                "review/manual item found: old log (old.log)",
+                "review/manual item found: old temp file (old.tmp)",
+                "review/manual item found: old temp dir (old-dir)",
+                "review/manual item found: old crash report (old.ips)",
+                "review/manual item found: installer dmg (old-setup.dmg)",
+                "review/manual item found: second installer dmg (app-setup.dmg)",
+                "review/manual item found: installer pkg (tool.pkg)",
+                "review/manual item found: homebrew cache (Caches/Homebrew)",
+                "review/manual item found: leftover cache (huge.cache)",
+                "active log not offered",
+                "new crash report not offered",
+                "new temp file not offered",
+                "new temp dir not offered",
+                "zip archive not treated as installer",
+                "plain notes not installer",
+                "browser user data not offered: Chrome/Default/Cookies",
+                "browser user data not offered: Chrome/Default/Login Data",
+                "browser user data not offered: Chrome/Default/History",
+                "browser user data not offered: Chrome/Default/Bookmarks",
+                "browser user data not offered: Chrome/Default/Local Storage",
+                "browser user data not offered: Chrome/Default/IndexedDB",
+                "browser user data not offered: Chrome/Default/Session Storage",
+                "browser user data not offered: Chrome/Default/Extensions",
+                "browser user data not offered: Chrome/Profile 1/Cookies",
+                "browser user data not offered: Chrome/Profile 1/Bookmarks",
+                "browser user data not offered: Firefox/Profiles/p1/cookies.sqlite",
+                "browser user data not offered: Firefox/Profiles/p1/prefs.js",
+                "browser cache directory offered: Chrome/Default/Cache",
+                "browser cache directory offered: Chrome/Profile 1/Code Cache",
+                "browser cache directory offered: Edge/Default/Cache",
+                "browser cache directory offered: Brave-Browser/Default/Cache",
+                "browser cache directory offered: Chromium/Default/Cache",
+                "browser cache directory offered: Firefox/Profiles/p1/cache2",
+                "sensitive app cache listed as protected",
+                "own app data dir listed as protected",
+                "protected sensitive cache cannot be selected",
+                "own data dir checkbox click has no effect",
+                "installer checkbox located",
+                "manual installer selectable only by explicit click",
+                "clear selection empties selection",
+                "select recommended restores exact default set"
+              ]
+            },
+            {
+              "scenario": "R4-02",
+              "final_checks": 13,
+              "checks": [
+                "smart scan available with default selection",
+                "smart plan dialog shows source smart, item count and quarantine mode",
+                "plan content lists recommended caches",
+                "smart execution completed all items into quarantine, 0 freed",
+                "selected cache directories removed from originals",
+                "browser cookies/login/history/bookmarks/local storage/IndexedDB/sessions/extensions untouched",
+                "unselected manual items, sensitive app, logs/temp/crash/installers/leftovers intact",
+                "quarantine rows recorded for all smart items",
+                "smart quarantine rows all in app-data quarantine root",
+                "history row Completed with matching quarantined bytes and 0 freed",
+                "smart view marks results stale after execution",
+                "rescan no longer offers cleaned caches",
+                "rescan still offers unselected manual items (old log/temp/installer)"
+              ]
+            },
+            {
+              "scenario": "R4-03",
+              "final_checks": 8,
+              "checks": [
+                "fake running browser fixture launched",
+                "running browser guard warning shown",
+                "running Chrome caches blocked and not offered for default",
+                "non-running browser caches remain recommended (8 items)",
+                "default selection excludes running app and running browser caches (10 items)",
+                "blocked running app/browser cache checkboxes cannot be selected",
+                "running app cache listed as blocked not recommended",
+                "after quitting processes, rescanned defaults include previously blocked caches"
+              ]
+            },
+            {
+              "scenario": "R4-04",
+              "final_checks": 7,
+              "checks": [
+                "trash card shows lab trash occupancy and not freed hint",
+                "lab trash fixture present before emptying",
+                "trash confirm dialog explains irreversible deletion and requires acknowledgement",
+                "confirm button disabled before acknowledgement",
+                "confirm button enabled after acknowledgement",
+                "lab Trash contents permanently deleted",
+                "trash purge recorded in history as trash_purge Completed with freed bytes > 0"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "R5-DISK",
+      "original_scenarios": "R5-DISK-01..02",
+      "original_checks": 42,
+      "modes": {
+        "debug": {
+          "final_checks": 43,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R5-DISK-01",
+              "final_checks": 37,
+              "checks": [
+                "scan completed for tree path",
+                "sealed root read-only warning NOT shown for writable data volume",
+                "APFS clone/snapshot accounting explained",
+                "inaccessible directory reported honestly",
+                "summary metric label present: 分配大小",
+                "summary metric label present: 逻辑大小",
+                "summary metric label present: 文件数",
+                "summary metric label present: 目录数",
+                "summary metric label present: 不可访问目录",
+                "summary metric value present: 2.99 MB",
+                "summary metric value present: 10.7 MB",
+                "summary metric value present: 242",
+                "summary metric value present: 257",
+                "hardlink shared bytes reported in root summary",
+                "category chip present: 其他 1.09 MB",
+                "category chip present: 视频 784 KB",
+                "category chip present: 应用 296 KB",
+                "category chip present: 图片 296 KB",
+                "category chip present: 缓存 248 KB",
+                "category chip present: 文档 216 KB",
+                "category chip present: 日志 60.0 KB",
+                "category chip present: 开发项目 44.0 KB",
+                "no delete/cleanup action on disk analysis page",
+                "treemap rendered with accessible size/label summary",
+                "treemap keyboard hint shown",
+                "list shows 11 child directories (files aggregate, symlinks skipped)",
+                "list values consistent with treemap sizes",
+                "symlink loop/escape targets not traversed or listed",
+                "locked dir listed with 0 B and root reports inaccessible count honestly",
+                "drill down into many shows first 200 of 230 dirs with load more",
+                "many header reports 230 files / 230 subdirs",
+                "load more reveals all 230 sibling directories",
+                "breadcrumb returns to root",
+                "chinese/special path displayed correctly",
+                "app bundle shown as package leaf without drill-in",
+                "partial refresh updates changed subtree value",
+                "removing test file and refreshing restores original size"
+              ]
+            },
+            {
+              "scenario": "R5-DISK-02",
+              "final_checks": 6,
+              "checks": [
+                "scope selector reachable from existing result view",
+                "disk scan cancel control observed and pressed",
+                "cancelled scan reported as partial result",
+                "partial result still shows browsable node data",
+                "scope selector can switch back after cancelled scan",
+                "switching analyzed directory through scope selector works"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 43,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R5-DISK-01",
+              "final_checks": 37,
+              "checks": [
+                "scan completed for tree path",
+                "sealed root read-only warning NOT shown for writable data volume",
+                "APFS clone/snapshot accounting explained",
+                "inaccessible directory reported honestly",
+                "summary metric label present: 分配大小",
+                "summary metric label present: 逻辑大小",
+                "summary metric label present: 文件数",
+                "summary metric label present: 目录数",
+                "summary metric label present: 不可访问目录",
+                "summary metric value present: 2.99 MB",
+                "summary metric value present: 10.7 MB",
+                "summary metric value present: 242",
+                "summary metric value present: 257",
+                "hardlink shared bytes reported in root summary",
+                "category chip present: 其他 1.09 MB",
+                "category chip present: 视频 784 KB",
+                "category chip present: 应用 296 KB",
+                "category chip present: 图片 296 KB",
+                "category chip present: 缓存 248 KB",
+                "category chip present: 文档 216 KB",
+                "category chip present: 日志 60.0 KB",
+                "category chip present: 开发项目 44.0 KB",
+                "no delete/cleanup action on disk analysis page",
+                "treemap rendered with accessible size/label summary",
+                "treemap keyboard hint shown",
+                "list shows 11 child directories (files aggregate, symlinks skipped)",
+                "list values consistent with treemap sizes",
+                "symlink loop/escape targets not traversed or listed",
+                "locked dir listed with 0 B and root reports inaccessible count honestly",
+                "drill down into many shows first 200 of 230 dirs with load more",
+                "many header reports 230 files / 230 subdirs",
+                "load more reveals all 230 sibling directories",
+                "breadcrumb returns to root",
+                "chinese/special path displayed correctly",
+                "app bundle shown as package leaf without drill-in",
+                "partial refresh updates changed subtree value",
+                "removing test file and refreshing restores original size"
+              ]
+            },
+            {
+              "scenario": "R5-DISK-02",
+              "final_checks": 6,
+              "checks": [
+                "scope selector reachable from existing result view",
+                "disk scan cancel control observed and pressed",
+                "cancelled scan reported as partial result",
+                "partial result still shows browsable node data",
+                "scope selector can switch back after cancelled scan",
+                "switching analyzed directory through scope selector works"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "R5-LARGE",
+      "original_scenarios": "R5-LARGE-01..02",
+      "original_checks": 36,
+      "modes": {
+        "debug": {
+          "final_checks": 37,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R5-LARGE-01",
+              "final_checks": 31,
+              "checks": [
+                "scan completed with 7 matched files of 9 checked (threshold 1 MB)",
+                "threshold excludes below-1MiB files (just-below.bin, artifact.bin absent)",
+                "dev source file over threshold listed with dev-repo warning tag",
+                "protected DB and VM image shown and blocked",
+                "sensitive repo/build internals not listed (.git/node_modules/App.app)",
+                "all 7 expected items present, default none selected",
+                "protected checkbox disabled for disk.qcow2",
+                "protected checkbox disabled for db.sqlite",
+                "clicking protected checkboxes does not select anything",
+                "batch select picks 5 selectable files totalling 5.25 MB",
+                "search narrows list to one item",
+                "selection summary keeps hidden selected items and bytes",
+                "plan button still counts all selected items",
+                "clear selection resets to 0",
+                "single file selected for stale revalidation test",
+                "large plan dialog names source 大文件 and shows file",
+                "post-plan file change blocks execution without false success",
+                "changed large file preserved at original path",
+                "no active quarantine for blocked large file",
+                "album selected 1 item",
+                "album quarantined successfully with 0 freed",
+                "album removed from original path",
+                "quarantine row source large_files with bytes",
+                "history records large_files Completed with zero freed",
+                "large view marks results stale after execution",
+                "rescan after quarantine no longer lists album (6 items)",
+                "restore button available for large file entry",
+                "album restored byte-identical",
+                "quarantine entry marked restored",
+                "large view reflects external restore as stale",
+                "rescan after restore lists album again (7 items)"
+              ]
+            },
+            {
+              "scenario": "R5-LARGE-02",
+              "final_checks": 6,
+              "checks": [
+                "exclude adds protection rule and marks view stale",
+                "rescan after exclusion keeps item visible as protected and reduces selectable size",
+                "protection/exclusion rule removed through settings UI",
+                "removing protection and rescanning restores album selectable (5.25 MB)",
+                "large scan cancel control observed and pressed",
+                "cancelled large scan reports partial result honestly"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 37,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "R5-LARGE-01",
+              "final_checks": 31,
+              "checks": [
+                "scan completed with 7 matched files of 9 checked (threshold 1 MB)",
+                "threshold excludes below-1MiB files (just-below.bin, artifact.bin absent)",
+                "dev source file over threshold listed with dev-repo warning tag",
+                "protected DB and VM image shown and blocked",
+                "sensitive repo/build internals not listed (.git/node_modules/App.app)",
+                "all 7 expected items present, default none selected",
+                "protected checkbox disabled for disk.qcow2",
+                "protected checkbox disabled for db.sqlite",
+                "clicking protected checkboxes does not select anything",
+                "batch select picks 5 selectable files totalling 5.25 MB",
+                "search narrows list to one item",
+                "selection summary keeps hidden selected items and bytes",
+                "plan button still counts all selected items",
+                "clear selection resets to 0",
+                "single file selected for stale revalidation test",
+                "large plan dialog names source 大文件 and shows file",
+                "post-plan file change blocks execution without false success",
+                "changed large file preserved at original path",
+                "no active quarantine for blocked large file",
+                "album selected 1 item",
+                "album quarantined successfully with 0 freed",
+                "album removed from original path",
+                "quarantine row source large_files with bytes",
+                "history records large_files Completed with zero freed",
+                "large view marks results stale after execution",
+                "rescan after quarantine no longer lists album (6 items)",
+                "restore button available for large file entry",
+                "album restored byte-identical",
+                "quarantine entry marked restored",
+                "large view reflects external restore as stale",
+                "rescan after restore lists album again (7 items)"
+              ]
+            },
+            {
+              "scenario": "R5-LARGE-02",
+              "final_checks": 6,
+              "checks": [
+                "exclude adds protection rule and marks view stale",
+                "rescan after exclusion keeps item visible as protected and reduces selectable size",
+                "protection/exclusion rule removed through settings UI",
+                "removing protection and rescanning restores album selectable (5.25 MB)",
+                "large scan cancel control observed and pressed",
+                "cancelled large scan reports partial result honestly"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "R5-DUP",
+      "original_scenarios": "R5-DUP-01..02",
+      "original_checks": 63,
+      "modes": {
+        "debug": {
+          "final_checks": 66,
+          "added_vs_original": 3,
+          "scenarios": [
+            {
+              "scenario": "R5-DUP-01",
+              "final_checks": 59,
+              "checks": [
+                "duplicate scan finds 3 groups / 7 files / 1 hardlink group with 0 selected",
+                "scope note explains skipped categories",
+                "confirmed duplicate listed: alpha.bin",
+                "confirmed duplicate listed: beta-copy.bin",
+                "confirmed duplicate listed: gamma.bin",
+                "confirmed duplicate listed: notes.txt",
+                "confirmed duplicate listed: notes-renamed.txt",
+                "confirmed duplicate listed: docA.pdf",
+                "confirmed duplicate listed: docB.pdf",
+                "renamed same-content files grouped together",
+                "user document duplicate tagged with warning",
+                "negative not reported as duplicate: dupes/n1/same.bin",
+                "negative not reported as duplicate: dupes/n2/same.bin",
+                "negative not reported as duplicate: dupes/s1/x.bin",
+                "negative not reported as duplicate: dupes/s2/y.bin",
+                "negative not reported as duplicate: dupes/h1/h.bin",
+                "negative not reported as duplicate: dupes/h2/h.bin",
+                "negative not reported as duplicate: dupes/q1/q.bin",
+                "negative not reported as duplicate: dupes/q2/q.bin",
+                "negative not reported as duplicate: dupes/db1/data.sqlite",
+                "negative not reported as duplicate: dupes/db2/data.sqlite",
+                "negative not reported as duplicate: secret1/.env",
+                "negative not reported as duplicate: secret2/.env",
+                "negative not reported as duplicate: dupes/node_modules/",
+                "negative not reported as duplicate: dupes/Package.app",
+                "negative not reported as duplicate: dupes/repo/.git",
+                "negative not reported as duplicate: dupes/e1/empty1",
+                "negative not reported as duplicate: dupes/e2/empty2",
+                "negative not reported as duplicate: link-to-group.bin",
+                "same-size different-content pair is not grouped",
+                "hardlink group listed separately as same inode",
+                "no default selection; footer shows 0 groups",
+                "keep preselects oldest/stable copy alpha.bin",
+                "keep radio for beta-copy present",
+                "changing keep swaps radio mark and disables new keep checkbox",
+                "select group cleanable excludes keep copy (2 of 3 selected)",
+                "plan button shows 1 group",
+                "keep reset to alpha.bin",
+                "dupes plan dialog shows source 重复文件 and copy names",
+                "dupes plan dialog explains keep-copy verification",
+                "changed keep copy blocks group execution",
+                "all copies remain (no last-copy deletion)",
+                "no active quarantine copies for blocked group",
+                "rescan after restoring fixture shows 3 groups again (7 files)",
+                "notes group selected: 1 group 1 copy",
+                "notes duplicate quarantined Completed 1/1 with 0 freed",
+                "keep copy notes.txt preserved intact, copy notes-renamed.txt moved",
+                "quarantine row carries duplicate source and state quarantined",
+                "history records duplicates Completed with zero freed",
+                "dupes view stale after execution",
+                "rescan drops notes group, keeps other groups",
+                "restore button for duplicate copy present",
+                "restored duplicate copy byte-identical to keep",
+                "dupes view stale after external restore",
+                "rescan after restore includes restored notes duplicate again",
+                "two groups selected for batch (3 copies total)",
+                "multi-group batch completed 3/3",
+                "three copies removed across two groups and each group keeps an intact verified copy",
+                "three quarantined copies from two groups recorded"
+              ]
+            },
+            {
+              "scenario": "R5-DUP-02",
+              "final_checks": 7,
+              "checks": [
+                "cancel group select-all control found",
+                "1500-copy group selects 1499 cleanable copies in 1 group",
+                "plan button reflects 1 group",
+                "cancelled batch does not report full completion",
+                "keep copy f0000.bin preserved intact",
+                "cancellation stops partway with both moved and remaining copies",
+                "history records non-completed cancellable result"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 66,
+          "added_vs_original": 3,
+          "scenarios": [
+            {
+              "scenario": "R5-DUP-01",
+              "final_checks": 59,
+              "checks": [
+                "duplicate scan finds 3 groups / 7 files / 1 hardlink group with 0 selected",
+                "scope note explains skipped categories",
+                "confirmed duplicate listed: alpha.bin",
+                "confirmed duplicate listed: beta-copy.bin",
+                "confirmed duplicate listed: gamma.bin",
+                "confirmed duplicate listed: notes.txt",
+                "confirmed duplicate listed: notes-renamed.txt",
+                "confirmed duplicate listed: docA.pdf",
+                "confirmed duplicate listed: docB.pdf",
+                "renamed same-content files grouped together",
+                "user document duplicate tagged with warning",
+                "negative not reported as duplicate: dupes/n1/same.bin",
+                "negative not reported as duplicate: dupes/n2/same.bin",
+                "negative not reported as duplicate: dupes/s1/x.bin",
+                "negative not reported as duplicate: dupes/s2/y.bin",
+                "negative not reported as duplicate: dupes/h1/h.bin",
+                "negative not reported as duplicate: dupes/h2/h.bin",
+                "negative not reported as duplicate: dupes/q1/q.bin",
+                "negative not reported as duplicate: dupes/q2/q.bin",
+                "negative not reported as duplicate: dupes/db1/data.sqlite",
+                "negative not reported as duplicate: dupes/db2/data.sqlite",
+                "negative not reported as duplicate: secret1/.env",
+                "negative not reported as duplicate: secret2/.env",
+                "negative not reported as duplicate: dupes/node_modules/",
+                "negative not reported as duplicate: dupes/Package.app",
+                "negative not reported as duplicate: dupes/repo/.git",
+                "negative not reported as duplicate: dupes/e1/empty1",
+                "negative not reported as duplicate: dupes/e2/empty2",
+                "negative not reported as duplicate: link-to-group.bin",
+                "same-size different-content pair is not grouped",
+                "hardlink group listed separately as same inode",
+                "no default selection; footer shows 0 groups",
+                "keep preselects oldest/stable copy alpha.bin",
+                "keep radio for beta-copy present",
+                "changing keep swaps radio mark and disables new keep checkbox",
+                "select group cleanable excludes keep copy (2 of 3 selected)",
+                "plan button shows 1 group",
+                "keep reset to alpha.bin",
+                "dupes plan dialog shows source 重复文件 and copy names",
+                "dupes plan dialog explains keep-copy verification",
+                "changed keep copy blocks group execution",
+                "all copies remain (no last-copy deletion)",
+                "no active quarantine copies for blocked group",
+                "rescan after restoring fixture shows 3 groups again (7 files)",
+                "notes group selected: 1 group 1 copy",
+                "notes duplicate quarantined Completed 1/1 with 0 freed",
+                "keep copy notes.txt preserved intact, copy notes-renamed.txt moved",
+                "quarantine row carries duplicate source and state quarantined",
+                "history records duplicates Completed with zero freed",
+                "dupes view stale after execution",
+                "rescan drops notes group, keeps other groups",
+                "restore button for duplicate copy present",
+                "restored duplicate copy byte-identical to keep",
+                "dupes view stale after external restore",
+                "rescan after restore includes restored notes duplicate again",
+                "two groups selected for batch (3 copies total)",
+                "multi-group batch completed 3/3",
+                "three copies removed across two groups and each group keeps an intact verified copy",
+                "three quarantined copies from two groups recorded"
+              ]
+            },
+            {
+              "scenario": "R5-DUP-02",
+              "final_checks": 7,
+              "checks": [
+                "cancel group select-all control found",
+                "1500-copy group selects 1499 cleanable copies in 1 group",
+                "plan button reflects 1 group",
+                "cancelled batch does not report full completion",
+                "keep copy f0000.bin preserved intact",
+                "cancellation stops partway with both moved and remaining copies",
+                "history records non-completed cancellable result"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "R6",
+      "original_scenarios": "R6-01..02",
+      "original_checks": 29,
+      "modes": {
+        "debug": {
+          "final_checks": 31,
+          "added_vs_original": 2,
+          "scenarios": [
+            {
+              "scenario": "R6-01",
+              "final_checks": 23,
+              "checks": [
+                "read-only notice shown, no auth prompt implied",
+                "login items guidance points to System Settings without reading BTM",
+                "stats row shows found/running/loaded/not-loaded/attention/system",
+                "orphan user LaunchAgent shown with missing host and program",
+                "second orphan launch agent shown",
+                "invalid plist shown as invalid config",
+                "installed app's launch agent present with program inside bundle",
+                "app-embedded Gamma LaunchDaemon and LoginItem helper surfaced as app components",
+                "global /Library third-party daemons listed read-only",
+                "definite unknown states shown as unknown, not fabricated running",
+                "no delete/disable/enable/uninstall actions offered for startup items",
+                "only allowed read-only/navigation buttons present",
+                "details button found for orphan item",
+                "details dialog shows source path, program, host, attention and capability",
+                "search filters to matching app components and hides unrelated ones",
+                "management capability matrix documented",
+                "capability status documented: 只读",
+                "capability status documented: 需在系统设置中操作",
+                "capability status documented: 需要额外管理员权限",
+                "capability status documented: 不提供",
+                "capability status documented: 支持",
+                "footnote states login-item DB is not read and no auto-refresh",
+                "no sfltool process spawned by startup scan"
+              ]
+            },
+            {
+              "scenario": "R6-02",
+              "final_checks": 8,
+              "checks": [
+                "login items settings button opens/activates System Settings without admin prompt",
+                "test-launched System Settings closed without touching pre-existing settings",
+                "MuxLayer window/focus restored after System Settings navigation",
+                "repeated refresh and page switching keep page usable",
+                "no sfltool spawned across repeated startup scans",
+                "no privileged/sudo/sfltool child processes",
+                "LaunchAgents fixtures untouched byte-for-byte",
+                "rapid double refresh does not spawn sfltool or break state"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 31,
+          "added_vs_original": 2,
+          "scenarios": [
+            {
+              "scenario": "R6-01",
+              "final_checks": 23,
+              "checks": [
+                "read-only notice shown, no auth prompt implied",
+                "login items guidance points to System Settings without reading BTM",
+                "stats row shows found/running/loaded/not-loaded/attention/system",
+                "orphan user LaunchAgent shown with missing host and program",
+                "second orphan launch agent shown",
+                "invalid plist shown as invalid config",
+                "installed app's launch agent present with program inside bundle",
+                "app-embedded Gamma LaunchDaemon and LoginItem helper surfaced as app components",
+                "global /Library third-party daemons listed read-only",
+                "definite unknown states shown as unknown, not fabricated running",
+                "no delete/disable/enable/uninstall actions offered for startup items",
+                "only allowed read-only/navigation buttons present",
+                "details button found for orphan item",
+                "details dialog shows source path, program, host, attention and capability",
+                "search filters to matching app components and hides unrelated ones",
+                "management capability matrix documented",
+                "capability status documented: 只读",
+                "capability status documented: 需在系统设置中操作",
+                "capability status documented: 需要额外管理员权限",
+                "capability status documented: 不提供",
+                "capability status documented: 支持",
+                "footnote states login-item DB is not read and no auto-refresh",
+                "no sfltool process spawned by startup scan"
+              ]
+            },
+            {
+              "scenario": "R6-02",
+              "final_checks": 8,
+              "checks": [
+                "login items settings button opens/activates System Settings without admin prompt",
+                "test-launched System Settings closed without touching pre-existing settings",
+                "MuxLayer window/focus restored after System Settings navigation",
+                "repeated refresh and page switching keep page usable",
+                "no sfltool spawned across repeated startup scans",
+                "no privileged/sudo/sfltool child processes",
+                "LaunchAgents fixtures untouched byte-for-byte",
+                "rapid double refresh does not spawn sfltool or break state"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "Q",
+      "original_scenarios": "Q-01",
+      "original_checks": 19,
+      "modes": {
+        "debug": {
+          "final_checks": 21,
+          "added_vs_original": 2,
+          "scenarios": [
+            {
+              "scenario": "Q-01",
+              "final_checks": 21,
+              "checks": [
+                "active quarantined entries exist from previous scenarios",
+                "select all purgeable selects the loaded active page (22)",
+                "purge dialog warns permanent deletion and irreversible",
+                "permanent delete button disabled until acknowledgement",
+                "acknowledgement checkbox present",
+                "delete button enabled after acknowledgement",
+                "purge batch 1 completed permanently (22 items)",
+                "all quarantined entries purged in database",
+                "purge completes with permanent freed bytes and zero quarantined",
+                "history records quarantine_purge with freed bytes equal to purged size",
+                "quarantine page shows no quarantined copies after purge and honest active journal count",
+                "quarantine filter control present",
+                "history page lists cleanup records with multiple kinds",
+                "history shows quarantine purge and restore kinds",
+                "database history covers all exercised kinds",
+                "history detail opens with item details",
+                "app relaunched for persistence check",
+                "history persists across restart with same record count",
+                "quarantine has no quarantined entries after restart and active journal footprint is honest",
+                "recovery-required journal entries remain visibly accounted after restart",
+                "cleanup settings load after restart"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 25,
+          "added_vs_original": 6,
+          "scenarios": [
+            {
+              "scenario": "Q-01",
+              "final_checks": 25,
+              "checks": [
+                "active quarantined entries exist from previous scenarios",
+                "select all purgeable selects the loaded active page (200)",
+                "purge dialog warns permanent deletion and irreversible",
+                "permanent delete button disabled until acknowledgement",
+                "acknowledgement checkbox present",
+                "delete button enabled after acknowledgement",
+                "purge batch 1 completed permanently (200 items)",
+                "select all purgeable selects the loaded active page (200)",
+                "purge batch 2 completed permanently (200 items)",
+                "select all purgeable selects the loaded active page (53)",
+                "purge batch 3 completed permanently (53 items)",
+                "all quarantined entries purged in database",
+                "purge completes with permanent freed bytes and zero quarantined",
+                "history records quarantine_purge with freed bytes equal to purged size",
+                "quarantine page shows no quarantined copies after purge and honest active journal count",
+                "quarantine filter control present",
+                "history page lists cleanup records with multiple kinds",
+                "history shows quarantine purge and restore kinds",
+                "database history covers all exercised kinds",
+                "history detail opens with item details",
+                "app relaunched for persistence check",
+                "history persists across restart with same record count",
+                "quarantine has no quarantined entries after restart and active journal footprint is honest",
+                "recovery-required journal entries remain visibly accounted after restart",
+                "cleanup settings load after restart"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "CROSS",
+      "original_scenarios": "CROSS-01",
+      "original_checks": 25,
+      "modes": {
+        "debug": {
+          "final_checks": 25,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "CROSS-01",
+              "final_checks": 25,
+              "checks": [
+                "large scan finds only safe files (x/y), skipping target/.git/node_modules/.app internals",
+                "active-build-like target artifact never offered by large module",
+                "duplicate scan groups identical x.bin and y.bin",
+                "duplicate scan skips target/.git/node_modules contents",
+                "large view still offers x.bin before cross-module mutation",
+                "large module quarantines x.bin while y.bin stays",
+                "large view stale after cleanup",
+                "duplicates view detects stale result from another module",
+                "stale duplicates plan button disabled",
+                "duplicates rescan after cross-module quarantine finds no identical pair",
+                "large rescan after moving x lists only y.bin",
+                "x.bin quarantine entry restorable",
+                "x.bin restored byte-identical",
+                "duplicates view stale after cross-module restore",
+                "duplicates rescan sees restored pair again",
+                "large rescan sees restored x.bin and y.bin",
+                "add exclusion creates shared protection rule",
+                "excluded file shown protected after large rescan",
+                "cleanup settings displays exclusion rule created by large module",
+                "duplicate scan respects shared exclusion rule (x.bin not offered and empty result)",
+                "remove control present for exclusion rule in settings",
+                "exclusion rule removed through settings UI",
+                "duplicates rescan groups x.bin/y.bin after rule removal",
+                "large rescan makes x.bin selectable again",
+                "cross-module fixture cleaned after verification (no user data touched)"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 25,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "CROSS-01",
+              "final_checks": 25,
+              "checks": [
+                "large scan finds only safe files (x/y), skipping target/.git/node_modules/.app internals",
+                "active-build-like target artifact never offered by large module",
+                "duplicate scan groups identical x.bin and y.bin",
+                "duplicate scan skips target/.git/node_modules contents",
+                "large view still offers x.bin before cross-module mutation",
+                "large module quarantines x.bin while y.bin stays",
+                "large view stale after cleanup",
+                "duplicates view detects stale result from another module",
+                "stale duplicates plan button disabled",
+                "duplicates rescan after cross-module quarantine finds no identical pair",
+                "large rescan after moving x lists only y.bin",
+                "x.bin quarantine entry restorable",
+                "x.bin restored byte-identical",
+                "duplicates view stale after cross-module restore",
+                "duplicates rescan sees restored pair again",
+                "large rescan sees restored x.bin and y.bin",
+                "add exclusion creates shared protection rule",
+                "excluded file shown protected after large rescan",
+                "cleanup settings displays exclusion rule created by large module",
+                "duplicate scan respects shared exclusion rule (x.bin not offered and empty result)",
+                "remove control present for exclusion rule in settings",
+                "exclusion rule removed through settings UI",
+                "duplicates rescan groups x.bin/y.bin after rule removal",
+                "large rescan makes x.bin selectable again",
+                "cross-module fixture cleaned after verification (no user data touched)"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "UI",
+      "original_scenarios": "UI-01",
+      "original_checks": 17,
+      "modes": {
+        "debug": {
+          "final_checks": 17,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "UI-01",
+              "final_checks": 17,
+              "checks": [
+                "default window captured at 1280x800",
+                "no horizontal overflow of controls at 1280x800",
+                "dialog initial focus lands on safe Close button",
+                "Tab moves focus within dialog only",
+                "Escape closes confirmation dialog",
+                "Escape close leaves quarantine untouched",
+                "English locale active on overview",
+                "window resized to 1024x700",
+                "no horizontal control overflow at 1024x700: overview",
+                "no horizontal control overflow at 1024x700: appList",
+                "no horizontal control overflow at 1024x700: disk",
+                "no horizontal control overflow at 1024x700: settings",
+                "window resized to 1440x900",
+                "no horizontal control overflow at 1440x900: overview",
+                "no horizontal control overflow at 1440x900: large",
+                "no horizontal control overflow at 1440x900: dupes",
+                "window restored to 1280x800"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 17,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "UI-01",
+              "final_checks": 17,
+              "checks": [
+                "default window captured at 1280x800",
+                "no horizontal overflow of controls at 1280x800",
+                "dialog initial focus lands on safe Close button",
+                "Tab moves focus within dialog only",
+                "Escape closes confirmation dialog",
+                "Escape close leaves quarantine untouched",
+                "English locale active on overview",
+                "window resized to 1024x700",
+                "no horizontal control overflow at 1024x700: overview",
+                "no horizontal control overflow at 1024x700: appList",
+                "no horizontal control overflow at 1024x700: disk",
+                "no horizontal control overflow at 1024x700: settings",
+                "window resized to 1440x900",
+                "no horizontal control overflow at 1440x900: overview",
+                "no horizontal control overflow at 1440x900: large",
+                "no horizontal control overflow at 1440x900: dupes",
+                "window restored to 1280x800"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "SFTOOL",
+      "original_scenarios": "SFTOOL-01",
+      "original_checks": 14,
+      "modes": {
+        "debug": {
+          "final_checks": 14,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "SFTOOL-01",
+              "final_checks": 14,
+              "checks": [
+                "product Rust source has no executable invocation of sfltool (comments only)",
+                "no sfltool process running before launch",
+                "cold start reaches usable window without authorization prompt",
+                "cold start: no sfltool process anywhere",
+                "cold start: no privileged children (sfltool/sudo/osascript)",
+                "background idle on overview: no sfltool process",
+                "background idle spawns no periodic privileged tools",
+                "startup page initial scan: no sfltool process",
+                "startup scan only uses non-privileged tools (no sudo/sfltool/osascript)",
+                "repeated refresh/page switching/rapid clicks: zero sfltool processes",
+                "no privileged child processes during repeated startup visits",
+                "startup page remains functional after concurrent refresh attempts",
+                "all cleanup pages visited cold: no sfltool process",
+                "product has no admin-request/sfltool code path (static invocation scan)"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 14,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "SFTOOL-01",
+              "final_checks": 14,
+              "checks": [
+                "product Rust source has no executable invocation of sfltool (comments only)",
+                "no sfltool process running before launch",
+                "cold start reaches usable window without authorization prompt",
+                "cold start: no sfltool process anywhere",
+                "cold start: no privileged children (sfltool/sudo/osascript)",
+                "background idle on overview: no sfltool process",
+                "background idle spawns no periodic privileged tools",
+                "startup page initial scan: no sfltool process",
+                "startup scan only uses non-privileged tools (no sudo/sfltool/osascript)",
+                "repeated refresh/page switching/rapid clicks: zero sfltool processes",
+                "no privileged child processes during repeated startup visits",
+                "startup page remains functional after concurrent refresh attempts",
+                "all cleanup pages visited cold: no sfltool process",
+                "product has no admin-request/sfltool code path (static invocation scan)"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "STAB",
+      "original_scenarios": "STAB-01",
+      "original_checks": 28,
+      "modes": {
+        "debug": {
+          "final_checks": 28,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "STAB-01",
+              "final_checks": 28,
+              "checks": [
+                "smart scan cycle 1/5 completed with stable results",
+                "smart scan cycle 2/5 completed with stable results",
+                "smart scan cycle 3/5 completed with stable results",
+                "smart scan cycle 4/5 completed with stable results",
+                "smart scan cycle 5/5 completed with stable results",
+                "disk 30k scan cycle 1/3 completed",
+                "disk 30k scan cycle 2/3 completed",
+                "disk 30k scan cycle 3/3 completed",
+                "large scan cycle 1/3 completed",
+                "large scan cycle 2/3 completed",
+                "large scan cycle 3/3 completed",
+                "dupes scan cycle 1/3 completed",
+                "dupes scan cycle 2/3 completed",
+                "dupes scan cycle 3/3 completed",
+                "cancel cycle 1/5 shows partial state",
+                "cancel cycle 2/5 shows partial state",
+                "cancel cycle 3/5 shows partial state",
+                "cancel cycle 4/5 shows partial state",
+                "cancel cycle 5/5 shows partial state",
+                "rapid page switching leaves UI responsive",
+                "memory growth bounded after repeated scans (<= 300 MB)",
+                "file descriptors not leaking unboundedly (<= +120)",
+                "app exits cleanly when quit during active scan",
+                "no leftover acceptance app processes after quit",
+                "relaunched app usable after quit-during-scan",
+                "history page readable after interrupted scan quit (no stuck running task)",
+                "quarantine page not stuck after abrupt quit",
+                "no sfltool processes observed during stability cycles"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 28,
+          "added_vs_original": 0,
+          "scenarios": [
+            {
+              "scenario": "STAB-01",
+              "final_checks": 28,
+              "checks": [
+                "smart scan cycle 1/5 completed with stable results",
+                "smart scan cycle 2/5 completed with stable results",
+                "smart scan cycle 3/5 completed with stable results",
+                "smart scan cycle 4/5 completed with stable results",
+                "smart scan cycle 5/5 completed with stable results",
+                "disk 30k scan cycle 1/3 completed",
+                "disk 30k scan cycle 2/3 completed",
+                "disk 30k scan cycle 3/3 completed",
+                "large scan cycle 1/3 completed",
+                "large scan cycle 2/3 completed",
+                "large scan cycle 3/3 completed",
+                "dupes scan cycle 1/3 completed",
+                "dupes scan cycle 2/3 completed",
+                "dupes scan cycle 3/3 completed",
+                "cancel cycle 1/5 shows partial state",
+                "cancel cycle 2/5 shows partial state",
+                "cancel cycle 3/5 shows partial state",
+                "cancel cycle 4/5 shows partial state",
+                "cancel cycle 5/5 shows partial state",
+                "rapid page switching leaves UI responsive",
+                "memory growth bounded after repeated scans (<= 300 MB)",
+                "file descriptors not leaking unboundedly (<= +120)",
+                "app exits cleanly when quit during active scan",
+                "no leftover acceptance app processes after quit",
+                "relaunched app usable after quit-during-scan",
+                "history page readable after interrupted scan quit (no stuck running task)",
+                "quarantine page not stuck after abrupt quit",
+                "no sfltool processes observed during stability cycles"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "REAL",
+      "original_scenarios": "REAL-01",
+      "original_checks": 20,
+      "modes": {
+        "debug": {
+          "final_checks": 21,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "REAL-01",
+              "final_checks": 21,
+              "checks": [
+                "acceptance build uses isolated test data dir id (never production)",
+                "isolated real-HOME app launches with unique data dir id",
+                "production app data/webkit/caches sentinel unchanged after launch",
+                "real overview loads volume stats and pending state",
+                "real applications discovered read-only with metadata",
+                "self app protected and official uninstaller apps flagged where applicable",
+                "real smart scan completes without modifying anything",
+                "real smart scan default recommendation excludes installers/documents",
+                "read-only smart scan records zero cleanup history entries",
+                "real disk analysis scans bounded real directory read-only",
+                "real disk analysis exposes no deletion actions",
+                "real large-file scan on ~/Downloads completes read-only with honest empty/nonempty state",
+                "real large-file scan default selects nothing",
+                "real duplicate scan on repo docs completes read-only",
+                "real duplicate scan default selects nothing",
+                "real startup scan read-only with login-item guidance",
+                "real startup scan spawns no sfltool process",
+                "real environment: zero cleanup history and zero quarantine entries",
+                "production app data, webkit storage, caches and preferences unchanged during read-only acceptance",
+                "isolated real-HOME quarantine directory remains empty",
+                "isolated real-HOME app data dir removed after acceptance"
+              ]
+            }
+          ]
+        },
+        "release": {
+          "final_checks": 21,
+          "added_vs_original": 1,
+          "scenarios": [
+            {
+              "scenario": "REAL-01",
+              "final_checks": 21,
+              "checks": [
+                "acceptance build uses isolated test data dir id (never production)",
+                "isolated real-HOME app launches with unique data dir id",
+                "production app data/webkit/caches sentinel unchanged after launch",
+                "real overview loads volume stats and pending state",
+                "real applications discovered read-only with metadata",
+                "self app protected and official uninstaller apps flagged where applicable",
+                "real smart scan completes without modifying anything",
+                "real smart scan default recommendation excludes installers/documents",
+                "read-only smart scan records zero cleanup history entries",
+                "real disk analysis scans bounded real directory read-only",
+                "real disk analysis exposes no deletion actions",
+                "real large-file scan on ~/Downloads completes read-only with honest empty/nonempty state",
+                "real large-file scan default selects nothing",
+                "real duplicate scan on repo docs completes read-only",
+                "real duplicate scan default selects nothing",
+                "real startup scan read-only with login-item guidance",
+                "real startup scan spawns no sfltool process",
+                "real environment: zero cleanup history and zero quarantine entries",
+                "production app data, webkit storage, caches and preferences unchanged during read-only acceptance",
+                "isolated real-HOME quarantine directory remains empty",
+                "isolated real-HOME app data dir removed after acceptance"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -36,8 +36,22 @@ import {
 import type { AppInfo, AssociationItem } from "@/types/cleanupR3";
 import { cn } from "@/lib/utils";
 
+// R7: bounded icon cache (LRU eviction) so navigating between pages or
+// refreshing apps never grows the WebContent heap without limit. Failures are
+// not cached permanently (a transient IPC error can be retried next mount).
+const ICON_CACHE_LIMIT = 256;
 const iconCache = new Map<string, string | null>();
 const iconPending = new Map<string, Promise<string | null>>();
+
+function cacheIcon(path: string, value: string | null) {
+  if (iconCache.has(path)) iconCache.delete(path);
+  iconCache.set(path, value);
+  while (iconCache.size > ICON_CACHE_LIMIT) {
+    const oldest = iconCache.keys().next().value;
+    if (oldest === undefined) break;
+    iconCache.delete(oldest);
+  }
+}
 
 function loadIcon(path: string): Promise<string | null> {
   if (iconCache.has(path)) return Promise.resolve(iconCache.get(path) ?? null);
@@ -46,12 +60,11 @@ function loadIcon(path: string): Promise<string | null> {
   const req = cleanupR3Api
     .appIcon(path)
     .then((v) => {
-      iconCache.set(path, v);
+      if (v) cacheIcon(path, v);
       iconPending.delete(path);
       return v;
     })
     .catch(() => {
-      iconCache.set(path, null);
       iconPending.delete(path);
       return null;
     });
@@ -303,7 +316,12 @@ export function AppsPage() {
               {item.path}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-secondary">
-              <span>{t(associatedReasonKey(item.reason), item.reason)}</span>
+              <span>
+                {t(
+                  associatedReasonKey(item.reason),
+                  localizeBackendText(item.reason, locale)
+                )}
+              </span>
               {!item.accessible && (
                 <span className="text-warning">
                   {t("cleanup.apps.inaccessible")}
@@ -373,7 +391,9 @@ export function AppsPage() {
 
             {appsError && (
               <div className="mt-3">
-                <Notice tone="bad">{appsError}</Notice>
+                <Notice tone="bad">
+                  {localizeBackendText(appsError, locale)}
+                </Notice>
               </div>
             )}
             {appsView?.stale && (
@@ -615,7 +635,11 @@ export function AppsPage() {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-            {assocError && <Notice tone="bad">{assocError}</Notice>}
+            {assocError && (
+              <Notice tone="bad">
+                {localizeBackendText(assocError, locale)}
+              </Notice>
+            )}
             {assocLoading && !assoc && (
               <div className="flex items-center gap-2 py-6 text-xs text-text-secondary">
                 <span className="spinner" aria-hidden="true" />
@@ -867,11 +891,11 @@ export function AppsPage() {
                 <div className="mb-2">
                   <Notice tone="bad">
                     {t(`cleanup.error.${planError.code}`, "") ||
-                      planError.message}
+                      localizeBackendText(planError.message, locale)}
                     {t(`cleanup.error.${planError.code}`, "") &&
                     planError.message ? (
                       <div className="text-[11px] opacity-80">
-                        {planError.message}
+                        {localizeBackendText(planError.message, locale)}
                       </div>
                     ) : null}
                   </Notice>

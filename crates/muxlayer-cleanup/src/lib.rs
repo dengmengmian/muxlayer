@@ -25,6 +25,8 @@ pub mod rules;
 pub mod rustmod;
 pub mod rustunits;
 pub mod scan;
+pub mod scope;
+pub mod snapshot;
 pub mod startup;
 pub mod tree;
 pub mod types;

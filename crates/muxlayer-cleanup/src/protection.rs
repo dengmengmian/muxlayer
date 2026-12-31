@@ -250,6 +250,11 @@ impl ProtectionPolicy {
         None
     }
 
+    /// All user exclusion paths (kind `exclude`) for scan scope resolution.
+    pub fn excluded_paths(&self) -> Vec<PathBuf> {
+        self.excluded.iter().map(|(_, p)| p.clone()).collect()
+    }
+
     /// User rule protecting an application bundle identifier (kind=app).
     pub fn is_excluded(&self, path: &Path) -> bool {
         for (_id, excluded) in &self.excluded {

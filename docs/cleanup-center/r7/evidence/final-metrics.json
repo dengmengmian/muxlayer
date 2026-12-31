@@ -1,0 +1,1613 @@
+{
+ "debug:CROSS-01": {},
+ "debug:Q-01": {
+  "purged_count": 22,
+  "history_count": 17
+ },
+ "debug:R3-01": {
+  "row_count": 78,
+  "alpha_path": "<path>",
+  "alpha_bundle_hash_before": "ccccb654478a190bc8b0c513ac49e340604a684f3fd08c0ac7ee6df16181087a"
+ },
+ "debug:R3-02": {
+  "assoc_texts": [
+   "com.test.alpha",
+   "com.test.alpha",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "AlphaNotes",
+   "名称相似（弱证据）",
+   "<path>",
+   "仅名称相似，未找到归属证据（建议保留）",
+   "· 仅名称相似，未找到归属证据（建议保留）",
+   "com.test.alpha.agent.plist",
+   "<path>",
+   "· label=com.test.alpha.agent",
+   "com.test.alpha.plist",
+   "<path>",
+   "com.test.alpha.savedState",
+   "<path>",
+   "com.test.alpha",
+   "<path>"
+  ]
+ },
+ "debug:R3-03": {
+  "summary_after_recheck": "已选 1 项 · 556 KB"
+ },
+ "debug:R3-04": {
+  "gamma_official_reasons": [
+   "launch_daemon",
+   "login_items"
+  ]
+ },
+ "debug:R3-05": {
+  "quarantine_entry_ids": [
+   "addab7ef-d4a4-4025-a2a4-b10ed1a96e5c",
+   "70c7210e-b1bd-4a8d-8479-ad79cf21c1e6"
+  ],
+  "plan_id": "a9091312-0322-4079-a4d9-2b36400203c6",
+  "alpha_hash_before": "ccccb654478a190bc8b0c513ac49e340604a684f3fd08c0ac7ee6df16181087a",
+  "cache_hash_before": "ffb240dcc910eace6c9f7fafe782880385b9c26c64aa90f8568243d5395347ab",
+  "preserve_hashes": {
+   "prefs": "819d3042b67ea07f26adc6c1e8c31268d6d83c3889548563cfd14a7ba45697ab",
+   "app_support": "1b1137ec347a4fab02a7a15c9cfcfcfebe4fa959210a0ddd2853a3faa5aff717",
+   "container": "4e9a8d3d336b3f9716213eb014ae95abe97ba1f2ed3a883765253b8631656aaf",
+   "app_scripts": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+   "launch_agent": "3955f886f61ea23543782138d76ab0dd9a25bcadb5b5bb5f370493176b88de4c",
+   "logs": "fad7a13d2e1e8c131829aa574e30175f1d0b0b40e919581cd52b60ce3d375f93",
+   "http": "4539cc1fbc3c22bb131672c62f20ff87f3f587ba2d3d4c5b161c271c98c07b38",
+   "webkit": "39c080da1146fced48615c5577196a128f716fdb0ff952a615c0707989574eb3",
+   "saved": "4ba69735ca53765ed6a709edb56c6ea236b7193a3b29a6b390c346f0f4340e4e"
+  }
+ },
+ "debug:R3-06": {},
+ "debug:R3-07": {},
+ "debug:R3-08": {},
+ "debug:R4-01": {
+  "default_count": 17,
+  "selected_bytes_text": [
+   "已选 17 项 · 将移入隔离区 200 KB（尚未释放）"
+  ]
+ },
+ "debug:R4-02": {
+  "smart_plan_count": 17,
+  "smart_quarantined_bytes": 204800,
+  "browser_data_files_checked": 21
+ },
+ "debug:R4-03": {
+  "default_running": 10,
+  "default_after_quit": 17
+ },
+ "debug:R4-04": {
+  "trash_history": [
+   [
+    "trash_purge",
+    "Completed",
+    12288
+   ]
+  ]
+ },
+ "debug:R5-DISK-01": {
+  "root_rows": {
+   "media": [
+    "media",
+    "1.05 MB",
+    "1.05 MB",
+    "35.3%",
+    "2"
+   ],
+   "many": [
+    "many",
+    "1000 KB",
+    "706 KB",
+    "32.7%",
+    "230"
+   ],
+   "apps": [
+    "apps",
+    "296 KB",
+    "293 KB",
+    "9.7%",
+    "1"
+   ],
+   "Caches": [
+    "Caches",
+    "248 KB",
+    "244 KB",
+    "8.1%",
+    "1"
+   ],
+   "docs": [
+    "docs",
+    "216 KB",
+    "215 KB",
+    "7.1%",
+    "2"
+   ],
+   "siblings": [
+    "siblings",
+    "100 KB",
+    "97.7 KB",
+    "3.3%",
+    "1"
+   ],
+   "logs": [
+    "logs",
+    "60.0 KB",
+    "58.6 KB",
+    "2.0%",
+    "1"
+   ],
+   "project": [
+    "project",
+    "44.0 KB",
+    "39.1 KB",
+    "1.4%",
+    "2"
+   ],
+   "deep": [
+    "deep",
+    "16.0 KB",
+    "14.6 KB",
+    "0.5%",
+    "1"
+   ],
+   "empty-dir": [
+    "empty-dir",
+    "0 B",
+    "0 B",
+    "0.0%",
+    "0"
+   ],
+   "locked-dir": [
+    "locked-dir",
+    "0 B",
+    "0 B",
+    "0.0%",
+    "0"
+   ]
+  }
+ },
+ "debug:R5-DISK-02": {},
+ "debug:R5-DUP-01": {
+  "notes_hash": "d27fe3c012c8ef70941e04176f46b638b174677f2de98b817f3b4f172d5c6743"
+ },
+ "debug:R5-DUP-02": {
+  "moved": 1,
+  "remaining": 1499
+ },
+ "debug:R5-LARGE-01": {
+  "album_restored_ok": true
+ },
+ "debug:R5-LARGE-02": {},
+ "debug:R6-01": {},
+ "debug:R6-02": {
+  "front_before_settings": "frontmost pid=97805 name=MuxLayer bundle=com.mengmian.agentgate.cleanup-r7-acceptance",
+  "front_after_restore": "frontmost pid=97805 name=MuxLayer bundle=com.mengmian.agentgate.cleanup-r7-acceptance",
+  "children_observed": [
+   "/usr/sbin/lsof -nP -F pcnTt -i TCP",
+   "(lsof)",
+   "/bin/ps -axo pid=,ppid=,uid=,user=,stat=,%cpu=,rss=,etime=,lstart=,args=",
+   "/usr/bin/caffeinate -i -w 97805"
+  ],
+  "launch_agent_hashes": {
+   "com.ghost.leftover.plist": "efab0c8b60731908d0033ca353f7c7af72f32390be5d182263673bab265f438c",
+   "com.test.alpha.agent.plist": "3955f886f61ea23543782138d76ab0dd9a25bcadb5b5bb5f370493176b88de4c",
+   "com.test.bad.plist": "9c77be83ca7feeaef40e7afa99506f3ee701dead6bb2c34317116a6344c45fd7",
+   "com.test.orphan.agent.plist": "f22a0764938204961503e87c7287d9efe40bb20aa6c1fec5184db0c78ac5e7db"
+  }
+ },
+ "debug:REAL-01": {
+  "real_apps": 79,
+  "smart_selected": 2
+ },
+ "debug:SFTOOL-01": {
+  "ready_ms": 975.7018089294434,
+  "observed_children": [
+   "(codesign)",
+   "(lsof)",
+   "(networksetup)",
+   "(ps)",
+   "(route)",
+   "/bin/ps -axo pid=,ppid=,uid=,user=,stat=,%cpu=,rss=,etime=,lstart=,args=",
+   "/usr/bin/caffeinate -i -w 40527",
+   "/usr/sbin/lsof -nP -F pcnTt -i TCP",
+   "/usr/sbin/lsof -nP -F pcnTt -i UDP",
+   "<defunct>"
+  ]
+ },
+ "debug:STAB-01": {
+  "baseline": {
+   "rss_mb": 184.9,
+   "fds": 99
+  },
+  "timings_ms": {
+   "smart": 1845.8,
+   "disk30k": 4196.3,
+   "large": 1329.0,
+   "dupes": 2036.5,
+   "cancel": [
+    1143.3,
+    1116.7,
+    1107.9,
+    1143.6,
+    1101.5
+   ]
+  },
+  "resources": {
+   "rss_base_mb": 184.9,
+   "rss_mid_mb": 222.6,
+   "rss_after_relaunch_mb": 174.2,
+   "fd_base": 99,
+   "fd_mid": 110,
+   "children": []
+  }
+ },
+ "debug:UI-01": {
+  "english_chinese_candidates": [
+   [
+    "quarantine",
+    "目标内容已变化"
+   ],
+   [
+    "quarantine",
+    "目标目录内容已变化"
+   ]
+  ]
+ },
+ "debug:R7-CROSSMOD-DEBUG": {
+  "cross_module": {
+   "ready_ms": 717.4,
+   "visited": [
+    [
+     "线路",
+     135
+    ],
+    [
+     "供应商",
+     374
+    ],
+    [
+     "请求",
+     73
+    ],
+    [
+     "会话",
+     131
+    ],
+    [
+     "Agent 互调",
+     40
+    ],
+    [
+     "扩展",
+     90
+    ],
+    [
+     "网络",
+     240
+    ],
+    [
+     "客户端",
+     275
+    ],
+    [
+     "设置",
+     172
+    ]
+   ],
+   "nets": [
+    252,
+    586
+   ]
+  }
+ },
+ "debug:R7-MEM-01-DEBUG": {
+  "phase_cleanup_home": {
+   "t": 1.992,
+   "main_mb": 173.0,
+   "webkit_mb": 364.7
+  },
+  "phase_apps_loaded": {
+   "t": 7.892,
+   "main_mb": 183.5,
+   "webkit_mb": 329.6
+  },
+  "phase_apps_icons_settled": {
+   "t": 10.396,
+   "main_mb": 190.5,
+   "webkit_mb": 342.2
+  },
+  "phase_detail_repeated": {
+   "t": 17.749,
+   "main_mb": 191.2,
+   "webkit_mb": 378.7
+  },
+  "phase_refresh_3x": {
+   "t": 21.181,
+   "main_mb": 176.4,
+   "webkit_mb": 383.5
+  },
+  "phase_switch_10x": {
+   "t": 69.721,
+   "main_mb": 176.0,
+   "webkit_mb": 393.3
+  },
+  "memory_summary": {
+   "cold_ms": 566.5,
+   "idle_main_mb": 173.0,
+   "apps_initial_ms": 2944.1,
+   "refresh_ms": [
+    1165.9,
+    899.9,
+    918.9
+   ],
+   "main_peak_mb": 191.2,
+   "main_steady_mb": 175.9,
+   "main_end_mb": 176.0,
+   "webkit_new_peak_mb": 393.3,
+   "main_plus_webkit_peak_mb": 584.5,
+   "samples": 493
+  },
+  "samples": [
+   {
+    "t": 0.033,
+    "main_mb": 163.3,
+    "webkit_mb": 267.4
+   },
+   {
+    "t": 1.748,
+    "main_mb": 171.7,
+    "webkit_mb": 364.7
+   },
+   {
+    "t": 3.476,
+    "main_mb": 176.7,
+    "webkit_mb": 304.3
+   },
+   {
+    "t": 5.136,
+    "main_mb": 180.0,
+    "webkit_mb": 305.4
+   },
+   {
+    "t": 6.774,
+    "main_mb": 180.3,
+    "webkit_mb": 305.1
+   },
+   {
+    "t": 8.451,
+    "main_mb": 189.7,
+    "webkit_mb": 341.8
+   },
+   {
+    "t": 10.197,
+    "main_mb": 190.5,
+    "webkit_mb": 342.2
+   },
+   {
+    "t": 11.879,
+    "main_mb": 190.9,
+    "webkit_mb": 348.6
+   },
+   {
+    "t": 13.552,
+    "main_mb": 190.9,
+    "webkit_mb": 351.4
+   },
+   {
+    "t": 15.225,
+    "main_mb": 191.1,
+    "webkit_mb": 375.4
+   },
+   {
+    "t": 16.893,
+    "main_mb": 191.2,
+    "webkit_mb": 377.8
+   },
+   {
+    "t": 18.55,
+    "main_mb": 184.4,
+    "webkit_mb": 379.2
+   },
+   {
+    "t": 20.205,
+    "main_mb": 176.3,
+    "webkit_mb": 381.3
+   },
+   {
+    "t": 21.868,
+    "main_mb": 176.4,
+    "webkit_mb": 383.6
+   },
+   {
+    "t": 23.608,
+    "main_mb": 176.5,
+    "webkit_mb": 387.0
+   },
+   {
+    "t": 25.327,
+    "main_mb": 176.5,
+    "webkit_mb": 387.4
+   },
+   {
+    "t": 27.066,
+    "main_mb": 176.6,
+    "webkit_mb": 388.2
+   },
+   {
+    "t": 28.803,
+    "main_mb": 176.6,
+    "webkit_mb": 391.1
+   },
+   {
+    "t": 30.48,
+    "main_mb": 175.8,
+    "webkit_mb": 391.1
+   },
+   {
+    "t": 32.205,
+    "main_mb": 176.0,
+    "webkit_mb": 391.2
+   },
+   {
+    "t": 33.932,
+    "main_mb": 176.0,
+    "webkit_mb": 390.8
+   },
+   {
+    "t": 35.681,
+    "main_mb": 176.0,
+    "webkit_mb": 390.8
+   },
+   {
+    "t": 37.395,
+    "main_mb": 176.0,
+    "webkit_mb": 390.9
+   },
+   {
+    "t": 39.084,
+    "main_mb": 176.0,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 40.804,
+    "main_mb": 176.0,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 42.497,
+    "main_mb": 176.0,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 44.226,
+    "main_mb": 175.9,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 45.946,
+    "main_mb": 175.9,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 47.726,
+    "main_mb": 175.9,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 49.445,
+    "main_mb": 175.9,
+    "webkit_mb": 391.4
+   },
+   {
+    "t": 51.156,
+    "main_mb": 175.9,
+    "webkit_mb": 391.4
+   },
+   {
+    "t": 52.902,
+    "main_mb": 175.9,
+    "webkit_mb": 391.1
+   },
+   {
+    "t": 54.621,
+    "main_mb": 175.9,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 56.344,
+    "main_mb": 175.9,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 58.07,
+    "main_mb": 175.9,
+    "webkit_mb": 392.1
+   },
+   {
+    "t": 59.825,
+    "main_mb": 175.9,
+    "webkit_mb": 392.2
+   },
+   {
+    "t": 61.556,
+    "main_mb": 175.9,
+    "webkit_mb": 392.2
+   },
+   {
+    "t": 63.27,
+    "main_mb": 176.0,
+    "webkit_mb": 392.6
+   },
+   {
+    "t": 64.989,
+    "main_mb": 176.0,
+    "webkit_mb": 392.9
+   },
+   {
+    "t": 66.714,
+    "main_mb": 176.0,
+    "webkit_mb": 393.1
+   },
+   {
+    "t": 68.434,
+    "main_mb": 176.0,
+    "webkit_mb": 393.3
+   },
+   {
+    "t": 70.171,
+    "main_mb": 176.0,
+    "webkit_mb": 393.3
+   }
+  ]
+ },
+ "debug:R7-PERF-DEBUG-150000": {
+  "timings_ms": {
+   "disk_wall": 1285.2,
+   "disk_feedback_observed": 152.5,
+   "ax_dump_baseline": 39.9,
+   "disk_feedback_estimated_ui": 112.6,
+   "large_reuse": 301.2,
+   "dupes_reuse": 611.5,
+   "revisit": 104.3,
+   "cancel": 300.3,
+   "filter_observed": 96.7,
+   "filter_adjusted": 56.8,
+   "filter_typing": 128.1
+  },
+  "dataset": {
+   "files_requested": 150000,
+   "files_created": 150005,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252",
+   "mode": "debug"
+  },
+  "memory": {
+   "peak_main_mb": 198.2,
+   "peak_application_group_mb": 203.7,
+   "peak_new_webkit_mb": 406.7,
+   "peak_main_plus_webkit_mb": 600.3,
+   "baseline_main_mb": 170.3,
+   "end_main_mb": 190.5,
+   "samples": 363
+  }
+ },
+ "debug:R7-PERF-DEBUG-30000": {
+  "timings_ms": {
+   "disk_wall": 842.0,
+   "disk_feedback_observed": 149.7,
+   "ax_dump_baseline": 41.9,
+   "disk_feedback_estimated_ui": 107.8,
+   "large_reuse": 302.6,
+   "dupes_reuse": 604.0,
+   "revisit": 94.8,
+   "cancel": 543.3,
+   "filter_observed": 95.7,
+   "filter_adjusted": 53.8,
+   "filter_typing": 143.4
+  },
+  "dataset": {
+   "files_requested": 30000,
+   "files_created": 30005,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252",
+   "mode": "debug"
+  },
+  "memory": {
+   "peak_main_mb": 198.2,
+   "peak_application_group_mb": 203.6,
+   "peak_new_webkit_mb": 418.6,
+   "peak_main_plus_webkit_mb": 608.2,
+   "baseline_main_mb": 170.6,
+   "end_main_mb": 189.9,
+   "samples": 377
+  }
+ },
+ "debug:R7-PERF-DEBUG-500000": {
+  "timings_ms": {
+   "disk_wall": 3887.7,
+   "disk_feedback_observed": 151.9,
+   "ax_dump_baseline": 40.3,
+   "disk_feedback_estimated_ui": 111.6,
+   "large_reuse": 312.5,
+   "dupes_reuse": 777.9,
+   "revisit": 105.9,
+   "cancel": 227.5,
+   "filter_observed": 106.8,
+   "filter_adjusted": 66.5,
+   "filter_typing": 130.2
+  },
+  "dataset": {
+   "files_requested": 500000,
+   "files_created": 500105,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "082c83ff7e943c3d0c1dc2e214bdcc88b07742a32a11cbac675e498ddf6de252",
+   "mode": "debug"
+  },
+  "memory": {
+   "peak_main_mb": 200.2,
+   "peak_application_group_mb": 206.3,
+   "peak_new_webkit_mb": 418.4,
+   "peak_main_plus_webkit_mb": 608.5,
+   "baseline_main_mb": 171.4,
+   "end_main_mb": 190.0,
+   "samples": 380
+  }
+ },
+ "debug:R7-REAL-FULLDISK-DEBUG": {
+  "disk_coverage": {
+   "dirs": "806,707",
+   "files": "4,503,734",
+   "allocated": "621 GB",
+   "logical": "693 GB",
+   "skipped": "938",
+   "permission_denied": "937",
+   "user_excluded": "0",
+   "system_skipped": "1",
+   "cloud": "73,051",
+   "special": "0",
+   "volumes": "1 / 14",
+   "unknown": "62.8 GB",
+   "partial_reason": "部分原因：部分目录权限不足"
+  },
+  "disk_wall_ms": 106011.1,
+  "large_summary": {
+   "wall_ms": 1037.6,
+   "reused_snapshot": true,
+   "threshold": "跟随设置（100 MB）",
+   "selection_zero": true
+  },
+  "dupes_summary": {
+   "wall_ms": 434302.7,
+   "reused_snapshot": true,
+   "groups": "103",
+   "files": "重复文件",
+   "reclaimable": null,
+   "scanned_candidates": "1,922",
+   "hardlinks": "0",
+   "phases": [
+    "指纹",
+    "SHA-256",
+    "逐字节一致性确认"
+   ]
+  },
+  "memory": {
+   "cold_start_ms": 725.8,
+   "main_peak_mb": 759.7,
+   "main_end_mb": 698.7,
+   "webkit_new_peak_mb": 429.0,
+   "samples": 1089
+  },
+  "test_artifacts_cleaned": [
+   "<path>",
+   "<path>",
+   "<path>"
+  ]
+ },
+ "debug:R7-REFRESH-DEBUG": {
+  "refresh_metrics": {
+   "big_scan_s": 11.3,
+   "base_rss_mb": 188.9,
+   "peak_rss_mb": 189.0,
+   "delta_rss_mb": 0.1,
+   "cancel_ms": 537.7,
+   "node_cancel_ms": 570.0
+  }
+ },
+ "debug:R7-SCOPE-01": {},
+ "debug:R7-VISUAL-DEBUG": {
+  "visual_matrix": {
+   "pages_light_zh": 12,
+   "leaks": [],
+   "raw_zh": [],
+   "raw_en": [],
+   "overflows": {
+    "default": [],
+    "small": [],
+    "large": []
+   }
+  }
+ },
+ "debug:R23-CANCEL": {},
+ "debug:R23-ECO": {
+  "eco_state": {
+   "go_before": 65686293,
+   "go_after": 228
+  }
+ },
+ "debug:R23-REAL": {
+  "real_dev": {
+   "projects": 554,
+   "assets": 38,
+   "cleanable_bytes": 274470170624,
+   "scan_s": 133.4,
+   "streaming_seen": true,
+   "errors": {
+    "permissionDenied": 0,
+    "metadataFailed": 21,
+    "notFound": 0,
+    "other": 0
+   }
+  }
+ },
+ "debug:R23-RUST": {
+  "units_result": "清 理 结 果   清 理 结 果   全 部 完 成   已 完 成 对 象   1 5   已 清 理 文 件 计 入 空 间 （ 累 计 分 配 估 算 ）   1 5 . 3   M B   观 察 到 的 卷 可 用 空 间 变 化 （ 参 考 ）   + 1 3 . 9   M B   跳 过   0   ",
+  "hardlink_history": [
+   [
+    "Completed",
+    15,
+    663552
+   ]
+  ]
+ },
+ "debug:R23-SCALE": {
+  "e2e25": {
+   "plan_s": 6.27,
+   "exec_s": 15.0,
+   "items": 1710,
+   "freed": 3330338816,
+   "files_deleted": 59750
+  },
+  "e2e26": {
+   "plan_s": 4.42,
+   "files_before": 31855,
+   "files_after": 21002,
+   "hist_status": "Cancelled",
+   "completed": 596,
+   "total": 855
+  },
+  "e2e35": {
+   "scan_durations_ms": [
+    3114,
+    3165
+   ],
+   "plan_s": 2.4,
+   "history_before": 2,
+   "history_after": 3
+  }
+ },
+ "debug:R23-STATE": {},
+ "debug:R23-WT": {},
+ "release:CROSS-01": {},
+ "release:Q-01": {
+  "purged_count": 453,
+  "history_count": 19
+ },
+ "release:R3-01": {
+  "row_count": 78,
+  "alpha_path": "<path>",
+  "alpha_bundle_hash_before": "ccccb654478a190bc8b0c513ac49e340604a684f3fd08c0ac7ee6df16181087a"
+ },
+ "release:R3-02": {
+  "assoc_texts": [
+   "com.test.alpha",
+   "com.test.alpha",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "com.test.alpha",
+   "<path>",
+   "AlphaNotes",
+   "名称相似（弱证据）",
+   "<path>",
+   "仅名称相似，未找到归属证据（建议保留）",
+   "· 仅名称相似，未找到归属证据（建议保留）",
+   "com.test.alpha.agent.plist",
+   "<path>",
+   "· label=com.test.alpha.agent",
+   "com.test.alpha.plist",
+   "<path>",
+   "com.test.alpha.savedState",
+   "<path>",
+   "com.test.alpha",
+   "<path>"
+  ]
+ },
+ "release:R3-03": {
+  "summary_after_recheck": "已选 1 项 · 556 KB"
+ },
+ "release:R3-04": {
+  "gamma_official_reasons": [
+   "launch_daemon",
+   "login_items"
+  ]
+ },
+ "release:R3-05": {
+  "quarantine_entry_ids": [
+   "fe9ac8f3-09b1-44c3-86fd-282070542cef",
+   "4e8eb173-fd24-4bd7-b83d-3fe2cdc81822"
+  ],
+  "plan_id": "f9751ed6-2440-4dfb-8616-c993aa22fd80",
+  "alpha_hash_before": "ccccb654478a190bc8b0c513ac49e340604a684f3fd08c0ac7ee6df16181087a",
+  "cache_hash_before": "ffb240dcc910eace6c9f7fafe782880385b9c26c64aa90f8568243d5395347ab",
+  "preserve_hashes": {
+   "prefs": "819d3042b67ea07f26adc6c1e8c31268d6d83c3889548563cfd14a7ba45697ab",
+   "app_support": "1b1137ec347a4fab02a7a15c9cfcfcfebe4fa959210a0ddd2853a3faa5aff717",
+   "container": "4e9a8d3d336b3f9716213eb014ae95abe97ba1f2ed3a883765253b8631656aaf",
+   "app_scripts": "a8076d3d28d21e02012b20eaf7dbf75409a6277134439025f282e368e3305abf",
+   "launch_agent": "5a4c711b6932b4b4a26434ed36a5faa45ea9bd2ea2d43183b692fadd14a564f2",
+   "logs": "fad7a13d2e1e8c131829aa574e30175f1d0b0b40e919581cd52b60ce3d375f93",
+   "http": "4539cc1fbc3c22bb131672c62f20ff87f3f587ba2d3d4c5b161c271c98c07b38",
+   "webkit": "39c080da1146fced48615c5577196a128f716fdb0ff952a615c0707989574eb3",
+   "saved": "4ba69735ca53765ed6a709edb56c6ea236b7193a3b29a6b390c346f0f4340e4e"
+  }
+ },
+ "release:R3-06": {},
+ "release:R3-07": {},
+ "release:R3-08": {},
+ "release:R4-01": {
+  "default_count": 17,
+  "selected_bytes_text": [
+   "已选 17 项 · 将移入隔离区 200 KB（尚未释放）"
+  ]
+ },
+ "release:R4-02": {
+  "smart_plan_count": 17,
+  "smart_quarantined_bytes": 204800,
+  "browser_data_files_checked": 21
+ },
+ "release:R4-03": {
+  "default_running": 10,
+  "default_after_quit": 17
+ },
+ "release:R4-04": {
+  "trash_history": [
+   [
+    "trash_purge",
+    "Completed",
+    12288
+   ]
+  ]
+ },
+ "release:R5-DISK-01": {
+  "root_rows": {
+   "media": [
+    "media",
+    "1.05 MB",
+    "1.05 MB",
+    "35.3%",
+    "2"
+   ],
+   "many": [
+    "many",
+    "1000 KB",
+    "706 KB",
+    "32.7%",
+    "230"
+   ],
+   "apps": [
+    "apps",
+    "296 KB",
+    "293 KB",
+    "9.7%",
+    "1"
+   ],
+   "Caches": [
+    "Caches",
+    "248 KB",
+    "244 KB",
+    "8.1%",
+    "1"
+   ],
+   "docs": [
+    "docs",
+    "216 KB",
+    "215 KB",
+    "7.1%",
+    "2"
+   ],
+   "siblings": [
+    "siblings",
+    "100 KB",
+    "97.7 KB",
+    "3.3%",
+    "1"
+   ],
+   "logs": [
+    "logs",
+    "60.0 KB",
+    "58.6 KB",
+    "2.0%",
+    "1"
+   ],
+   "project": [
+    "project",
+    "44.0 KB",
+    "39.1 KB",
+    "1.4%",
+    "2"
+   ],
+   "deep": [
+    "deep",
+    "16.0 KB",
+    "14.6 KB",
+    "0.5%",
+    "1"
+   ],
+   "empty-dir": [
+    "empty-dir",
+    "0 B",
+    "0 B",
+    "0.0%",
+    "0"
+   ],
+   "locked-dir": [
+    "locked-dir",
+    "0 B",
+    "0 B",
+    "0.0%",
+    "0"
+   ]
+  }
+ },
+ "release:R5-DISK-02": {},
+ "release:R5-DUP-01": {
+  "notes_hash": "d27fe3c012c8ef70941e04176f46b638b174677f2de98b817f3b4f172d5c6743"
+ },
+ "release:R5-DUP-02": {
+  "moved": 432,
+  "remaining": 1068
+ },
+ "release:R5-LARGE-01": {
+  "album_restored_ok": true
+ },
+ "release:R5-LARGE-02": {},
+ "release:R6-01": {},
+ "release:R6-02": {
+  "front_before_settings": "frontmost pid=48165 name=MuxLayer bundle=com.mengmian.agentgate.cleanup-r7-acceptance",
+  "front_after_restore": "frontmost pid=48165 name=MuxLayer bundle=com.mengmian.agentgate.cleanup-r7-acceptance",
+  "children_observed": [
+   "<defunct>",
+   "/usr/bin/caffeinate -i -w 48165",
+   "/bin/ps -axo pid=,comm="
+  ],
+  "launch_agent_hashes": {
+   "com.ghost.leftover.plist": "efab0c8b60731908d0033ca353f7c7af72f32390be5d182263673bab265f438c",
+   "com.test.alpha.agent.plist": "5a4c711b6932b4b4a26434ed36a5faa45ea9bd2ea2d43183b692fadd14a564f2",
+   "com.test.bad.plist": "9c77be83ca7feeaef40e7afa99506f3ee701dead6bb2c34317116a6344c45fd7",
+   "com.test.orphan.agent.plist": "f22a0764938204961503e87c7287d9efe40bb20aa6c1fec5184db0c78ac5e7db"
+  }
+ },
+ "release:REAL-01": {
+  "real_apps": 79,
+  "smart_selected": 2
+ },
+ "release:SFTOOL-01": {
+  "ready_ms": 967.3128128051758,
+  "observed_children": [
+   "(codesign)",
+   "(lsof)",
+   "(networksetup)",
+   "(ps)",
+   "/usr/bin/caffeinate -i -w 78324",
+   "/usr/sbin/lsof -nP -F pcnTt -i TCP",
+   "/usr/sbin/lsof -nP -F pcnTt -i UDP",
+   "<defunct>"
+  ]
+ },
+ "release:STAB-01": {
+  "baseline": {
+   "rss_mb": 150.0,
+   "fds": 99
+  },
+  "timings_ms": {
+   "smart": 1932.1,
+   "disk30k": 4448.5,
+   "large": 1347.4,
+   "dupes": 2095.4,
+   "cancel": [
+    497.6,
+    797.3,
+    1126.1,
+    1215.6,
+    1253.1
+   ]
+  },
+  "resources": {
+   "rss_base_mb": 150.0,
+   "rss_mid_mb": 183.1,
+   "rss_after_relaunch_mb": 137.5,
+   "fd_base": 99,
+   "fd_mid": 109,
+   "children": []
+  }
+ },
+ "release:UI-01": {
+  "english_chinese_candidates": []
+ },
+ "release:R7-CROSSMOD-RELEASE": {
+  "cross_module": {
+   "ready_ms": 716.4,
+   "visited": [
+    [
+     "线路",
+     135
+    ],
+    [
+     "供应商",
+     374
+    ],
+    [
+     "请求",
+     73
+    ],
+    [
+     "会话",
+     131
+    ],
+    [
+     "Agent 互调",
+     40
+    ],
+    [
+     "扩展",
+     90
+    ],
+    [
+     "网络",
+     240
+    ],
+    [
+     "客户端",
+     275
+    ],
+    [
+     "设置",
+     172
+    ]
+   ],
+   "nets": [
+    252,
+    586
+   ]
+  }
+ },
+ "release:R7-MEM-01-RELEASE": {
+  "phase_cleanup_home": {
+   "t": 2.117,
+   "main_mb": 140.8,
+   "webkit_mb": 365.2
+  },
+  "phase_apps_loaded": {
+   "t": 8.993,
+   "main_mb": 156.4,
+   "webkit_mb": 336.6
+  },
+  "phase_apps_icons_settled": {
+   "t": 11.497,
+   "main_mb": 154.1,
+   "webkit_mb": 339.3
+  },
+  "phase_detail_repeated": {
+   "t": 19.049,
+   "main_mb": 151.8,
+   "webkit_mb": 377.2
+  },
+  "phase_refresh_3x": {
+   "t": 22.573,
+   "main_mb": 149.8,
+   "webkit_mb": 382.1
+  },
+  "phase_switch_10x": {
+   "t": 71.284,
+   "main_mb": 142.5,
+   "webkit_mb": 393.1
+  },
+  "memory_summary": {
+   "cold_ms": 660.4,
+   "idle_main_mb": 140.8,
+   "apps_initial_ms": 3865.2,
+   "refresh_ms": [
+    1183.3,
+    938.0,
+    936.9
+   ],
+   "main_peak_mb": 156.4,
+   "main_steady_mb": 142.5,
+   "main_end_mb": 142.5,
+   "webkit_new_peak_mb": 393.1,
+   "main_plus_webkit_peak_mb": 549.5,
+   "samples": 512
+  },
+  "samples": [
+   {
+    "t": 0.044,
+    "main_mb": 131.9,
+    "webkit_mb": 266.4
+   },
+   {
+    "t": 1.848,
+    "main_mb": 140.8,
+    "webkit_mb": 365.2
+   },
+   {
+    "t": 3.63,
+    "main_mb": 142.8,
+    "webkit_mb": 304.7
+   },
+   {
+    "t": 5.437,
+    "main_mb": 145.0,
+    "webkit_mb": 305.6
+   },
+   {
+    "t": 7.18,
+    "main_mb": 145.3,
+    "webkit_mb": 305.3
+   },
+   {
+    "t": 8.956,
+    "main_mb": 156.4,
+    "webkit_mb": 336.6
+   },
+   {
+    "t": 10.648,
+    "main_mb": 154.1,
+    "webkit_mb": 339.3
+   },
+   {
+    "t": 12.331,
+    "main_mb": 154.6,
+    "webkit_mb": 344.1
+   },
+   {
+    "t": 14.018,
+    "main_mb": 154.8,
+    "webkit_mb": 347.8
+   },
+   {
+    "t": 15.703,
+    "main_mb": 154.8,
+    "webkit_mb": 373.2
+   },
+   {
+    "t": 17.367,
+    "main_mb": 154.8,
+    "webkit_mb": 374.9
+   },
+   {
+    "t": 19.039,
+    "main_mb": 151.8,
+    "webkit_mb": 377.2
+   },
+   {
+    "t": 20.722,
+    "main_mb": 149.6,
+    "webkit_mb": 378.7
+   },
+   {
+    "t": 22.407,
+    "main_mb": 149.8,
+    "webkit_mb": 382.1
+   },
+   {
+    "t": 24.08,
+    "main_mb": 149.8,
+    "webkit_mb": 382.3
+   },
+   {
+    "t": 25.745,
+    "main_mb": 150.0,
+    "webkit_mb": 385.4
+   },
+   {
+    "t": 27.428,
+    "main_mb": 150.0,
+    "webkit_mb": 386.5
+   },
+   {
+    "t": 29.091,
+    "main_mb": 150.3,
+    "webkit_mb": 385.9
+   },
+   {
+    "t": 30.78,
+    "main_mb": 142.3,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 32.458,
+    "main_mb": 142.3,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 34.127,
+    "main_mb": 142.3,
+    "webkit_mb": 391.2
+   },
+   {
+    "t": 35.787,
+    "main_mb": 142.3,
+    "webkit_mb": 391.0
+   },
+   {
+    "t": 37.449,
+    "main_mb": 142.3,
+    "webkit_mb": 391.1
+   },
+   {
+    "t": 39.105,
+    "main_mb": 142.3,
+    "webkit_mb": 391.2
+   },
+   {
+    "t": 40.757,
+    "main_mb": 142.3,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 42.412,
+    "main_mb": 142.3,
+    "webkit_mb": 391.4
+   },
+   {
+    "t": 44.083,
+    "main_mb": 142.3,
+    "webkit_mb": 391.0
+   },
+   {
+    "t": 45.734,
+    "main_mb": 142.2,
+    "webkit_mb": 391.2
+   },
+   {
+    "t": 47.394,
+    "main_mb": 142.2,
+    "webkit_mb": 391.2
+   },
+   {
+    "t": 49.051,
+    "main_mb": 142.2,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 50.726,
+    "main_mb": 142.4,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 52.392,
+    "main_mb": 142.4,
+    "webkit_mb": 391.6
+   },
+   {
+    "t": 54.052,
+    "main_mb": 142.4,
+    "webkit_mb": 391.3
+   },
+   {
+    "t": 55.723,
+    "main_mb": 142.4,
+    "webkit_mb": 391.4
+   },
+   {
+    "t": 57.401,
+    "main_mb": 142.4,
+    "webkit_mb": 391.5
+   },
+   {
+    "t": 59.08,
+    "main_mb": 142.4,
+    "webkit_mb": 392.1
+   },
+   {
+    "t": 60.748,
+    "main_mb": 142.4,
+    "webkit_mb": 392.2
+   },
+   {
+    "t": 62.423,
+    "main_mb": 142.5,
+    "webkit_mb": 392.2
+   },
+   {
+    "t": 64.087,
+    "main_mb": 142.5,
+    "webkit_mb": 392.0
+   },
+   {
+    "t": 65.746,
+    "main_mb": 142.5,
+    "webkit_mb": 392.5
+   },
+   {
+    "t": 67.399,
+    "main_mb": 142.5,
+    "webkit_mb": 392.8
+   },
+   {
+    "t": 69.055,
+    "main_mb": 142.5,
+    "webkit_mb": 392.7
+   },
+   {
+    "t": 70.716,
+    "main_mb": 142.5,
+    "webkit_mb": 393.1
+   }
+  ]
+ },
+ "release:R7-PERF-RELEASE-150000": {
+  "timings_ms": {
+   "disk_wall": 1242.9,
+   "disk_feedback_observed": 182.3,
+   "ax_dump_baseline": 46.8,
+   "disk_feedback_estimated_ui": 135.5,
+   "large_reuse": 333.1,
+   "dupes_reuse": 392.3,
+   "revisit": 109.4,
+   "cancel": 379.4,
+   "filter_observed": 115.7,
+   "filter_adjusted": 68.9,
+   "filter_typing": 133.8
+  },
+  "dataset": {
+   "files_requested": 150000,
+   "files_created": 150005,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
+   "mode": "release"
+  },
+  "memory": {
+   "peak_main_mb": 163.9,
+   "peak_application_group_mb": 170.5,
+   "peak_new_webkit_mb": 425.4,
+   "peak_main_plus_webkit_mb": 589.3,
+   "baseline_main_mb": 133.5,
+   "end_main_mb": 163.9,
+   "samples": 380
+  }
+ },
+ "release:R7-PERF-RELEASE-30000": {
+  "timings_ms": {
+   "disk_wall": 893.3,
+   "disk_feedback_observed": 170.5,
+   "ax_dump_baseline": 47.3,
+   "disk_feedback_estimated_ui": 123.2,
+   "large_reuse": 318.9,
+   "dupes_reuse": 404.9,
+   "revisit": 117.9,
+   "cancel": 770.3,
+   "filter_observed": 117.3,
+   "filter_adjusted": 70.0,
+   "filter_typing": 151.5
+  },
+  "dataset": {
+   "files_requested": 30000,
+   "files_created": 30005,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
+   "mode": "release"
+  },
+  "memory": {
+   "peak_main_mb": 163.5,
+   "peak_application_group_mb": 168.4,
+   "peak_new_webkit_mb": 417.3,
+   "peak_main_plus_webkit_mb": 578.9,
+   "baseline_main_mb": 132.2,
+   "end_main_mb": 161.6,
+   "samples": 398
+  }
+ },
+ "release:R7-PERF-RELEASE-500000": {
+  "timings_ms": {
+   "disk_wall": 3476.2,
+   "disk_feedback_observed": 173.4,
+   "ax_dump_baseline": 47.3,
+   "disk_feedback_estimated_ui": 126.2,
+   "large_reuse": 333.9,
+   "dupes_reuse": 489.9,
+   "revisit": 119.0,
+   "cancel": 241.8,
+   "filter_observed": 103.4,
+   "filter_adjusted": 56.1,
+   "filter_typing": 133.7
+  },
+  "dataset": {
+   "files_requested": 500000,
+   "files_created": 500105,
+   "snapshot_scale_files": 300
+  },
+  "binary": {
+   "path": "<path>",
+   "sha256": "22b4b6a456bebc6b1c1e22c1375faab2ca24bd678840f837d0c6c68e914bfbdf",
+   "mode": "release"
+  },
+  "memory": {
+   "peak_main_mb": 167.2,
+   "peak_application_group_mb": 173.6,
+   "peak_new_webkit_mb": 418.7,
+   "peak_main_plus_webkit_mb": 579.9,
+   "baseline_main_mb": 137.0,
+   "end_main_mb": 161.2,
+   "samples": 389
+  }
+ },
+ "release:R7-REAL-FULLDISK-RELEASE": {
+  "disk_coverage": {
+   "dirs": "817,934",
+   "files": "4,592,304",
+   "allocated": "766 GB",
+   "logical": "838 GB",
+   "skipped": "940",
+   "permission_denied": "937",
+   "user_excluded": "0",
+   "system_skipped": "1",
+   "cloud": "73,051",
+   "special": "2",
+   "volumes": "1 / 14",
+   "unknown": "61.7 GB",
+   "partial_reason": "部分原因：部分目录权限不足"
+  },
+  "disk_wall_ms": 108074.0,
+  "large_summary": {
+   "wall_ms": 1063.7,
+   "reused_snapshot": true,
+   "threshold": "跟随设置（100 MB）",
+   "selection_zero": true
+  },
+  "dupes_summary": {
+   "wall_ms": 23695.2,
+   "reused_snapshot": true,
+   "groups": "104",
+   "files": "重复文件",
+   "reclaimable": null,
+   "scanned_candidates": "1,924",
+   "hardlinks": "0",
+   "phases": [
+    "指纹",
+    "SHA-256",
+    "逐字节一致性确认"
+   ]
+  },
+  "memory": {
+   "cold_start_ms": 751.4,
+   "main_peak_mb": 779.7,
+   "main_end_mb": 607.1,
+   "webkit_new_peak_mb": 418.0,
+   "samples": 331
+  },
+  "test_artifacts_cleaned": [
+   "<path>",
+   "<path>",
+   "<path>"
+  ]
+ },
+ "release:R7-REFRESH-RELEASE": {
+  "refresh_metrics": {
+   "big_scan_s": 11.34,
+   "base_rss_mb": 161.8,
+   "peak_rss_mb": 161.9,
+   "delta_rss_mb": 0.1,
+   "cancel_ms": 559.0,
+   "node_cancel_ms": 591.1
+  }
+ },
+ "release:R7-SCOPE-01": {},
+ "release:R7-VISUAL-RELEASE": {
+  "visual_matrix": {
+   "pages_light_zh": 12,
+   "leaks": [],
+   "raw_zh": [],
+   "raw_en": [],
+   "overflows": {
+    "default": [],
+    "small": [],
+    "large": []
+   }
+  }
+ },
+ "release:R23-CANCEL": {},
+ "release:R23-ECO": {
+  "eco_state": {
+   "go_before": 65686285,
+   "go_after": 228
+  }
+ },
+ "release:R23-REAL": {
+  "real_dev": {
+   "projects": 568,
+   "assets": 36,
+   "cleanable_bytes": 338402172928,
+   "scan_s": 87.0,
+   "streaming_seen": true,
+   "errors": {
+    "permissionDenied": 0,
+    "metadataFailed": 21,
+    "notFound": 0,
+    "other": 0
+   }
+  }
+ },
+ "release:R23-RUST": {
+  "units_result": "清 理 结 果   清 理 结 果   全 部 完 成   已 完 成 对 象   1 5   已 清 理 文 件 计 入 空 间 （ 累 计 分 配 估 算 ）   1 5 . 3   M B   观 察 到 的 卷 可 用 空 间 变 化 （ 参 考 ）   + 1 4 . 0   M B   跳 过   0   ",
+  "hardlink_history": [
+   [
+    "Completed",
+    15,
+    663552
+   ]
+  ]
+ },
+ "release:R23-SCALE": {
+  "e2e25": {
+   "plan_s": 6.58,
+   "exec_s": 19.37,
+   "items": 1710,
+   "freed": 3373531136,
+   "files_deleted": 60320
+  },
+  "e2e26": {
+   "plan_s": 4.6,
+   "files_before": 31852,
+   "files_after": 22130,
+   "hist_status": "Cancelled",
+   "completed": 553,
+   "total": 855
+  },
+  "e2e35": {
+   "scan_durations_ms": [
+    2972,
+    2900
+   ],
+   "plan_s": 2.5,
+   "history_before": 2,
+   "history_after": 3
+  }
+ },
+ "release:R23-STATE": {},
+ "release:R23-WT": {}
+}

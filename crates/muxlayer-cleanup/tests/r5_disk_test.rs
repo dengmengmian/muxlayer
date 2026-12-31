@@ -223,19 +223,30 @@ fn refresh_subtree_updates_ancestors_and_removes_old_nodes() {
     assert_eq!(refreshed.node.name, "sub");
     assert!(refreshed.node.allocated_bytes >= 60_000);
     assert!(snap.refreshed_at_ms.is_some());
+    // Removed slots are compacted: no tombstoned nodes remain and stale ids
+    // never resolve to the old subtree (they are gone or reused by live nodes).
+    assert!(snap.nodes.iter().all(|n| !n.removed));
+    assert!(snap.nodes.iter().all(|n| n.name != "nested"));
+    let old_nested_view = disk_node_view(&snap, old_nested);
     assert!(
-        disk_node_view(&snap, old_nested).is_none(),
+        old_nested_view
+            .as_ref()
+            .map(|v| v.name != "nested")
+            .unwrap_or(true),
         "old child unlinked"
     );
-    assert!(
-        disk_node_view(&snap, sub_id).is_none(),
-        "old sub root replaced"
-    );
-    assert!(snap.nodes.iter().any(|n| n.name == "sub" && !n.removed));
+    assert!(snap.nodes.iter().any(|n| n.name == "sub"));
+    let nodes_after_first = snap.nodes.len();
     assert!(snap
         .nodes
         .iter()
         .any(|n| n.name == "new-big.bin" || n.name == "sub"));
+    // A second refresh compacts again instead of accumulating tombstones.
+    let new_sub_id2 =
+        refresh_disk_subtree(&mut snap, new_sub_id, &|| false, &noop_progress).unwrap();
+    assert_eq!(snap.nodes.len(), nodes_after_first);
+    assert!(disk_children(&snap, new_sub_id2, 0, 50, "size").is_some());
+    let _ = sub_id;
     // Root totals changed by the delta: +50_000 - 4_000 (file counts too).
     let new_root = disk_node_view(&snap, 0).unwrap();
     assert!(
@@ -348,13 +359,15 @@ fn refresh_root_node_updates_snapshot_root_id_and_stays_reachable() {
     let old_root = snap.root_id;
     write(&root.join("nested/new.bin"), &vec![3u8; 20_000]);
     let new_root = refresh_disk_subtree(&mut snap, old_root, &|| false, &noop_progress).unwrap();
-    assert_ne!(new_root, old_root);
+    assert_eq!(
+        new_root, old_root,
+        "compaction keeps the sole root slot stable"
+    );
     assert_eq!(snap.root_id, new_root, "root_id must follow refreshed root");
     let view = disk_children(&snap, new_root, 0, 50, "size").expect("new root reachable");
     assert_eq!(view.node.path, snap.meta().root);
     assert!(view.node.allocated_bytes >= 32_000);
-    assert!(
-        disk_node_view(&snap, old_root).is_none(),
-        "old root node was replaced"
-    );
+    assert!(snap.nodes.iter().all(|n| !n.removed));
+    assert_eq!(snap.total_files, 3);
+    assert!(snap.total_allocated_bytes >= 32_000);
 }

@@ -5,12 +5,34 @@ import type {
   DiskNodeResponse,
   DiskStateView,
   DupRemovalRequest,
+  IncrementalRefreshResult,
   DupesView,
   LargeQuery,
   LargeView,
+  ScanScope,
+  ScopeInfoView,
+  VolumeView,
 } from "@/types/cleanupR3";
 
+const DEFAULT_SCOPE: ScanScope = {
+  kind: "entireMac",
+  volumes: [],
+  directories: [],
+  exclusions: [],
+};
+
 interface DiskState {
+  scanScope: ScanScope;
+  scopeInfo: ScopeInfoView | null;
+  scopeVolumes: VolumeView[];
+  scopeLoaded: boolean;
+  scopeLoading: boolean;
+  scopeError: string | null;
+  loadScope(): Promise<void>;
+  setScopeDraft(scope: ScanScope): void;
+  saveScope(scope: ScanScope): Promise<boolean>;
+  loadScopeVolumes(): Promise<void>;
+
   disk: DiskStateView | null;
   diskLoading: boolean;
   diskError: string | null;
@@ -21,9 +43,13 @@ interface DiskState {
   diskViewMode: "treemap" | "list";
   diskSelectedPath: string | null;
   diskScanning: boolean;
+  diskRefreshing: boolean;
+  scopeRefreshing: boolean;
+  scopeRefreshError: string | null;
+  scopeRefreshResult: IncrementalRefreshResult | null;
 
   loadDiskState(): Promise<void>;
-  startDiskScan(root: string | null): Promise<void>;
+  startDiskScan(root: string | null, scope?: ScanScope): Promise<void>;
   cancelDiskScan(): Promise<void>;
   loadDiskNode(nodeId: number | null, append?: boolean): Promise<void>;
   loadMoreDiskChildren(): Promise<void>;
@@ -31,6 +57,9 @@ interface DiskState {
   setDiskViewMode(mode: "treemap" | "list"): void;
   setDiskSelectedPath(path: string | null): void;
   refreshDiskNode(nodeId: number, sort?: string): Promise<void>;
+  cancelDiskRefresh(): Promise<void>;
+  incrementalRefreshScope(): Promise<void>;
+  cancelScopeIncrementalRefresh(): Promise<void>;
 
   large: LargeView | null;
   largeLoading: boolean;
@@ -47,7 +76,7 @@ interface DiskState {
   addLargeRoot(path: string): void;
   removeLargeRoot(path: string): void;
   clearLargeRoots(): void;
-  startLargeScan(minSizeMb: number | null): Promise<void>;
+  startLargeScan(minSizeMb: number | null, scope?: ScanScope): Promise<void>;
   cancelLargeScan(): Promise<void>;
   setLargeQuery(patch: Partial<LargeQuery>): Promise<void>;
   toggleLarge(id: string, checked: boolean): void;
@@ -72,7 +101,7 @@ interface DiskState {
   addDupesRoot(path: string): void;
   removeDupesRoot(path: string): void;
   clearDupesRoots(): void;
-  startDupesScan(minSizeMb: number | null): Promise<void>;
+  startDupesScan(minSizeMb: number | null, scope?: ScanScope): Promise<void>;
   cancelDupesScan(): Promise<void>;
   setDupesQuery(query: string): void;
   setDupesKeep(groupId: string, path: string): void;
@@ -97,12 +126,104 @@ function stopTimer(t: ReturnType<typeof setTimeout> | null) {
 }
 
 export const useCleanupDisk = create<DiskState>((set, get) => ({
+  scanScope: DEFAULT_SCOPE,
+  scopeInfo: null,
+  scopeVolumes: [],
+  scopeLoaded: false,
+  scopeLoading: false,
+  scopeError: null,
+
+  async loadScope() {
+    if (get().scopeLoading) return;
+    set({ scopeLoading: true, scopeError: null });
+    try {
+      const info = await cleanupR3Api.scopeGet();
+      set({
+        scanScope: info.scope,
+        scopeInfo: info,
+        scopeLoaded: true,
+        scopeLoading: false,
+      });
+      // Load volume list in background (small, read-only mount table).
+      void get().loadScopeVolumes();
+    } catch (e) {
+      set({
+        scopeError: appErrorText(e),
+        scopeLoaded: true,
+        scopeLoading: false,
+        scanScope: DEFAULT_SCOPE,
+      });
+    }
+  },
+
+  setScopeDraft(scope) {
+    set({ scanScope: scope, scopeError: null });
+  },
+
+  async saveScope(scope) {
+    set({ scopeLoading: true, scopeError: null });
+    try {
+      const info = await cleanupR3Api.scopeSet(scope);
+      const prev = get();
+      set({
+        scanScope: info.scope,
+        scopeInfo: info,
+        scopeLoaded: true,
+        scopeLoading: false,
+        // Scope changed: loaded disk tree/large/dupes results belong to the
+        // previous scope and must not stay usable as if they matched.
+        disk: null,
+        diskNode: null,
+        diskSelectedPath: null,
+        diskError: null,
+        diskNodeError: null,
+        scopeRefreshResult: null,
+        scopeRefreshError: null,
+        large: prev.large
+          ? {
+              ...prev.large,
+              stale: true,
+              job: { ...prev.large.job, stale: true },
+            }
+          : null,
+        dupes: prev.dupes
+          ? {
+              ...prev.dupes,
+              stale: true,
+              job: { ...prev.dupes.job, stale: true },
+            }
+          : null,
+        largeSelected: new Set<string>(),
+        largeSelectedSizes: new Map<string, number>(),
+        largeSelectedBytes: 0,
+        dupesSelected: new Set<string>(),
+      });
+      return true;
+    } catch (e) {
+      set({ scopeError: appErrorText(e), scopeLoading: false });
+      return false;
+    }
+  },
+
+  async loadScopeVolumes() {
+    try {
+      const vols = await cleanupR3Api.scopeVolumes();
+      set({ scopeVolumes: vols });
+    } catch {
+      // Volume list is auxiliary; resolution errors surface on scan/scope set.
+    }
+  },
+
   disk: null,
   diskLoading: false,
   diskError: null,
   diskNode: null,
   diskNodeLoading: false,
   diskNodeError: null,
+  diskRefreshing: false,
+  scopeRefreshing: false,
+  scopeRefreshError: null,
+  scopeRefreshResult: null,
   diskSort: "size",
   diskViewMode: "treemap",
   diskSelectedPath: null,
@@ -121,22 +242,25 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     }
   },
 
-  async startDiskScan(root) {
+  async startDiskScan(root, scope) {
     stopTimer(diskPollTimer);
+    const chosen = scope ?? get().scanScope;
     set({
       diskError: null,
       diskScanning: true,
       diskNode: null,
       diskSelectedPath: null,
+      scopeRefreshResult: null,
+      scopeRefreshError: null,
     });
     try {
-      await cleanupR3Api.diskScanStart(root);
+      await cleanupR3Api.diskScanStart(root, JSON.stringify(chosen));
       const poll = async () => {
         try {
           const state = await cleanupR3Api.diskState();
           set({ disk: state });
           if (state.job.state === "running") {
-            diskPollTimer = setTimeout(() => void poll(), 300);
+            diskPollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ diskScanning: false });
             if (state.meta) {
@@ -149,7 +273,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ diskScanning: false, diskError: appErrorText(e) });
         }
       };
-      diskPollTimer = setTimeout(() => void poll(), 250);
+      diskPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ diskScanning: false, diskError: appErrorText(e) });
     }
@@ -221,16 +345,64 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
   },
 
   async refreshDiskNode(nodeId, sort) {
-    set({ diskNodeLoading: true, diskNodeError: null });
+    if (get().diskRefreshing) return;
+    set({
+      diskRefreshing: true,
+      diskNodeLoading: true,
+      diskNodeError: null,
+    });
     try {
       const res = await cleanupR3Api.diskRefresh(nodeId, sort ?? "size");
-      set({ diskNode: res, diskNodeLoading: false });
-      const disk = await cleanupR3Api.diskState();
-      set({ disk });
-    } catch (e) {
-      set({ diskNodeError: appErrorText(e), diskNodeLoading: false });
+      set({ diskNode: res, diskNodeLoading: false, diskRefreshing: false });
       const disk = await cleanupR3Api.diskState().catch(() => null);
       if (disk) set({ disk });
+    } catch (e) {
+      set({
+        diskNodeError: appErrorText(e),
+        diskNodeLoading: false,
+        diskRefreshing: false,
+      });
+      const disk = await cleanupR3Api.diskState().catch(() => null);
+      if (disk) set({ disk });
+    }
+  },
+
+  async cancelDiskRefresh() {
+    try {
+      await cleanupR3Api.diskRefreshCancel();
+    } catch {
+      // Backend observes the cancel flag and returns REFRESH_CANCELLED.
+    }
+  },
+
+  async incrementalRefreshScope() {
+    if (get().scopeRefreshing) return;
+    set({
+      scopeRefreshing: true,
+      scopeRefreshError: null,
+      scopeRefreshResult: null,
+    });
+    try {
+      const res = await cleanupR3Api.scopeIncrementalRefresh();
+      set({
+        scopeRefreshing: false,
+        scopeRefreshResult: res,
+        scopeRefreshError: null,
+      });
+      const disk = await cleanupR3Api.diskState().catch(() => null);
+      if (disk) set({ disk });
+      if (get().large) await get().loadLargeView();
+      if (get().dupes) await get().loadDupesView();
+    } catch (e) {
+      set({ scopeRefreshing: false, scopeRefreshError: appErrorText(e) });
+    }
+  },
+
+  async cancelScopeIncrementalRefresh() {
+    try {
+      await cleanupR3Api.scopeIncrementalRefreshCancel();
+    } catch {
+      // Backend returns REFRESH_CANCELLED after the flag is observed.
     }
   },
 
@@ -276,13 +448,9 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     set({ largeRoots: [] });
   },
 
-  async startLargeScan(minSizeMb) {
+  async startLargeScan(minSizeMb, scope) {
     stopTimer(largePollTimer);
-    const roots = get().largeRoots;
-    if (roots.length === 0) {
-      set({ largeError: "请先添加要扫描的目录" });
-      return;
-    }
+    const chosen = scope ?? get().scanScope;
     set({
       largeError: null,
       largeScanning: true,
@@ -290,14 +458,14 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       largeSelectedBytes: 0,
     });
     try {
-      await cleanupR3Api.largeScanStart(roots, minSizeMb);
+      await cleanupR3Api.largeScanStart([], minSizeMb, JSON.stringify(chosen));
       const poll = async () => {
         try {
           const status = await cleanupR3Api.largeStatus();
           if (status.state === "running") {
             const cur = get().large;
             if (cur) set({ large: { ...cur, job: status } });
-            largePollTimer = setTimeout(() => void poll(), 300);
+            largePollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ largeScanning: false });
             if (status.state === "failed" && status.message) {
@@ -309,7 +477,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ largeScanning: false, largeError: appErrorText(e) });
         }
       };
-      largePollTimer = setTimeout(() => void poll(), 250);
+      largePollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ largeScanning: false, largeError: appErrorText(e) });
     }
@@ -466,13 +634,9 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     set({ dupesRoots: [] });
   },
 
-  async startDupesScan(minSizeMb) {
+  async startDupesScan(minSizeMb, scope) {
     stopTimer(dupesPollTimer);
-    const roots = get().dupesRoots;
-    if (roots.length === 0) {
-      set({ dupesError: "请先添加要扫描的目录" });
-      return;
-    }
+    const chosen = scope ?? get().scanScope;
     set({
       dupesError: null,
       dupesScanning: true,
@@ -481,14 +645,14 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       dupesOffset: 0,
     });
     try {
-      await cleanupR3Api.dupesScanStart(roots, minSizeMb);
+      await cleanupR3Api.dupesScanStart([], minSizeMb, JSON.stringify(chosen));
       const poll = async () => {
         try {
           const status = await cleanupR3Api.dupesStatus();
           if (status.state === "running") {
             const cur = get().dupes;
             if (cur) set({ dupes: { ...cur, job: status } });
-            dupesPollTimer = setTimeout(() => void poll(), 300);
+            dupesPollTimer = setTimeout(() => void poll(), 150);
           } else {
             set({ dupesScanning: false });
             if (status.state === "failed" && status.message) {
@@ -500,7 +664,7 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
           set({ dupesScanning: false, dupesError: appErrorText(e) });
         }
       };
-      dupesPollTimer = setTimeout(() => void poll(), 250);
+      dupesPollTimer = setTimeout(() => void poll(), 100);
     } catch (e) {
       set({ dupesScanning: false, dupesError: appErrorText(e) });
     }

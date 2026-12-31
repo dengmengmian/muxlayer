@@ -334,19 +334,49 @@ pub fn parse_codesign_dv(text: &str) -> SignatureInfo {
     info
 }
 
+fn cache_key(path: &Path) -> (String, i64, u64) {
+    use crate::fsmeta::MetaExt;
+    let meta = fs::symlink_metadata(path).ok();
+    (
+        path.to_string_lossy().into_owned(),
+        meta.as_ref().map(meta_mtime_ms).unwrap_or(0),
+        meta.as_ref().map(|m| m.ino()).unwrap_or(0),
+    )
+}
+
+#[allow(clippy::type_complexity)]
 fn probe_signature(home: &Path, bundle_path: &Path) -> SignatureInfo {
-    let Some(out) = run_tool(
-        home,
-        "/usr/bin/codesign",
-        &["-dv", "--verbose=4", &bundle_path.to_string_lossy()],
-        4000,
-    ) else {
-        return SignatureInfo::default();
-    };
-    let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
-    let mut info = parse_codesign_dv(&combined);
-    if info.signed.is_none() && out.ok() {
-        info.signed = Some(true);
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64, u64), SignatureInfo>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = cache_key(bundle_path);
+    if let Ok(g) = cache.lock() {
+        if let Some(v) = g.get(&key) {
+            return v.clone();
+        }
+    }
+    let info = (|| {
+        let Some(out) = run_tool(
+            home,
+            "/usr/bin/codesign",
+            &["-dv", "--verbose=4", &bundle_path.to_string_lossy()],
+            4000,
+        ) else {
+            return SignatureInfo::default();
+        };
+        let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
+        let mut info = parse_codesign_dv(&combined);
+        if info.signed.is_none() && out.ok() {
+            info.signed = Some(true);
+        }
+        info
+    })();
+    if let Ok(mut g) = cache.lock() {
+        if g.len() >= 512 {
+            g.clear();
+        }
+        g.insert(key, info.clone());
     }
     info
 }
@@ -359,40 +389,60 @@ pub enum EntitlementsProbe {
 }
 
 /// Read `com.apple.security.application-groups` for an application bundle.
+#[allow(clippy::type_complexity)]
 pub fn probe_app_groups(home: &Path, bundle_path: &Path) -> EntitlementsProbe {
-    let Some(out) = run_tool(
-        home,
-        "/usr/bin/codesign",
-        &[
-            "-d",
-            "--entitlements",
-            "-",
-            "--xml",
-            &bundle_path.to_string_lossy(),
-        ],
-        4000,
-    ) else {
-        return EntitlementsProbe::Unknown;
-    };
-    let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
-    if combined.contains("not signed at all") {
-        return EntitlementsProbe::NotSigned;
-    }
-    let Some(start) = combined.find("<?xml") else {
-        return EntitlementsProbe::Unknown;
-    };
-    let xml = &combined[start..];
-    match crate::plist_min::parse_plist(xml.as_bytes()) {
-        Ok(v) => {
-            let groups = v
-                .get_strings("com.apple.security.application-groups")
-                .into_iter()
-                .filter(|g| g.starts_with("group.") && is_reverse_dns(g))
-                .collect();
-            EntitlementsProbe::Groups(groups)
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64, u64), EntitlementsProbe>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = cache_key(bundle_path);
+    if let Ok(g) = cache.lock() {
+        if let Some(v) = g.get(&key) {
+            return v.clone();
         }
-        Err(_) => EntitlementsProbe::Unknown,
     }
+    let probe = (|| {
+        let Some(out) = run_tool(
+            home,
+            "/usr/bin/codesign",
+            &[
+                "-d",
+                "--entitlements",
+                "-",
+                "--xml",
+                &bundle_path.to_string_lossy(),
+            ],
+            4000,
+        ) else {
+            return EntitlementsProbe::Unknown;
+        };
+        let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
+        if combined.contains("not signed at all") {
+            return EntitlementsProbe::NotSigned;
+        }
+        let Some(start) = combined.find("<?xml") else {
+            return EntitlementsProbe::Unknown;
+        };
+        let xml = &combined[start..];
+        match crate::plist_min::parse_plist(xml.as_bytes()) {
+            Ok(v) => {
+                let groups = v
+                    .get_strings("com.apple.security.application-groups")
+                    .into_iter()
+                    .filter(|g| g.starts_with("group.") && is_reverse_dns(g))
+                    .collect();
+                EntitlementsProbe::Groups(groups)
+            }
+            Err(_) => EntitlementsProbe::Unknown,
+        }
+    })();
+    if let Ok(mut g) = cache.lock() {
+        if g.len() >= 512 {
+            g.clear();
+        }
+        g.insert(key, probe.clone());
+    }
+    probe
 }
 
 /// Collect application-group claims for every installed app that has a
@@ -400,14 +450,21 @@ pub fn probe_app_groups(home: &Path, bundle_path: &Path) -> EntitlementsProbe {
 pub fn collect_group_claims(home: &Path, apps: &[AppInfo]) -> (HashMap<String, Vec<String>>, bool) {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     let mut complete = true;
-    for app in apps {
+    let targets: Vec<&AppInfo> = apps
+        .iter()
+        .filter(|a| !a.is_system && a.bundle_id.is_some())
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 10))
+        .unwrap_or(8);
+    let probes = parallel_map(&targets, workers, |app| {
+        probe_app_groups(home, Path::new(&app.path))
+    });
+    for (app, probe) in targets.iter().zip(probes) {
         let Some(bid) = app.bundle_id.as_deref() else {
             continue;
         };
-        if app.is_system {
-            continue;
-        }
-        match probe_app_groups(home, Path::new(&app.path)) {
+        match probe {
             EntitlementsProbe::Groups(groups) => {
                 for g in groups {
                     let entry = map.entry(g).or_default();
@@ -417,9 +474,7 @@ pub fn collect_group_claims(home: &Path, apps: &[AppInfo]) -> (HashMap<String, V
                 }
             }
             EntitlementsProbe::NotSigned => {}
-            EntitlementsProbe::Unknown => {
-                complete = false;
-            }
+            EntitlementsProbe::Unknown => complete = false,
         }
     }
     (map, complete)
@@ -562,7 +617,31 @@ fn official_reasons_for(bundle: &Path) -> Vec<String> {
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn path_size(path: &Path) -> (AppSize, Option<i64>, Option<String>) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<
+        Mutex<HashMap<(String, i64, u64), (AppSize, Option<i64>, Option<String>)>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = cache_key(path);
+    if let Ok(g) = cache.lock() {
+        if let Some(v) = g.get(&key) {
+            return v.clone();
+        }
+    }
+    let result = path_size_inner(path);
+    if let Ok(mut g) = cache.lock() {
+        if g.len() >= 512 {
+            g.clear();
+        }
+        g.insert(key, result.clone());
+    }
+    result
+}
+
+fn path_size_inner(path: &Path) -> (AppSize, Option<i64>, Option<String>) {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             let mtime = Some(meta_mtime_ms(&meta));
@@ -882,18 +961,25 @@ fn parallel_map<T: Sync, R: Send>(
     if workers == 1 {
         return items.iter().map(&f).collect();
     }
-    let chunk = items.len().div_ceil(workers);
+    // Dynamic work-stealing index: large bundles (e.g. Xcode) must not pin
+    // an entire contiguous chunk and leave other workers idle.
+    let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
         let f = &f;
+        let next = &next;
         let mut handles = Vec::new();
-        for (ci, part) in items.chunks(chunk).enumerate() {
-            let base = ci * chunk;
+        for _ in 0..workers {
             handles.push(scope.spawn(move || {
-                part.iter()
-                    .enumerate()
-                    .map(|(i, item)| (base + i, f(item)))
-                    .collect::<Vec<(usize, R)>>()
+                let mut local: Vec<(usize, R)> = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    local.push((idx, f(&items[idx])));
+                }
+                local
             }));
         }
         for handle in handles {
@@ -956,7 +1042,9 @@ pub fn discover_apps(input: &DiscoverInput<'_>) -> AppDiscovery {
         seen.insert(c)
     });
     let self_canon = input.self_path.and_then(|p| fs::canonicalize(p).ok());
-    let workers = 4usize;
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 10))
+        .unwrap_or(8);
     let mut apps = parallel_map(&bundles, workers, |(bundle, from_system)| {
         build_app_info(bundle, *from_system, input, self_canon.as_deref())
     });

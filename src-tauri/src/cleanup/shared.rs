@@ -176,6 +176,28 @@ impl Drop for OpGuard {
     }
 }
 
+/// Shared scan snapshot produced by disk analysis and reused by large/dupes.
+/// The snapshot lives behind an `RwLock` so incremental refresh commits small
+/// in-memory deltas in place without cloning the whole tree; readers hold a
+/// read guard only while deriving views.
+pub struct SharedScanSnapshot {
+    pub snapshot: Arc<std::sync::RwLock<muxlayer_cleanup::snapshot::ScanSnapshot>>,
+    pub resolved: muxlayer_cleanup::scope::ResolvedScope,
+    pub generation: u64,
+}
+
+impl SharedScanSnapshot {
+    pub fn with_snapshot<T>(
+        &self,
+        f: impl FnOnce(&muxlayer_cleanup::snapshot::ScanSnapshot) -> T,
+    ) -> T {
+        match self.snapshot.read() {
+            Ok(guard) => f(&guard),
+            Err(poisoned) => f(&poisoned.into_inner()),
+        }
+    }
+}
+
 pub struct CleanupShared {
     pub db: DbPool,
     pub app_data_dir: PathBuf,
@@ -185,13 +207,19 @@ pub struct CleanupShared {
     pub op_generation: AtomicU64,
     pub op_running: AtomicBool,
     pub op_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// True when startup recovery (interrupted history / quarantine
+    /// reconciliation) failed and must be retried lazily on next access.
+    pub recovery_pending: AtomicBool,
     pub apps: Mutex<Option<super::apps_api::AppsCache>>,
     pub associations: Mutex<HashMap<String, super::apps_api::AssocCache>>,
     pub smart: Mutex<Option<super::smart_api::SmartCache>>,
-    pub disk: Mutex<Option<super::diskj::DiskCache>>,
-    pub large: Mutex<Option<super::largej::LargeCache>>,
-    pub dupes: Mutex<Option<super::dupesj::DupesCache>>,
+    pub disk: Mutex<Option<Arc<super::diskj::DiskCache>>>,
+    pub large: Mutex<Option<Arc<super::largej::LargeCache>>>,
+    pub dupes: Mutex<Option<Arc<super::dupesj::DupesCache>>>,
     pub startup: Mutex<Option<super::startupj::StartupCache>>,
+    pub scan_snapshot: Mutex<Option<Arc<SharedScanSnapshot>>>,
+    /// Single-flight state + cancel flag for shared-snapshot incremental refresh.
+    pub scope_refresh: JobSlot<()>,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
 }
 
@@ -210,6 +238,7 @@ impl CleanupShared {
             op_generation: AtomicU64::new(0),
             op_running: AtomicBool::new(false),
             op_cancel: Mutex::new(None),
+            recovery_pending: AtomicBool::new(false),
             apps: Mutex::new(None),
             associations: Mutex::new(HashMap::new()),
             smart: Mutex::new(None),
@@ -217,6 +246,8 @@ impl CleanupShared {
             large: Mutex::new(None),
             dupes: Mutex::new(None),
             startup: Mutex::new(None),
+            scan_snapshot: Mutex::new(None),
+            scope_refresh: JobSlot::new(),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
         }
     }
@@ -233,16 +264,33 @@ impl CleanupShared {
     }
 
     pub fn load_settings(&self) -> Result<store::CleanupSettings, AppError> {
-        self.with_conn(store::load_settings)
+        let mut settings = self.with_conn(store::load_settings)?;
+        super::scope_api::sanitize_settings(&mut settings);
+        Ok(settings)
     }
 
     pub fn load_rules(&self) -> Result<Vec<ProtectionRule>, AppError> {
-        self.with_conn(store::list_protections)
+        let rules = self.with_conn(store::list_protections)?;
+        Ok(super::scope_api::sanitize_rules(rules))
     }
 
     pub fn policy_now(&self) -> ProtectionPolicy {
         let rules = self.load_rules().unwrap_or_default();
         ProtectionPolicy::new(&rules, &self.extra_protected)
+    }
+
+    /// Fallible policy load for any path that is about to create or execute a
+    /// cleanup plan: a transient DB failure must abort instead of silently
+    /// dropping all user protection rules.
+    pub fn try_policy_now(&self) -> Result<ProtectionPolicy, AppError> {
+        let rules = self.load_rules()?;
+        Ok(ProtectionPolicy::new(&rules, &self.extra_protected))
+    }
+
+    pub fn clear_scan_snapshot(&self) {
+        if let Ok(mut g) = self.scan_snapshot.lock() {
+            *g = None;
+        }
     }
 
     pub fn generation(&self) -> u64 {

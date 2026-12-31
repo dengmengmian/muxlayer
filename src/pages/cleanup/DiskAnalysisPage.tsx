@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import {
   ChevronRight,
-  FolderOpen,
   FolderSearch,
   HardDrive,
   RefreshCw,
@@ -9,9 +8,15 @@ import {
 } from "lucide-react";
 import { Button, Notice, Segmented, Tag } from "@/components/ui";
 import { Treemap } from "@/components/cleanup/Treemap";
+import { ScanScopeSelector } from "@/components/cleanup/ScanScopeSelector";
+import { CoverageCard } from "@/components/cleanup/CoverageCard";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
-import { formatBytes, formatDateTime } from "@/lib/cleanupFormat";
+import {
+  formatBytes,
+  formatDateTime,
+  localizeBackendText,
+} from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanupDisk } from "@/store/cleanupDisk";
 import type { DiskChildView, VolumeInfo } from "@/types/cleanupR3";
@@ -78,13 +83,30 @@ export function DiskAnalysisPage() {
   const setViewMode = useCleanupDisk((s) => s.setDiskViewMode);
   const setSelected = useCleanupDisk((s) => s.setDiskSelectedPath);
   const refreshNode = useCleanupDisk((s) => s.refreshDiskNode);
-  const [pathInput, setPathInput] = useState("");
-  const [refreshing, setRefreshing] = useState(false);
-  const [showPicker, setShowPicker] = useState(false);
+  const diskRefreshing = useCleanupDisk((s) => s.diskRefreshing);
+  const cancelDiskRefresh = useCleanupDisk((s) => s.cancelDiskRefresh);
+  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
+  const scopeRefreshError = useCleanupDisk((s) => s.scopeRefreshError);
+  const scopeRefreshResult = useCleanupDisk((s) => s.scopeRefreshResult);
+  const incrementalRefreshScope = useCleanupDisk(
+    (s) => s.incrementalRefreshScope
+  );
+  const cancelScopeIncrementalRefresh = useCleanupDisk(
+    (s) => s.cancelScopeIncrementalRefresh
+  );
+  const scanScope = useCleanupDisk((s) => s.scanScope);
+  const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
+  const loadScope = useCleanupDisk((s) => s.loadScope);
 
   useEffect(() => {
+    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
     void loadState();
-  }, [loadState]);
+  }, [loadScope, loadState]);
+
+  const scanReady =
+    scopeLoaded &&
+    (scanScope.kind !== "directories" || scanScope.directories.length > 0) &&
+    (scanScope.kind !== "volumes" || scanScope.volumes.length > 0);
 
   const meta = disk?.meta ?? null;
   const job = disk?.job;
@@ -102,25 +124,8 @@ export function DiskAnalysisPage() {
     );
   }, [currentNode]);
 
-  const beginScan = async (root: string | null) => {
-    setShowPicker(false);
-    await startScan(root);
-  };
-
-  const pickAndScan = async () => {
-    try {
-      const picked = await cleanupApi.pickFolder();
-      if (picked) await beginScan(picked);
-    } catch {
-      toast("error", t("cleanup.disk.pickFailed"));
-    }
-  };
-
-  const scanPath = async () => {
-    const p = pathInput.trim();
-    if (!p) return;
-    setPathInput("");
-    await beginScan(p);
+  const beginScan = async () => {
+    await startScan(null);
   };
 
   const openChild = (child: DiskChildView) => {
@@ -143,13 +148,8 @@ export function DiskAnalysisPage() {
   };
 
   const doRefresh = async () => {
-    if (!currentNode) return;
-    setRefreshing(true);
-    try {
-      await refreshNode(currentNode.id, sort);
-    } finally {
-      setRefreshing(false);
-    }
+    if (!currentNode || diskRefreshing) return;
+    await refreshNode(currentNode.id, sort);
   };
 
   const reveal = (path: string) => {
@@ -159,7 +159,6 @@ export function DiskAnalysisPage() {
   };
 
   const volume = overview?.volume;
-  const volumes = overview?.volumes ?? [];
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5">
@@ -173,48 +172,100 @@ export function DiskAnalysisPage() {
               {t("cleanup.disk.subtitle")}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {meta && (
               <>
-                <Button kind="default" onClick={() => setShowPicker((v) => !v)}>
-                  <FolderSearch className="size-3.5" />
-                  {t(
-                    showPicker
-                      ? "cleanup.disk.backToResult"
-                      : "cleanup.disk.chooseOther"
-                  )}
-                </Button>
                 <Button
                   kind="default"
-                  busy={refreshing || nodeLoading}
+                  busy={diskRefreshing || nodeLoading}
+                  disabled={scopeRefreshing}
                   onClick={() => void doRefresh()}
                 >
                   <RotateCw className="size-3.5" />
                   {t("cleanup.disk.refreshCurrent")}
                 </Button>
+                {diskRefreshing && (
+                  <Button
+                    kind="default"
+                    onClick={() => void cancelDiskRefresh()}
+                  >
+                    {t("cleanup.disk.refreshCancel")}
+                  </Button>
+                )}
+                {meta.state === "completed" && !meta.cancelled && (
+                  <Button
+                    kind="default"
+                    onClick={() =>
+                      scopeRefreshing
+                        ? void cancelScopeIncrementalRefresh()
+                        : void incrementalRefreshScope()
+                    }
+                  >
+                    {scopeRefreshing
+                      ? t("cleanup.disk.incrementalCancel")
+                      : t("cleanup.disk.incrementalRefresh")}
+                  </Button>
+                )}
                 <Button
                   kind="primary"
                   busy={scanning}
-                  onClick={() => void beginScan(meta.root)}
+                  disabled={scopeRefreshing}
+                  onClick={() => void beginScan()}
                 >
                   <RefreshCw className="size-3.5" />
                   {t("cleanup.disk.rescanCurrent")}
                 </Button>
               </>
             )}
+            {!meta && (
+              <Button
+                kind="primary"
+                busy={scanning}
+                disabled={!scanReady || scopeRefreshing}
+                onClick={() => void beginScan()}
+              >
+                <FolderSearch className="size-3.5" />
+                {t("cleanup.disk.scanButton", "开始扫描")}
+              </Button>
+            )}
           </div>
         </div>
 
-        {error && (
-          <div className="mt-3">
-            <Notice tone="bad">{error}</Notice>
-          </div>
-        )}
         {nodeError && (
           <div className="mt-3">
-            <Notice tone="bad">{nodeError}</Notice>
+            <Notice tone="bad">{localizeBackendText(nodeError, locale)}</Notice>
           </div>
         )}
+        {error && (
+          <div className="mt-3">
+            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
+          </div>
+        )}
+        {scopeRefreshError && (
+          <div className="mt-3">
+            <Notice tone="warn">
+              {localizeBackendText(scopeRefreshError, locale)}
+            </Notice>
+          </div>
+        )}
+        {scopeRefreshResult && (
+          <div className="mt-3">
+            <Notice tone="live">
+              {t("cleanup.disk.incrementalDone", {
+                added: scopeRefreshResult.stats.addedFiles,
+                updated: scopeRefreshResult.stats.updatedFiles,
+                removed: scopeRefreshResult.stats.removedFiles,
+                version: scopeRefreshResult.stats.version,
+                ms: scopeRefreshResult.stats.durationMs,
+              })}
+              <span className="mt-1 block text-[11px] opacity-80">
+                {t("cleanup.disk.incrementalBaselineNote")}
+              </span>
+            </Notice>
+          </div>
+        )}
+
+        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
 
         {scanning && (
           <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
@@ -240,7 +291,7 @@ export function DiskAnalysisPage() {
           </div>
         )}
 
-        {(showPicker || !meta) && !scanning && (
+        {!meta && !scanning && (
           <>
             {loading && !disk ? (
               <div className="mt-6 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-6 text-sm text-text-secondary">
@@ -248,125 +299,76 @@ export function DiskAnalysisPage() {
                 {t("cleanup.disk.loading")}
               </div>
             ) : (
-              <>
-                <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
-                  <div className="rounded-lg border border-border bg-card px-4 py-3">
-                    <h3 className="flex items-center gap-2 text-[14px] font-semibold">
-                      <FolderSearch
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.disk.pickTitle")}
-                    </h3>
-                    <p className="mt-1 text-xs text-text-secondary">
-                      {t("cleanup.disk.pickDesc")}
-                    </p>
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <Button
-                        kind="primary"
-                        onClick={() => void beginScan(null)}
-                      >
-                        <FolderOpen className="size-3.5" />
-                        {t("cleanup.disk.scanHome")}
-                      </Button>
-                      <Button kind="default" onClick={() => void pickAndScan()}>
-                        {t("cleanup.disk.chooseFolder")}
-                      </Button>
-                      <Button
-                        kind="default"
-                        onClick={() => void beginScan("/")}
-                      >
-                        {t("cleanup.disk.scanVolume")}
-                      </Button>
-                    </div>
-                    <div className="mt-3 flex items-center gap-2">
-                      <input
-                        type="text"
-                        value={pathInput}
-                        onChange={(e) => setPathInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") void scanPath();
-                        }}
-                        placeholder={t("cleanup.disk.pathPlaceholder")}
-                        aria-label={t("cleanup.disk.pathPlaceholder")}
-                        className="h-8 min-w-0 flex-1 rounded-md border border-border bg-bg px-2 font-mono text-xs"
-                      />
-                      <Button
-                        kind="default"
-                        disabled={!pathInput.trim()}
-                        onClick={() => void scanPath()}
-                      >
-                        {t("cleanup.disk.scanPath")}
-                      </Button>
-                    </div>
-                    <p className="mt-2 text-[11px] text-text-muted">
-                      {t("cleanup.disk.homePath", {
-                        path: overview?.homeVolume?.path ?? "~",
-                      })}
-                    </p>
+              <div className="mt-3 grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <div className="rounded-lg border border-border bg-card px-4 py-3">
+                  <h3 className="flex items-center gap-2 text-[14px] font-semibold">
+                    <FolderSearch
+                      className="size-4 text-text-secondary"
+                      aria-hidden="true"
+                    />
+                    {t("cleanup.disk.pickTitle")}
+                  </h3>
+                  <p className="mt-1 text-xs text-text-secondary">
+                    {t(
+                      "cleanup.disk.pickDescWhole",
+                      "选择上方的扫描范围后点击开始扫描；默认扫描整个 Mac。"
+                    )}
+                  </p>
+                  <div className="mt-3">
+                    <Button
+                      kind="primary"
+                      busy={scanning}
+                      disabled={!scanReady}
+                      onClick={() => void beginScan()}
+                    >
+                      <FolderSearch className="size-3.5" />
+                      {t("cleanup.disk.scanButton", "开始扫描")}
+                    </Button>
                   </div>
-                  <div className="rounded-lg border border-border bg-card px-4 py-3">
-                    <h3 className="flex items-center gap-2 text-[14px] font-semibold">
-                      <HardDrive
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.disk.volumesTitle")}
-                    </h3>
-                    <div className="mt-2 flex flex-col gap-2">
-                      {volume && (
-                        <VolumeCard
-                          volume={volume}
-                          label={t("cleanup.disk.currentVolume")}
-                        />
-                      )}
-                      {volumes.slice(0, 6).map((v) => (
-                        <button
-                          key={v.mountPoint}
-                          type="button"
-                          className="text-left"
-                          disabled={v.network}
-                          onClick={() => void beginScan(v.mountPoint)}
-                          title={
-                            v.network
-                              ? t("cleanup.disk.networkUnsupported")
-                              : t("cleanup.disk.scanThisVolume", {
-                                  path: v.mountPoint,
-                                })
-                          }
-                        >
-                          <VolumeCard
-                            volume={v}
-                            label={`${v.mountPoint}${v.readOnly ? ` · ${t("cleanup.disk.readOnly")}` : ""}${v.network ? ` · ${t("cleanup.disk.network")}` : ""}`}
-                          />
-                        </button>
-                      ))}
-                    </div>
-                    <p className="mt-2 text-[11px] text-text-muted">
-                      {t("cleanup.disk.volumeFootnote")}
-                    </p>
-                  </div>
-                </div>
-                <div className="mt-3">
-                  <Notice tone="neutral">
+                  <p className="mt-2 text-[11px] text-text-muted">
                     {t("cleanup.disk.readonlyNotice")}
-                  </Notice>
+                  </p>
                 </div>
-              </>
+                <div className="rounded-lg border border-border bg-card px-4 py-3">
+                  <h3 className="flex items-center gap-2 text-[14px] font-semibold">
+                    <HardDrive
+                      className="size-4 text-text-secondary"
+                      aria-hidden="true"
+                    />
+                    {t("cleanup.disk.volumesTitle")}
+                  </h3>
+                  <div className="mt-2 flex flex-col gap-2">
+                    {volume && (
+                      <VolumeCard
+                        volume={volume}
+                        label={t("cleanup.disk.currentVolume")}
+                      />
+                    )}
+                  </div>
+                  <p className="mt-2 text-[11px] text-text-muted">
+                    {t("cleanup.disk.volumeFootnote")}
+                  </p>
+                </div>
+              </div>
             )}
           </>
         )}
 
-        {meta && disk && !showPicker && (
+        {meta && disk && (
           <>
             <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs">
-              <span className="font-mono font-semibold" title={meta.root}>
-                {meta.root}
+              <span
+                className="min-w-0 max-w-full truncate font-mono font-semibold"
+                title={meta.root}
+              >
+                {meta.root || t("cleanup.scope.entireMac")}
               </span>
-              <Tag tone={meta.cancelled ? "warn" : "live"}>
-                {meta.cancelled
-                  ? t("cleanup.disk.state.cancelled")
-                  : t("cleanup.disk.state.completed")}
+              <Tag tone={meta.state === "completed" ? "live" : "warn"}>
+                {meta.state === "failed"
+                  ? t("cleanup.coverage.reason.scan_failed")
+                  : meta.state === "cancelled" || meta.cancelled
+                    ? t("cleanup.disk.state.cancelled")
+                    : t("cleanup.disk.state.completed")}
               </Tag>
               {disk.stale && (
                 <Tag tone="warn">{t("cleanup.disk.state.stale")}</Tag>
@@ -409,6 +411,8 @@ export function DiskAnalysisPage() {
                 {t("cleanup.disk.cloneUncertain")}
               </p>
             )}
+
+            <CoverageCard coverage={meta.coverage} />
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
               <div className="rounded-lg border border-border bg-card px-3 py-2">
@@ -483,7 +487,7 @@ export function DiskAnalysisPage() {
                         )}
                         title={c.path}
                       >
-                        {c.name}
+                        {localizeBackendText(c.name, locale)}
                       </button>
                     </span>
                   ))}
@@ -495,7 +499,7 @@ export function DiskAnalysisPage() {
                       className="truncate text-[13px] font-semibold"
                       title={currentNode.path}
                     >
-                      {currentNode.name}
+                      {localizeBackendText(currentNode.name, locale)}
                     </div>
                     <div className="text-[11px] text-text-secondary tabular-nums">
                       {t("cleanup.disk.nodeSummary", {
@@ -531,12 +535,14 @@ export function DiskAnalysisPage() {
                       </option>
                       <option value="name">{t("cleanup.disk.sortName")}</option>
                     </select>
-                    <Button
-                      kind="ghost"
-                      onClick={() => reveal(currentNode.path)}
-                    >
-                      {t("cleanup.disk.revealCurrent")}
-                    </Button>
+                    {currentNode.path && (
+                      <Button
+                        kind="ghost"
+                        onClick={() => reveal(currentNode.path)}
+                      >
+                        {t("cleanup.disk.revealCurrent")}
+                      </Button>
+                    )}
                     {!currentNode.isRoot && (
                       <Button kind="ghost" onClick={goBack}>
                         {t("cleanup.disk.goUp")}
@@ -662,11 +668,22 @@ export function DiskAnalysisPage() {
                             return (
                               <tr
                                 key={c.id}
+                                tabIndex={0}
+                                aria-selected={active}
                                 className={cn(
-                                  "cursor-pointer",
+                                  "cursor-pointer outline-none focus-visible:bg-selected",
                                   active ? "bg-selected" : "hover:bg-hover"
                                 )}
                                 onClick={() => setSelected(c.path)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    setSelected(c.path);
+                                    openChild(c);
+                                  } else if (e.key === " ") {
+                                    e.preventDefault();
+                                    setSelected(c.path);
+                                  }
+                                }}
                                 onDoubleClick={() => openChild(c)}
                               >
                                 <td className="max-w-[380px] px-3 py-1.5">
