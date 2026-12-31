@@ -175,6 +175,8 @@ async fn spawn_http_proxy() -> TestServer {
                             return;
                         }
                         counter.fetch_add(1, Ordering::SeqCst);
+                        // A remote test destination stays on the local echo server.
+                        let authority = authority.replace("192.0.2.10:", "127.0.0.1:");
                         let Ok(mut upstream) = TcpStream::connect(authority).await else {
                             let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
                             return;
@@ -790,7 +792,7 @@ async fn ipc_evaluates_and_tunnels_tcp_flows_with_resolved_identity_and_policy_u
         meta_for(
             "flow-eval-1",
             TransparentTransport::Tcp,
-            "127.0.0.1",
+            "192.0.2.10",
             echo_port,
             helper_identity.clone(),
         ),
@@ -914,7 +916,7 @@ async fn ipc_evaluates_and_tunnels_tcp_flows_with_resolved_identity_and_policy_u
             meta: meta_for(
                 "flow-tcp-1",
                 TransparentTransport::Tcp,
-                "127.0.0.1",
+                "192.0.2.10",
                 echo_port,
                 helper_identity.clone(),
             ),
@@ -1153,7 +1155,7 @@ async fn ipc_udp_flow_round_trips_and_refuses_unsupported_or_blocked_exits() {
             meta: meta_for(
                 "flow-udp-unsupported",
                 TransparentTransport::Udp,
-                "127.0.0.1",
+                "192.0.2.10",
                 udp_port,
                 SourceIdentityEvidence {
                     executable_path: Some(app_a_exe.clone()),

@@ -7,6 +7,7 @@ import type { Result } from "./bindings";
 import type { AppError } from "./api";
 import type {
   AiCorrelationView,
+  AppRestartResult,
   AppsView,
   ConnectOutcome,
   CoexistenceView,
@@ -14,6 +15,7 @@ import type {
   DnsLookupResult,
   DnsStateView,
   ExportView,
+  GatewayProbe,
   HttpsDebugView,
   HttpRequestView,
   ImportPreviewView,
@@ -213,7 +215,7 @@ export const networkApi = {
   openExtensionSettings: () =>
     unwrapValue<null>(commands.networkOpenExtensionSettings()),
   probeNode: (nodeId: string) =>
-    unwrapJson<unknown>(commands.networkProbeNode(nodeId)),
+    unwrapJson<GatewayProbe>(commands.networkProbeNode(nodeId)),
   probeAll: () => unwrapJson<unknown>(commands.networkProbeAll()),
   terminateProcess: (request: {
     pid: number;
@@ -229,6 +231,8 @@ export const networkApi = {
   dnsState: () => unwrapJson<DnsStateView>(commands.networkDnsState()),
   clearDnsCache: () => unwrapValue(commands.networkClearDnsCache()),
   appLaunchEnv: (policyId: string) => commands.networkAppLaunchEnv(policyId),
+  restartApp: (policyId: string) =>
+    unwrapJson<AppRestartResult>(commands.networkRestartApp(policyId)),
   resetPolicyQuota: (policyId: string) =>
     unwrapJson<NativeConfig>(commands.networkResetPolicyQuota(policyId)),
   httpsDebugView: () =>

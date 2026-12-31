@@ -180,6 +180,7 @@ export interface Profile {
     fallback_direct?: boolean;
     auto_select?: boolean;
     smart_defaults?: boolean;
+    imported_match?: boolean;
   };
   subscriptions: Subscription[];
   ai_routing: AiRoutingConfig;
@@ -616,6 +617,16 @@ export interface TerminateResult {
   exited: boolean;
   waited_ms: number;
   detail: string;
+}
+
+export interface AppRestartResult {
+  policy_id: string;
+  label: string;
+  was_running: boolean;
+  terminated: number;
+  launched: boolean;
+  pid?: number | null;
+  executable: string;
 }
 
 export interface ImportPreviewView {

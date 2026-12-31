@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronUp, Search } from "lucide-react";
@@ -102,12 +103,8 @@ export function Processes() {
   });
   const [selectedPid, setSelectedPid] = useState<number | null>(null);
   const [selectedAppKey, setSelectedAppKey] = useState<string | null>(null);
-  const PROCESS_WINDOW_STEP = 200;
-  const [visibleProcessLimit, setVisibleProcessLimit] =
-    useState(PROCESS_WINDOW_STEP);
-  useEffect(() => {
-    setVisibleProcessLimit(PROCESS_WINDOW_STEP);
-  }, [tab, query, networkOnly]);
+  const [page, setPage] = useState(1);
+  useEffect(() => setPage(1), [tab, query, networkOnly, sort]);
   const [target, setTarget] = useState<ProcessView | null>(null);
   const [signal, setSignal] = useState<"term" | "kill">("term");
   const [result, setResult] = useState<TerminateResult | null>(null);
@@ -342,7 +339,7 @@ export function Processes() {
   };
 
   const processTable = (rows: ProcessRow[], tree = false) => {
-    const visibleRows = rows.slice(0, visibleProcessLimit);
+    const visibleRows = pageItems(rows, page);
     return (
       <>
         <table className="w-full min-w-[780px] border-collapse text-left text-xs">
@@ -453,20 +450,6 @@ export function Processes() {
             })}
           </tbody>
         </table>
-        {rows.length > visibleRows.length && (
-          <div className="flex justify-center py-2">
-            <Button
-              onClick={() =>
-                setVisibleProcessLimit((limit) => limit + PROCESS_WINDOW_STEP)
-              }
-            >
-              {t("net.list.show_more", {
-                shown: visibleRows.length,
-                total: rows.length,
-              })}
-            </Button>
-          </div>
-        )}
       </>
     );
   };
@@ -563,7 +546,10 @@ export function Processes() {
             {t("net.processes.tree_hint")} · {t("net.processes.sort_hint")}
           </span>
         )}
-        <div className="surface-panel surface-scroll flex min-h-0 flex-1 flex-col overflow-auto">
+        <div
+          key={page}
+          className="surface-panel surface-scroll flex min-h-0 flex-1 flex-col overflow-auto"
+        >
           {tab === "all" &&
             (sortedRows.length === 0 ? (
               <Empty>{t("net.processes.empty")}</Empty>
@@ -604,7 +590,7 @@ export function Processes() {
                   </tr>
                 </thead>
                 <tbody>
-                  {appRows.map((app) => (
+                  {pageItems(appRows, page).map((app) => (
                     <tr
                       key={app.identityKey}
                       className={`cursor-pointer border-t border-border hover:bg-hover ${
@@ -657,6 +643,17 @@ export function Processes() {
               </table>
             ))}
         </div>
+        <NetworkPager
+          page={page}
+          total={
+            tab === "apps"
+              ? appRows.length
+              : tab === "tree"
+                ? treeRows.length
+                : sortedRows.length
+          }
+          onChange={setPage}
+        />
         <div className="flex flex-col gap-0.5 text-[11px] text-text-muted">
           <span>{t("net.processes.redacted_note")}</span>
           {data.limitations.length > 0 && (

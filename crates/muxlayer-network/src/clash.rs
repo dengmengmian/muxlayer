@@ -864,6 +864,7 @@ pub fn import_clash_yaml(yaml: &str, options: &ImportOptions) -> NetworkResult<I
         }
     }
     // A MATCH-only file also defines its own routing policy.
+    profile.runtime.imported_match = default_set;
     profile.runtime.smart_defaults = !default_set && profile.rules.is_empty();
     if !default_set {
         ctx.warning(
@@ -2998,18 +2999,20 @@ rules:
     }
 
     #[test]
-    fn anytls_uri_list_creates_default_groups_and_routes_through_them() {
+    fn single_uri_uses_the_node_without_groups() {
         let uri_list = "anytls://pw@node.example.com:5751?sni=node.example.com&insecure=1#AnyTLS%E8%8A%82%E7%82%B9\n";
         let bundle = import_subscription_payload(uri_list, &opts("订阅")).unwrap();
         assert_eq!(bundle.profile.nodes.len(), 1);
         let node = &bundle.profile.nodes[0];
         assert_eq!(node.protocol, ProxyProtocol::AnyTls);
         assert!(node.tls_insecure);
-        assert_eq!(bundle.profile.groups.len(), 2);
-        assert!(matches!(
+        assert!(bundle.profile.groups.is_empty());
+        assert_eq!(
             bundle.profile.runtime.default_target,
-            Target::Group { .. }
-        ));
+            Target::Outbound {
+                id: node.id.clone()
+            }
+        );
         assert!(crate::compile::compile_profile(&bundle.profile).is_ok());
     }
 

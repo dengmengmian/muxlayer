@@ -1,3 +1,4 @@
+import { NetworkPager, pageStart, PAGE_SIZE } from "./NetworkPager";
 import {
   useCallback,
   useEffect,
@@ -553,6 +554,7 @@ export function focusMatchedRule(element: HTMLDivElement | null) {
 }
 
 export function RuleEditor({
+  initialPage = 1,
   rules,
   onChange,
   nodes,
@@ -563,6 +565,7 @@ export function RuleEditor({
   focusId,
   hits,
 }: {
+  initialPage?: number;
   rules: Rule[];
   onChange: (rules: Rule[]) => void;
   nodes: { id: string; label: string }[];
@@ -574,17 +577,15 @@ export function RuleEditor({
   hits?: Record<string, number>;
 }) {
   const { t } = useI18n();
-  const RULE_WINDOW_STEP = 100;
-  const [visibleLimit, setVisibleLimit] = useState(RULE_WINDOW_STEP);
+  const [page, setPage] = useState(initialPage);
   const focusIndex = focusId
     ? rules.findIndex((rule) => rule.id === focusId)
     : -1;
   useEffect(() => {
-    if (focusIndex >= 0 && focusIndex >= visibleLimit) {
-      setVisibleLimit(focusIndex + 1);
-    }
-  }, [focusIndex, visibleLimit]);
-  const visibleRules = rules.slice(0, visibleLimit);
+    if (focusIndex >= 0) setPage(Math.floor(focusIndex / PAGE_SIZE) + 1);
+  }, [focusIndex]);
+  const offset = pageStart(rules.length, page);
+  const visibleRules = rules.slice(offset, offset + PAGE_SIZE);
   // rule_set 必须有可选规则集，否则先隐藏该选项，避免产生必然阻断的规则。
   const availableKinds = RULE_KINDS.filter((kind) => {
     if (kind === "process_name" || kind === "process_path") {
@@ -603,144 +604,142 @@ export function RuleEditor({
     if (target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target], next[index]];
     onChange(next);
+    setPage(Math.floor(target / PAGE_SIZE) + 1);
   };
   return (
     <div className="flex flex-col gap-2">
       {rules.length === 0 && <Empty>{t("net.rules.no_rules")}</Empty>}
-      {visibleRules.map((rule, index) => (
-        <div
-          key={rule.id}
-          aria-current={rule.id === focusId ? "true" : undefined}
-          ref={rule.id === focusId ? focusMatchedRule : undefined}
-          tabIndex={rule.id === focusId ? -1 : undefined}
-          className="grid scroll-m-4 rounded-md aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent grid-cols-[auto_minmax(126px,150px)_minmax(120px,1fr)_minmax(120px,180px)_auto] items-center gap-2"
-        >
-          <input
-            type="checkbox"
-            aria-label={`${t("net.rules.enabled")} ${index + 1}`}
-            checked={rule.enabled}
-            onChange={(event) =>
-              update(index, { enabled: event.target.checked })
-            }
-          />
-          <select
-            aria-label={t("net.rules.kind")}
-            className="form-input h-8 py-1"
-            value={rule.kind}
-            onChange={(event) =>
-              onChange(
-                rules.map((r, i) =>
-                  i === index
-                    ? {
-                        ...r,
-                        kind: event.target.value,
-                        value:
-                          event.target.value === "rule_set"
-                            ? (ruleSets[0]?.id ?? r.value)
-                            : "",
-                      }
-                    : r
-                )
-              )
-            }
+      {visibleRules.map((rule, localIndex) => {
+        const index = offset + localIndex;
+        return (
+          <div
+            key={rule.id}
+            aria-current={rule.id === focusId ? "true" : undefined}
+            ref={rule.id === focusId ? focusMatchedRule : undefined}
+            tabIndex={rule.id === focusId ? -1 : undefined}
+            className="grid scroll-m-4 rounded-md aria-current:bg-selected aria-current:ring-1 aria-current:ring-accent grid-cols-[auto_minmax(126px,150px)_minmax(120px,1fr)_minmax(120px,180px)_auto] items-center gap-2"
           >
-            {availableKinds.map((kind) => (
-              <option key={kind} value={kind}>
-                {ruleKindLabel(kind)}
-              </option>
-            ))}
-            {!availableKinds.includes(rule.kind as never) && (
-              <option value={rule.kind}>{ruleKindLabel(rule.kind)}</option>
-            )}
-          </select>
-          {rule.kind === "rule_set" ? (
+            <input
+              type="checkbox"
+              aria-label={`${t("net.rules.enabled")} ${index + 1}`}
+              checked={rule.enabled}
+              onChange={(event) =>
+                update(index, { enabled: event.target.checked })
+              }
+            />
             <select
-              aria-label={t("net.rules.value")}
+              aria-label={t("net.rules.kind")}
               className="form-input h-8 py-1"
-              value={rule.value}
-              onChange={(event) => update(index, { value: event.target.value })}
+              value={rule.kind}
+              onChange={(event) =>
+                onChange(
+                  rules.map((r, i) =>
+                    i === index
+                      ? {
+                          ...r,
+                          kind: event.target.value,
+                          value:
+                            event.target.value === "rule_set"
+                              ? (ruleSets[0]?.id ?? r.value)
+                              : "",
+                        }
+                      : r
+                  )
+                )
+              }
             >
-              {ruleSets.map((set) => (
-                <option key={set.id} value={set.id}>
-                  {set.name}
+              {availableKinds.map((kind) => (
+                <option key={kind} value={kind}>
+                  {ruleKindLabel(kind)}
                 </option>
               ))}
+              {!availableKinds.includes(rule.kind as never) && (
+                <option value={rule.kind}>{ruleKindLabel(rule.kind)}</option>
+              )}
             </select>
-          ) : (
-            <input
-              aria-label={t("net.rules.value")}
-              className="form-input h-8 py-1 font-mono text-xs"
-              value={rule.value}
-              placeholder="example.com"
-              onChange={(event) => update(index, { value: event.target.value })}
-            />
-          )}
-          <div className="min-w-0">
-            <TargetSelect
-              label={t("net.rules.target")}
-              value={rule.target}
-              nodes={nodes}
-              groups={groups}
-              onChange={(target) => update(index, { target })}
-            />
-          </div>
-          <div className="flex items-center gap-1">
-            {hits && (
-              <span
-                className="mr-1 whitespace-nowrap text-[11px] text-text-muted"
-                title={t("net.rules.hits")}
+            {rule.kind === "rule_set" ? (
+              <select
+                aria-label={t("net.rules.value")}
+                className="form-input h-8 py-1"
+                value={rule.value}
+                onChange={(event) =>
+                  update(index, { value: event.target.value })
+                }
               >
-                {t("net.rules.hits")} {hits[rule.id] ?? 0}
-              </span>
+                {ruleSets.map((set) => (
+                  <option key={set.id} value={set.id}>
+                    {set.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                aria-label={t("net.rules.value")}
+                className="form-input h-8 py-1 font-mono text-xs"
+                value={rule.value}
+                placeholder="example.com"
+                onChange={(event) =>
+                  update(index, { value: event.target.value })
+                }
+              />
             )}
-            {allowReorder && (
-              <>
-                <Button
-                  kind="ghost"
-                  aria-label={t("net.rules.move_up")}
-                  title={t("net.rules.move_up")}
-                  disabled={index === 0}
-                  onClick={() => move(index, -1)}
+            <div className="min-w-0">
+              <TargetSelect
+                label={t("net.rules.target")}
+                value={rule.target}
+                nodes={nodes}
+                groups={groups}
+                onChange={(target) => update(index, { target })}
+              />
+            </div>
+            <div className="flex items-center gap-1">
+              {hits && (
+                <span
+                  className="mr-1 whitespace-nowrap text-[11px] text-text-muted"
+                  title={t("net.rules.hits")}
                 >
-                  ↑
-                </Button>
-                <Button
-                  kind="ghost"
-                  aria-label={t("net.rules.move_down")}
-                  title={t("net.rules.move_down")}
-                  disabled={index === rules.length - 1}
-                  onClick={() => move(index, 1)}
-                >
-                  ↓
-                </Button>
-              </>
-            )}
-            <Button
-              kind="ghost"
-              aria-label={t("net.delete")}
-              title={t("net.delete")}
-              onClick={() => onChange(rules.filter((_, i) => i !== index))}
-            >
-              {t("net.delete")}
-            </Button>
+                  {t("net.rules.hits")} {hits[rule.id] ?? 0}
+                </span>
+              )}
+              {allowReorder && (
+                <>
+                  <Button
+                    kind="ghost"
+                    aria-label={t("net.rules.move_up")}
+                    title={t("net.rules.move_up")}
+                    disabled={index === 0}
+                    onClick={() => move(index, -1)}
+                  >
+                    ↑
+                  </Button>
+                  <Button
+                    kind="ghost"
+                    aria-label={t("net.rules.move_down")}
+                    title={t("net.rules.move_down")}
+                    disabled={index === rules.length - 1}
+                    onClick={() => move(index, 1)}
+                  >
+                    ↓
+                  </Button>
+                </>
+              )}
+              <Button
+                kind="ghost"
+                aria-label={t("net.delete")}
+                title={t("net.delete")}
+                onClick={() => onChange(rules.filter((_, i) => i !== index))}
+              >
+                {t("net.delete")}
+              </Button>
+            </div>
           </div>
-        </div>
-      ))}
-      {rules.length > visibleRules.length && (
-        <div className="flex justify-center">
-          <Button
-            onClick={() => setVisibleLimit((limit) => limit + RULE_WINDOW_STEP)}
-          >
-            {t("net.list.show_more", {
-              shown: visibleRules.length,
-              total: rules.length,
-            })}
-          </Button>
-        </div>
-      )}
+        );
+      })}
+      <NetworkPager page={page} total={rules.length} onChange={setPage} />
       <div>
         <Button
-          onClick={() =>
+          onClick={() => {
+            setPage(Math.floor(rules.length / PAGE_SIZE) + 1);
             onChange([
               ...rules,
               {
@@ -750,8 +749,8 @@ export function RuleEditor({
                 target: { kind: "direct" },
                 enabled: true,
               },
-            ])
-          }
+            ]);
+          }}
         >
           {t("net.rules.add_rule")}
         </Button>

@@ -30,6 +30,7 @@ const PRIVATE_CIDRS: &[&str] = &[
     "224.0.0.0/4",
     "240.0.0.0/4",
     "::1/128",
+    "::ffff:127.0.0.0/104",
     "fc00::/7",
     "fe80::/10",
     "ff00::/8",
@@ -165,9 +166,38 @@ pub fn gateway_rule_sets_for(
     out
 }
 
+fn localhost_rule() -> GatewayRuleConfig {
+    GatewayRuleConfig {
+        id: "smart_localhost".into(),
+        kind: GatewayRuleKind::Domain,
+        value: "localhost".into(),
+        target: RuleTarget::Direct,
+        no_resolve: false,
+    }
+}
+
+pub(crate) fn loopback_rules() -> Vec<GatewayRuleConfig> {
+    let mut rules = vec![localhost_rule()];
+    for (id, value) in [
+        ("loopback_v4", "127.0.0.0/8"),
+        ("loopback_v6", "::1/128"),
+        ("loopback_mapped", "::ffff:127.0.0.0/104"),
+    ] {
+        rules.push(GatewayRuleConfig {
+            id: id.into(),
+            kind: GatewayRuleKind::IpCidr,
+            value: value.into(),
+            target: RuleTarget::Direct,
+            no_resolve: true,
+        });
+    }
+    rules
+}
+
 /// 国内地址直连规则：命中局域网、国内域名或国内 IP 时直连，其余按全局策略处理。
 pub fn smart_direct_rules() -> Vec<GatewayRuleConfig> {
     vec![
+        localhost_rule(),
         GatewayRuleConfig {
             id: "smart_private".to_owned(),
             kind: GatewayRuleKind::RuleSet,

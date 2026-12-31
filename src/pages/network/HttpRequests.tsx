@@ -1,3 +1,4 @@
+import { NetworkPager, pageItems } from "./NetworkPager";
 import { Link } from "react-router-dom";
 import { useMemo, useState } from "react";
 import {
@@ -47,24 +48,27 @@ export function HttpRequests() {
   const debug = useResource(networkApi.httpsDebugView, 5000);
   const submit = useSubmit();
   const res = useResource(loadRequests, 2500);
+  const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
 
   const rows = useMemo(() => {
     if (!res.data) return [];
     const q = query.trim().toLowerCase();
-    return res.data.filter((item) => {
-      if (!q) return true;
-      return [
-        item.method,
-        item.url,
-        item.host,
-        item.rule_label,
-        item.outbound_label,
-      ]
-        .filter(Boolean)
-        .some((part) => String(part).toLowerCase().includes(q));
-    });
+    return res.data
+      .filter((item) => {
+        if (!q) return true;
+        return [
+          item.method,
+          item.url,
+          item.host,
+          item.rule_label,
+          item.outbound_label,
+        ]
+          .filter(Boolean)
+          .some((part) => String(part).toLowerCase().includes(q));
+      })
+      .sort((a, b) => b.started_at_ms - a.started_at_ms);
   }, [res.data, query]);
 
   if (res.loading && !res.data) return <Loading />;
@@ -89,6 +93,7 @@ export function HttpRequests() {
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
+            setPage(1);
             setSelectedId(null);
           }}
         />
@@ -141,9 +146,12 @@ export function HttpRequests() {
               </Empty>
             </Panel>
           ) : (
-            <div className="surface-panel surface-scroll">
+            <div
+              key={page}
+              className="surface-panel surface-scroll min-h-0 overflow-auto"
+            >
               <table className="w-full min-w-[620px] border-collapse text-left text-[13px]">
-                <thead>
+                <thead className="sticky top-0 z-[1] bg-card shadow-hairline">
                   <tr className="border-b border-border text-xs text-text-secondary">
                     <th className="px-3 py-2 font-medium">
                       {t("net.http.method")}
@@ -166,7 +174,7 @@ export function HttpRequests() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((request) => (
+                  {pageItems(rows, page).map((request) => (
                     <tr
                       key={request.id}
                       className="cursor-pointer border-t border-border hover:bg-hover"
@@ -174,6 +182,9 @@ export function HttpRequests() {
                     >
                       <td className="px-3 py-1.5 font-mono text-xs">
                         {request.method}
+                        <span className="block text-xs text-text-muted">
+                          {formatTime(request.started_at_ms)}
+                        </span>
                       </td>
                       <td className="max-w-[280px] truncate px-3 py-1.5 font-mono text-xs">
                         {request.url}
@@ -206,6 +217,14 @@ export function HttpRequests() {
               </table>
             </div>
           )}
+          <NetworkPager
+            page={page}
+            total={rows.length}
+            onChange={(next) => {
+              setPage(next);
+              setSelectedId(null);
+            }}
+          />
         </div>
         {selected && (
           <Inspector
