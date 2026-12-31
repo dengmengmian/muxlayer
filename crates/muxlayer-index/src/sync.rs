@@ -316,6 +316,7 @@ pub fn build_full_index_with_coverage(
                 cancel: Some(&combined),
                 disable_dataless_materialization: true,
                 entries_counter: None,
+                consumer: muxlayer_cleanup::access::ScanConsumer::Inventory,
             };
             let make_sink = {
                 let tx = tx_thread;

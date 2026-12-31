@@ -7,6 +7,7 @@
 //! flags) — never file contents, credentials or environment values.
 
 pub mod db;
+pub mod derive;
 pub mod incremental;
 pub mod names;
 pub mod query;

@@ -413,7 +413,11 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
         .env("BENCH_CRASH_ROOT", &root)
         .status()
         .map_err(|e| e.to_string())?;
-    assert!(!status.success(), "crash child must exit abruptly");
+    assert_eq!(
+        status.code(),
+        Some(99),
+        "crash child must exit abruptly with the sentinel code 99"
+    );
     let t = Instant::now();
     let recovered = IndexDb::open(&crash_db).map_err(|e| e.to_string())?;
     assert!(recovered.verify_healthy().map_err(|e| e.to_string())?);
