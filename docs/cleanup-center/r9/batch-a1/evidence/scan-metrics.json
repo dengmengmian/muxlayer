@@ -1,0 +1,20 @@
+{
+  "note": "Metrics contract implemented in UnifiedStatus.metrics; values are captured only during a real unified scan (Tauri runtime / Desktop). GUI capture NOT_EXECUTED in this batch.",
+  "fields": [
+    "scopeFingerprint",
+    "scanMode",
+    "indexElapsedMs",
+    "directoriesEnumerated",
+    "filesObserved",
+    "uniqueFileObjects",
+    "metadataBackfills",
+    "bulkFallbackDirs",
+    "duplicateDirectoryVisits",
+    "indexErrors",
+    "indexBytes",
+    "externalSubprocessCount",
+    "modulesSkippedUnchanged",
+    "phaseMs"
+  ],
+  "capturedSamples": []
+}

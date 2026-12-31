@@ -1,0 +1,72 @@
+{
+  "environment": "Apple M3 / 16 GiB / macOS 26.6.2 (Darwin 25.6.0) / APFS / 8 logical cores",
+  "note": "Read-only scan of real filesystem; index DB written under /private/tmp and removed after run. No real user path committed.",
+  "batchA": {
+    "HOME (read-only)": {
+      "wallMs": 73300,
+      "entries": 2441174,
+      "dbBytes": 1050000000,
+      "peakRssKb": null
+    },
+    "internal disk / (read-only)": {
+      "wallMs": 147700,
+      "entries": 3395058,
+      "dbBytes": 1550000000,
+      "peakRssKb": 208000
+    }
+  },
+  "results": {
+    "HOME (read-only)": {
+      "wallMs": 46191,
+      "concurrency": 8,
+      "files": 2450794,
+      "dirs": 375860,
+      "entries": 2879403,
+      "symlinks": 52219,
+      "errors": 3,
+      "dbBytes": 816300032,
+      "peakRssKb": 339648,
+      "summaryMs": 0.053542000000000006,
+      "topFilesMs": 122.33775,
+      "pageMs": 3.986916,
+      "topDirsMs": 50.687333,
+      "accounting": {
+        "files": 2359395,
+        "dirs": 375860,
+        "logicalBytes": 281681358401,
+        "allocatedBytes": 217194115072,
+        "sharedBytes": 26152980480,
+        "unknownBytes": 9843929088,
+        "confidence": "estimated",
+        "hardlinksDeduped": 91399,
+        "cloneAliases": 18516
+      }
+    },
+    "internal disk / (read-only)": {
+      "wallMs": 85847,
+      "concurrency": 8,
+      "files": 3406895,
+      "dirs": 725648,
+      "entries": 4272262,
+      "symlinks": 138908,
+      "errors": 289,
+      "dbBytes": 1216147456,
+      "peakRssKb": 465968,
+      "summaryMs": 0.0535,
+      "topFilesMs": 56.701208,
+      "pageMs": 4.153166,
+      "topDirsMs": 3.623167,
+      "accounting": {
+        "files": 3261465,
+        "dirs": 725648,
+        "logicalBytes": 434386213681,
+        "allocatedBytes": 335025537024,
+        "sharedBytes": 29581430784,
+        "unknownBytes": 10300878848,
+        "confidence": "estimated",
+        "hardlinksDeduped": 145430,
+        "cloneAliases": 27275
+      }
+    }
+  }
+}

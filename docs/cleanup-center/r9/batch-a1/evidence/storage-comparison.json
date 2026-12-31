@@ -1,0 +1,94 @@
+{
+  "engine": "muxlayer-index-bench (release)",
+  "environment": "Apple M3 / 16 GiB / macOS 26.6.2 (Darwin 25.6.0) / APFS / 8 logical cores",
+  "note": "Synthetic metadata benchmark; OS page cache not dropped; only /private/tmp databases; no real user files touched.",
+  "version": "Batch A.1",
+  "baselineBatchA": {
+    "100000": {
+      "writeTotalMs": 1737.8,
+      "dbBytes": 43376640,
+      "walPeakBytes": 42786232,
+      "crashRecoveryMs": 51.9,
+      "peakRssKb": 21936
+    },
+    "1000000": {
+      "writeTotalMs": 17644.2,
+      "dbBytes": 437444608,
+      "walPeakBytes": 436217392,
+      "crashRecoveryMs": 751.0,
+      "peakRssKb": 79168
+    },
+    "5000000": {
+      "writeTotalMs": 105327.8,
+      "dbBytes": 2195603456,
+      "walPeakBytes": 2192235552,
+      "crashRecoveryMs": 46708.4,
+      "peakRssKb": 210224
+    }
+  },
+  "results": [
+    {
+      "scale": 100000,
+      "files": 100049,
+      "entries": 112689,
+      "dirs": 12640,
+      "initMs": 3.450542,
+      "writeMs": 614.2395,
+      "finishMs": 186.680417,
+      "writeTotalMs": 800.9199169999999,
+      "dbBytes": 30158848,
+      "walPeakBytes": 21926672,
+      "peakRssKb": 36320,
+      "summaryMs": 0.0085,
+      "top100Ms": 4.2055419999999994,
+      "pageMs": 2.2954999999999997,
+      "identityMs": 0.035667000000000004,
+      "singleUpdateMs": 0.013417,
+      "batchUpdateMs": 0.520292,
+      "largeDirRenameMs": 0.058042,
+      "crashRecoveryMs": 0.51425
+    },
+    {
+      "scale": 1000000,
+      "files": 1000499,
+      "entries": 1125635,
+      "dirs": 125136,
+      "initMs": 3.069,
+      "writeMs": 6594.888709,
+      "finishMs": 2320.533834,
+      "writeTotalMs": 8915.422543,
+      "dbBytes": 305819648,
+      "walPeakBytes": 22128552,
+      "peakRssKb": 153664,
+      "summaryMs": 0.007375,
+      "top100Ms": 4.273292,
+      "pageMs": 2.301875,
+      "identityMs": 0.040833,
+      "singleUpdateMs": 0.014125,
+      "batchUpdateMs": 0.520083,
+      "largeDirRenameMs": 0.21375,
+      "crashRecoveryMs": 0.566916
+    },
+    {
+      "scale": 5000000,
+      "files": 5002499,
+      "entries": 5627635,
+      "dirs": 625136,
+      "initMs": 2.619833,
+      "writeMs": 40807.424167,
+      "finishMs": 35627.132041000004,
+      "writeTotalMs": 76434.556208,
+      "dbBytes": 1538428928,
+      "walPeakBytes": 22326312,
+      "peakRssKb": 493344,
+      "summaryMs": 0.007084,
+      "top100Ms": 72.72862500000001,
+      "pageMs": 46.675166999999995,
+      "identityMs": 0.034875,
+      "singleUpdateMs": 0.013125,
+      "batchUpdateMs": 0.5269590000000001,
+      "largeDirRenameMs": 0.307,
+      "crashRecoveryMs": 0.571083
+    }
+  ]
+}

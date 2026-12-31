@@ -1,0 +1,49 @@
+{
+  "command": "bench-muxlayer dev-scan (read-only HOME)",
+  "note": "Sanitized: real roots/paths removed. Same code path as Batch A (cleanup crate unchanged this batch).",
+  "totalWallMs": 49306,
+  "peakRssKb": 233808,
+  "stats": {
+    "analysisMs": 23975,
+    "discoveryMs": 10133,
+    "entriesDiscovered": 684256,
+    "entriesSized": 960768,
+    "finalizeMs": 8,
+    "globalMs": 2586,
+    "metadataFailures": 6,
+    "metadataMs": 1014,
+    "metadataProbes": 49,
+    "rustProjects": 637,
+    "sizingMs": 5671,
+    "subprocessCommands": 555,
+    "totalMs": 49302,
+    "worktreesMs": 1871
+  },
+  "counts": {
+    "assets": 335,
+    "candidates": 424,
+    "globalCaches": 14,
+    "projects": 1306,
+    "rustErrors": 6,
+    "rustOutsideAuthorized": 0,
+    "rustProjects": 48,
+    "rustShared": 0,
+    "rustUnverified": 11,
+    "rustWithTarget": 42,
+    "worktrees": 106
+  },
+  "errors": {
+    "incomplete": true,
+    "metadataFailed": 6,
+    "notFound": 0,
+    "other": 0,
+    "permissionDenied": 2,
+    "truncated": false
+  },
+  "batchA": {
+    "totalWallMs": 39910,
+    "subprocessCommands": 555,
+    "metadataProbes": 49,
+    "peakRssKb": 200000
+  }
+}

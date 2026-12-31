@@ -1,0 +1,70 @@
+{
+  "cargo_cleanup": {
+    "discovered": 228,
+    "executed": 228,
+    "passed": 228,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 0
+  },
+  "cargo_index": {
+    "discovered": 46,
+    "executed": 46,
+    "passed": 46,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 0,
+    "breakdown": {
+      "unit": 4,
+      "incremental": 24,
+      "index_integration": 18
+    }
+  },
+  "tauri_cleanup_r9_unified": {
+    "discovered": 5,
+    "executed": 5,
+    "passed": 5,
+    "failed": 0
+  },
+  "frontend_cleanup_scoped": {
+    "files": 11,
+    "discovered": 66,
+    "executed": 66,
+    "passed": 66,
+    "failed": 0
+  },
+  "frontend_typecheck": {
+    "command": "tsc --noEmit",
+    "status": "PASS"
+  },
+  "windows_cleanup_check": {
+    "command": "cargo check -p muxlayer-cleanup --target x86_64-pc-windows-msvc --offline",
+    "status": "PASS"
+  },
+  "windows_index_check": {
+    "command": "cargo check -p muxlayer-index --target x86_64-pc-windows-msvc --offline",
+    "status": "BLOCKED",
+    "reason": "bundled SQLite cc-rs cross compile: stdlib.h not found (MSVC SDK headers unavailable)"
+  },
+  "fmt_check": {
+    "command": "cargo fmt --all -- --check",
+    "status": "FAIL_PREEXISTING",
+    "note": "pre-existing formatting diffs across cleanup crate and older index code; no unrelated reformat performed"
+  },
+  "clippy": {
+    "status": "WARNINGS_PREEXISTING",
+    "note": "new code warnings resolved; remaining are pre-existing style warnings in cleanup/index crates"
+  },
+  "frontend_full": {
+    "files": 82,
+    "tests": 1143,
+    "passed": 1143,
+    "failed": 0
+  },
+  "frontend_cleanup_after_review": {
+    "files": 7,
+    "tests": 35,
+    "passed": 35,
+    "failed": 0
+  }
+}
