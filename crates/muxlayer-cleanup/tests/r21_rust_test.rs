@@ -316,6 +316,7 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .output()
         .unwrap();
     assert!(
@@ -323,9 +324,14 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let active = muxlayer_cleanup::rustmod::cargo_version().expect("active cargo version");
+    if !muxlayer_cleanup::rustmod::cargo_capability(&active).cleanup_enabled {
+        eprintln!("skip: active cargo {active} is not a verified cleanup-capable version");
+        return;
+    }
     fs::write(
         proj.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"1.95.0\"\n",
+        format!("[toolchain]\nchannel = \"{active}\"\n"),
     )
     .unwrap();
     let snap = scan_root(&root);
@@ -335,9 +341,10 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         .find(|a| a.kind == "rust_profile_artifacts" && a.cleanable)
         .expect("cleanable profile bundle for installed pinned toolchain");
     // Change the pinned channel after scan; the existing plan must be rejected.
+    let changed = if active == "1.94.0" { "1.95.0" } else { "1.94.0" };
     fs::write(
         proj.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"1.94.0\"\n",
+        format!("[toolchain]\nchannel = \"{changed}\"\n"),
     )
     .unwrap();
     let policy = ProtectionPolicy::default();
@@ -375,6 +382,7 @@ fn missing_pinned_toolchain_stays_read_only_without_installing() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -479,6 +487,7 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .output()
         .unwrap();
     assert!(

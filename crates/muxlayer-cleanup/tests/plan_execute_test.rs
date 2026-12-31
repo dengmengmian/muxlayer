@@ -31,7 +31,9 @@ fn cargo(dir: &Path, args: &[&str], slow_ms: Option<u64>) -> Command {
     cmd.args(args).current_dir(dir);
     cmd.env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR");
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1");
     if let Some(ms) = slow_ms {
         cmd.env("SLOW_BUILD_MS", ms.to_string());
     }

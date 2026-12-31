@@ -28,6 +28,7 @@ fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .env("CARGO_INCREMENTAL", "1");
     cmd.output().unwrap()
 }

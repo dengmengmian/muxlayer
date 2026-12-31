@@ -174,6 +174,7 @@ fn is_network_fs(fs_type: &str) -> bool {
     )
 }
 
+#[cfg(unix)]
 pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
     let vfs = rustix::fs::statvfs(path).ok()?;
     let frsize = if vfs.f_frsize > 0 {
@@ -238,6 +239,13 @@ pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
         local: !network,
         network,
     })
+}
+
+/// Windows volume capacity/accounting is not implemented yet; callers treat
+/// `None` as "volume info unavailable" instead of inventing values.
+#[cfg(not(unix))]
+pub fn volume_info(_path: &Path) -> Option<VolumeInfo> {
+    None
 }
 
 /// List the startup volume and mounted local external volumes under
