@@ -22,6 +22,7 @@ use muxlayer_index::names::fnv1a_hex;
 use muxlayer_index::query::{
     self, IndexedDirRow, IndexedFileRow, ScopeInfo,
 };
+use muxlayer_index::derive::{derive_views, DeriveOptions, DeriveScope, DerivedViews};
 use muxlayer_index::sync::{sync_scope, CoverageContext, SyncOutcome, SyncRequest};
 use muxlayer_index::writer::{CursorUpdate, ScopeSpec, WalkSummary};
 use muxlayer_cleanup::accounting::AccountingSummary;
@@ -70,6 +71,8 @@ pub struct ScanMetrics {
     pub index_bytes: u64,
     pub external_subprocess_count: u64,
     pub modules_skipped_unchanged: bool,
+    pub disk_derived_from_index: bool,
+    pub filesystem_access: Option<serde_json::Value>,
     pub phase_ms: BTreeMap<String, i64>,
 }
 
@@ -1121,10 +1124,17 @@ fn module_cache_reusable(
                 .lock()
                 .ok()
                 .and_then(|r| r.as_ref().map(|r| r.generation));
-            job.state == "completed" && cached_gen == Some(gcd)
+            let scope_ok = c
+                .scope_fingerprint
+                .lock()
+                .ok()
+                .map(|s| s.as_deref() == Some(fp.as_str()))
+                .unwrap_or(false);
+            job.state == "completed" && cached_gen == Some(gcd) && scope_ok
         }))
         .unwrap_or(false);
-    disk_ok && large_ok && dupes_ok && smart_ok && manager.dev_scan_reusable()
+    // dev cache must match both the current generation and resolved roots.
+    disk_ok && large_ok && dupes_ok && smart_ok && manager.dev_scan_reusable_for(resolved)
 }
 
 const ALL_MODULES: [&str; 5] = ["disk", "large", "dupes", "dev", "smart"];
@@ -1187,8 +1197,18 @@ fn start_module(
     set_module(shared, job_id, name, "running", None);
     let res: Result<(), AppError> = match name {
         "disk" => super::diskj::start_disk_scan(manager, None, Some(scope_json.to_string())).map(|_| ()),
-        "large" => super::largej::start_large_scan(manager, Vec::new(), None, Some(scope_json.to_string())).map(|_| ()),
-        "dupes" => super::dupesj::start_dupes_scan(manager, Vec::new(), None, Some(scope_json.to_string())).map(|_| ()),
+        "large" => super::largej::start_large_scan_from_inventory(
+            manager,
+            None,
+            Some(scope_json.to_string()),
+        )
+        .map(|_| ()),
+        "dupes" => super::dupesj::start_dupes_scan_from_inventory(
+            manager,
+            None,
+            Some(scope_json.to_string()),
+        )
+        .map(|_| ()),
         "dev" => manager.start_scan_with_resolved(Some(resolved)).map(|_| ()),
         "smart" => super::smart_api::start_smart_scan_scoped(manager, Some(resolved.clone())).map(|_| ()),
         _ => Err(AppError::internal("未知扫描模块")),
@@ -1217,6 +1237,94 @@ fn cancel_module(shared: &CleanupShared, manager: &CleanupManager, name: &str) {
     }
 }
 
+/// Derive disk tree + shared snapshot from the published index generation and
+/// install them; no filesystem traversal (Batch A.1.1 single-pass).
+fn derive_inventory_views(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    sync_info: &IndexSyncInfo,
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<DerivedViews, AppError> {
+    let path = index_db_path(shared);
+    let conn = IndexDb::open_reader(&path)
+        .map_err(|e| AppError::internal(format!("无法读取共享清单索引：{e}")))?;
+    let scopes: Vec<DeriveScope> = if sync_info.scopes.is_empty() {
+        resolved
+            .roots
+            .iter()
+            .map(|r| DeriveScope {
+                scope_fingerprint: scope_spec_for(resolved, r).scope_fingerprint,
+                root: r.clone(),
+            })
+            .collect()
+    } else {
+        sync_info
+            .scopes
+            .iter()
+            .map(|s| DeriveScope {
+                scope_fingerprint: s.scope_fingerprint.clone(),
+                root: s.root_path.clone(),
+            })
+            .collect()
+    };
+    let settings = shared.load_settings().unwrap_or_default();
+    let large_bytes = u64::from(settings.large_file_threshold_mb).saturating_mul(1024 * 1024);
+    let dupes_bytes = u64::from(settings.duplicate_min_size_mb).saturating_mul(1024 * 1024);
+    let floor = large_bytes
+        .min(dupes_bytes)
+        .min(muxlayer_cleanup::snapshot::SNAPSHOT_MIN_RECORD_BYTES);
+    let mut permission_denied = 0u64;
+    let mut partial_reason: Option<String> = None;
+    for cov in &sync_info.coverage {
+        permission_denied = permission_denied
+            .saturating_add(cov.get("permissionDenied").and_then(|v| v.as_u64()).unwrap_or(0));
+        let partial = cov
+            .get("coverageState")
+            .and_then(|v| v.as_str())
+            .map(|s| s != "complete")
+            .unwrap_or(false);
+        if partial && partial_reason.is_none() {
+            partial_reason = cov
+                .get("partialReasons")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| Some("coverage_partial".to_string()));
+        }
+    }
+    if permission_denied == 0 && partial_reason.is_none() && sync_info.unreadable_dirs > 0 {
+        partial_reason = Some("incremental_unreadable_dirs".to_string());
+    }
+    let coverage_partial = sync_info.watcher_unavailable
+        || partial_reason.is_some()
+        || sync_info
+            .coverage
+            .iter()
+            .any(|c| c.get("coverageState").and_then(|v| v.as_str()).map(|s| s != "complete").unwrap_or(false));
+    let now = now_ms();
+    let opts = DeriveOptions {
+        scope_fingerprint: resolved.fingerprint.clone(),
+        scope_kind: scope_api::kind_key(resolved.kind).to_string(),
+        scope_label_key: resolved.label_key.clone(),
+        roots: resolved.roots.clone(),
+        roots_display: resolved.roots_display.clone(),
+        volume_ids: resolved.volume_ids.clone(),
+        exclusions: resolved.exclusions.clone(),
+        home: Some(shared.home.clone()),
+        generation: shared.generation(),
+        snapshot_min_bytes: floor,
+        record_limit: muxlayer_cleanup::snapshot::SNAPSHOT_MAX_RECORDED_FILES,
+        snapshot_id: format!("idx-{}", now),
+        now_ms: now,
+        coverage_partial,
+        permission_denied,
+        partial_reason,
+    };
+    derive_views(&conn, &scopes, &opts, Some(cancel))
+        .map_err(|e| AppError::internal(format!("无法从共享清单派生结果：{e}")))
+}
+
 fn run_coordinator(
     manager: Arc<CleanupManager>,
     job_id: String,
@@ -1228,6 +1336,7 @@ fn run_coordinator(
     let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let cancelled = || cancel.load(Ordering::SeqCst);
     let commands_before = muxlayer_cleanup::proc::commands_executed();
+    muxlayer_cleanup::access::reset();
     let mut metrics = ScanMetrics {
         scope_fingerprint: resolved.fingerprint.clone(),
         ..Default::default()
@@ -1333,6 +1442,8 @@ fn run_coordinator(
         metrics.modules_skipped_unchanged = true;
         metrics.external_subprocess_count = muxlayer_cleanup::proc::commands_executed()
             .saturating_sub(commands_before);
+        metrics.filesystem_access =
+            serde_json::to_value(muxlayer_cleanup::access::snapshot()).ok();
         update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
         if coverage_partial {
             finalize(
@@ -1348,17 +1459,103 @@ fn run_coordinator(
         return;
     }
 
-    // 2b. Run modules: disk, dev and smart start concurrently; large/dupes
-    // reuse the shared snapshot as soon as disk finishes (no second base
-    // traversal). Each module publishes its own completion so the UI can show
-    // partial results while others still run.
-    update_unified(&shared, &job_id, |s| s.phase = "modules".to_string());
+    // 2b. Derive disk tree + shared snapshot from the published index
+    // generation (single base enumeration; no disk re-walk). Then run the
+    // remaining modules concurrently; large/dupes consume the derived shared
+    // snapshot and refuse to fall back to an independent disk scan.
+    update_unified(&shared, &job_id, |s| s.phase = "deriving".to_string());
     let t_modules = std::time::Instant::now();
     let mut runtimes: Vec<ModuleRuntime> = ALL_MODULES
         .iter()
         .map(|n| ModuleRuntime::new(n))
         .collect();
     let mut failures: Vec<String> = Vec::new();
+    // A new derivation invalidates every previous derived view: bump the
+    // business generation and drop the shared snapshot first so a failed or
+    // truncated derivation can never fall back to previous-cycle results.
+    shared.bump_generation();
+    shared.clear_scan_snapshot();
+    let t_derive = std::time::Instant::now();
+    let derive_res = derive_inventory_views(&shared, &resolved, &sync_info, &(|| cancelled()));
+    metrics
+        .phase_ms
+        .insert(
+            "derive_disk".to_string(),
+            t_derive.elapsed().as_millis() as i64,
+        );
+    let derive_generation = shared.generation();
+    match derive_res {
+        Ok(views) => {
+            let snapshot_truncated = views.stats.snapshot_truncated;
+            match super::diskj::install_derived_disk_snapshot(
+                &shared,
+                views.disk,
+                &resolved,
+                derive_generation,
+            ) {
+                Ok(_) => {
+                    set_module(&shared, &job_id, "disk", "done", None);
+                    metrics.disk_derived_from_index = true;
+                    runtimes[0].started = true;
+                    runtimes[0].terminal = true;
+                }
+                Err(e) => {
+                    set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
+                    failures.push(format!("disk:{}", e.message));
+                    runtimes[0].started = true;
+                    runtimes[0].terminal = true;
+                    runtimes[0].failed = true;
+                }
+            }
+            if snapshot_truncated {
+                // Shared snapshot exceeded the record cap: large/dupes cannot
+                // derive safely and must not re-walk the disk.
+                for idx in [1usize, 2usize] {
+                    set_module(
+                        &shared,
+                        &job_id,
+                        runtimes[idx].name,
+                        "failed",
+                        Some("共享清单快照超过记录上限".to_string()),
+                    );
+                    runtimes[idx].started = true;
+                    runtimes[idx].terminal = true;
+                    runtimes[idx].failed = true;
+                }
+                failures.push("large:snapshot_record_truncated".to_string());
+                failures.push("dupes:snapshot_record_truncated".to_string());
+            } else {
+                scope_api::store_shared_snapshot(
+                    &shared,
+                    views.snapshot,
+                    &resolved,
+                    derive_generation,
+                );
+            }
+            update_unified(&shared, &job_id, |s| {
+                s.metrics = metrics.clone();
+            });
+        }
+        Err(e) => {
+            set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
+            failures.push(format!("disk:{}", e.message));
+            for idx in [0usize, 1usize, 2usize] {
+                runtimes[idx].started = true;
+                runtimes[idx].terminal = true;
+                runtimes[idx].failed = true;
+                if idx != 0 {
+                    set_module(
+                        &shared,
+                        &job_id,
+                        runtimes[idx].name,
+                        "skipped",
+                        Some("共享清单不可用".to_string()),
+                    );
+                }
+            }
+        }
+    }
+    update_unified(&shared, &job_id, |s| s.phase = "modules".to_string());
     let mut phase_ms_index = 0usize;
 
     let start = |rt: &mut ModuleRuntime,
@@ -1418,23 +1615,12 @@ fn run_coordinator(
         }
         // Start the independent modules on the first iteration.
         if !runtimes[0].started {
-            for idx in [0usize, 3usize, 4usize] {
-                // disk, dev, smart
-                let shared_ref = &shared;
-                let manager_ref = &manager;
-                let rt = &mut runtimes[idx];
-                start(
-                    rt,
-                    shared_ref,
-                    manager_ref,
-                    &job_id,
-                    &scope_json,
-                    &mut failures,
-                );
-            }
+            // Disk is derived (not a job).
+            runtimes[0].started = true;
         }
-        // large/dupes start once disk reached a terminal state (they reuse
-        // the shared snapshot produced by disk when it completed).
+        // large/dupes start first once the derived shared snapshot is in
+        // place (generation is still current), consuming it without any
+        // filesystem re-walk.
         if runtimes[0].terminal {
             for idx in [1usize, 2usize] {
                 if !runtimes[idx].started {
@@ -1450,6 +1636,25 @@ fn run_coordinator(
                         &mut failures,
                     );
                 }
+            }
+        }
+        if !runtimes[3].started {
+            for idx in [3usize, 4usize] {
+                // dev, smart
+                let shared_ref = &shared;
+                let manager_ref = &manager;
+                let rt = &mut runtimes[idx];
+                if rt.terminal {
+                    continue;
+                }
+                start(
+                    rt,
+                    shared_ref,
+                    manager_ref,
+                    &job_id,
+                    &scope_json,
+                    &mut failures,
+                );
             }
         }
         // Poll started modules.
@@ -1501,6 +1706,8 @@ fn run_coordinator(
         .insert("modules".to_string(), t_modules.elapsed().as_millis() as i64);
     metrics.external_subprocess_count = muxlayer_cleanup::proc::commands_executed()
         .saturating_sub(commands_before);
+    metrics.filesystem_access =
+        serde_json::to_value(muxlayer_cleanup::access::snapshot()).ok();
     update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
 
     if cancelled() {
@@ -2029,6 +2236,12 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                     None,
                 ) {
                     Ok(outcome) => {
+                        // Background index refresh: invalidate derived business
+                        // results so the next scan/reopen cannot reuse stale
+                        // module caches (R9-059/R9-060).
+                        shared.bump_generation();
+                        shared.clear_scan_snapshot();
+                        manager.mark_dev_stale();
                         if let Ok(mut guard) = shared.unified.lock() {
                             if let Some(status) = guard.as_mut() {
                                 if status.state != "running" {

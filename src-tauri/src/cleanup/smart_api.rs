@@ -21,6 +21,9 @@ use super::shared::{CleanupShared, JobSlot, JobView};
 pub struct SmartCache {
     pub slot: JobSlot<SmartScanCache>,
     pub generation: Mutex<u64>,
+    /// Resolved-scope fingerprint the cached smart result was derived for
+    /// (R9-067); `None` = legacy/direct scan without a unified scope.
+    pub scope_fingerprint: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,7 +163,12 @@ pub fn start_smart_scan_scoped(
         // immediately considered stale by plan creation.
         let gen_now = shared.generation();
         update("scanning");
-        let scan = scan_smart_cancellable(
+        let scope_fp_for_cache = resolved
+            .as_ref()
+            .map(|r| r.fingerprint.clone());
+        let scan = muxlayer_cleanup::access::with_consumer(
+            muxlayer_cleanup::access::ScanConsumer::Smart,
+            || scan_smart_cancellable(
             &SmartInput {
                 home: &shared.home,
                 temp_dir: &temp,
@@ -179,6 +187,7 @@ pub fn start_smart_scan_scoped(
                 scope: &scope,
             },
             &cancel_fn,
+        ),
         );
         let cancelled = cancel_fn();
         if let Ok(slot_guard) = shared.smart.lock() {
@@ -200,6 +209,9 @@ pub fn start_smart_scan_scoped(
                     }
                     if let Ok(mut g) = cache.generation.lock() {
                         *g = gen_now;
+                    }
+                    if let Ok(mut g) = cache.scope_fingerprint.lock() {
+                        *g = scope_fp_for_cache.clone();
                     }
                     cache.slot.update_progress(|v| {
                         v.generation = gen_now;

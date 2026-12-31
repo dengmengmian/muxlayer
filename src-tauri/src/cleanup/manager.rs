@@ -1403,6 +1403,34 @@ impl CleanupManager {
         !current.stale && status.state == ScanState::Completed
     }
 
+    /// Scope-bound variant (R9-067): a completed dev result is reusable only
+    /// when its scanned root set equals the coordinator's resolved roots.
+    pub fn dev_scan_reusable_for(
+        &self,
+        resolved: &muxlayer_cleanup::scope::ResolvedScope,
+    ) -> bool {
+        if !self.dev_scan_reusable() {
+            return false;
+        }
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        let Some(current) = st.current.as_ref() else {
+            return false;
+        };
+        let mut snap_roots: Vec<std::path::PathBuf> = current
+            .snapshot
+            .roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let mut want_roots: Vec<std::path::PathBuf> =
+            resolved.roots.iter().map(std::path::PathBuf::from).collect();
+        snap_roots.sort();
+        want_roots.sort();
+        snap_roots == want_roots
+    }
+
     pub fn scan_result_json(&self) -> Result<String, AppError> {
         let current = {
             let st = self.lock()?;

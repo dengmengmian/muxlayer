@@ -18,6 +18,7 @@ import {
 import { events } from "@/lib/bindings";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
+import { useCleanupR3 } from "@/store/cleanupR3";
 import { useCleanupDisk } from "@/store/cleanupDisk";
 import { useCleanupScan } from "@/store/cleanupScan";
 import { PlanDialog } from "@/components/cleanup/PlanDialog";
@@ -236,6 +237,25 @@ export function CleanupLayout() {
         useCleanup
           .getState()
           .handleScanProgress(event.payload as unknown as ScanProgressPayload);
+      }),
+      events.cleanupIndexUpdated.listen(() => {
+        // Background index refresh: refresh derived views (debounced) unless a
+        // unified scan is running (it drives its own progressive refresh).
+        if (useCleanupScan.getState().state === "running") return;
+        const any = globalThis as unknown as {
+          __muxlayerIndexRefresh?: ReturnType<typeof setTimeout>;
+        };
+        if (any.__muxlayerIndexRefresh) clearTimeout(any.__muxlayerIndexRefresh);
+        any.__muxlayerIndexRefresh = setTimeout(() => {
+          void Promise.allSettled([
+            useCleanupDisk.getState().loadDiskState(),
+            useCleanupDisk.getState().loadLargeView({ offset: 0 }),
+            useCleanupDisk.getState().loadDupesView(0),
+            useCleanupDisk.getState().loadScope(),
+            useCleanupR3.getState().loadOverview(),
+            useCleanupR3.getState().loadSmartView(),
+          ]);
+        }, 400);
       }),
       events.cleanupScanFinished.listen((event) => {
         void useCleanup

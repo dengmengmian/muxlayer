@@ -65,6 +65,8 @@ export interface ScanMetrics {
   indexBytes?: number;
   externalSubprocessCount?: number;
   modulesSkippedUnchanged?: boolean;
+  diskDerivedFromIndex?: boolean;
+  filesystemAccess?: Record<string, unknown> | null;
   phaseMs?: Record<string, number>;
 }
 

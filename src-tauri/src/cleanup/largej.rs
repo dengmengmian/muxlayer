@@ -92,6 +92,26 @@ pub fn start_large_scan(
     min_size_mb: Option<u32>,
     scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
+    start_large_scan_inner(manager, roots, min_size_mb, scope_json, false)
+}
+
+/// Coordinator entry: results must be derived from the shared inventory
+/// snapshot. Never falls back to an independent filesystem traversal.
+pub fn start_large_scan_from_inventory(
+    manager: &Arc<CleanupManager>,
+    min_size_mb: Option<u32>,
+    scope_json: Option<String>,
+) -> Result<JobView, AppError> {
+    start_large_scan_inner(manager, Vec::new(), min_size_mb, scope_json, true)
+}
+
+fn start_large_scan_inner(
+    manager: &Arc<CleanupManager>,
+    roots: Vec<String>,
+    min_size_mb: Option<u32>,
+    scope_json: Option<String>,
+    derived_only: bool,
+) -> Result<JobView, AppError> {
     let shared = &manager.shared;
     if shared.op_running.load(Ordering::SeqCst) {
         return Err(AppError::new(
@@ -150,6 +170,16 @@ pub fn start_large_scan(
             Ok(None) => (None, Some("NO_SNAPSHOT".to_string())),
             Err(reason) => (None, Some(reason.to_string())),
         };
+    if derived_only && shared_snap.is_none() {
+        cache.slot.finish("failed", "failed", Some("共享清单快照不可用".to_string()));
+        return Err(AppError::new(
+            "INVENTORY_SNAPSHOT_UNAVAILABLE",
+            format!(
+                "共享清单快照不可用，拒绝重新遍历磁盘：{}",
+                reuse_reason.unwrap_or_else(|| "NO_SNAPSHOT".to_string())
+            ),
+        ));
+    }
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
     }
