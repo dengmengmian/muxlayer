@@ -1,664 +1,472 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AppWindow,
   Brush,
+  ChevronRight,
   Clock,
   Copy,
   FileSearch,
   FolderSearch,
   HardDrive,
   RefreshCw,
-  Rocket,
   ShieldAlert,
   Sparkles,
-  Trash2,
 } from "lucide-react";
-import { Button, Notice, Tag } from "@/components/ui";
-import {
-  formatBytes,
-  formatIso,
-  historyDisplayStatus,
-  localizeBackendText,
-} from "@/lib/cleanupFormat";
-import { historyKindKey } from "@/lib/cleanupR3Format";
+import { Button } from "@/components/ui";
+import { IconBadge, ScanningView } from "@/components/cleanup/r8";
+import { formatBytes } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
-import type { ModuleStatus } from "@/types/cleanupR3";
+import { useCleanupScan } from "@/store/cleanupScan";
+import { useRecommendedCleanup } from "@/store/cleanupRecommended";
+import type { CleanupTone } from "@/components/cleanup/r8";
 
-function moduleStateText(
-  t: (k: string, vars?: Record<string, string | number>) => string,
-  status: ModuleStatus,
-  locale: string
-): string {
-  if (!status.loaded) return t("cleanup.overview.moduleNotScanned");
-  if (status.state === "running") return t("cleanup.overview.moduleRunning");
-  if (status.stale) return t("cleanup.overview.moduleStale");
-  if (status.lastScanAtMs && status.lastScanAtMs > 0) {
-    return t("cleanup.last_scan", {
-      time: formatIso(new Date(status.lastScanAtMs).toISOString(), locale),
-    });
-  }
-  return t("cleanup.overview.moduleReady");
+function useTimeText(ms: number | null | undefined, locale: string) {
+  return useMemo(() => {
+    if (!ms) return "";
+    try {
+      return new Intl.DateTimeFormat(locale === "zh" ? "zh-CN" : "en-US", {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date(ms));
+    } catch {
+      return "";
+    }
+  }, [ms, locale]);
 }
 
 export function OverviewPage() {
   const { t, locale } = useI18n();
   const navigate = useNavigate();
   const overview = useCleanupR3((s) => s.overview);
-  const loading = useCleanupR3((s) => s.overviewLoading);
-  const error = useCleanupR3((s) => s.overviewError);
-  const load = useCleanupR3((s) => s.loadOverview);
-  const devStatus = useCleanup((s) => s.status);
-  const historyLoading = useCleanup((s) => s.historyLoading);
+  const loadOverview = useCleanupR3((s) => s.loadOverview);
+  const devScan = useCleanup((s) => s.scan);
+  const fullScanState = useCleanupScan((s) => s.state);
+  const fullScanPhase = useCleanupScan((s) => s.phase);
+  const fullScanError = useCleanupScan((s) => s.errorCode);
+  const fullScanMessage = useCleanupScan((s) => s.errorMessage);
+  const cancelRequested = useCleanupScan((s) => s.cancelRequested);
+  const startFullScan = useCleanupScan((s) => s.startFullScan);
+  const cancelFullScan = useCleanupScan((s) => s.cancelFullScan);
+  const reviewRecommended = useRecommendedCleanup((s) => s.review);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void loadOverview();
+  }, [loadOverview]);
 
-  const v = overview?.volume;
+  useEffect(() => {
+    if (
+      fullScanState === "completed" ||
+      fullScanState === "cancelled" ||
+      fullScanState === "failed"
+    ) {
+      void loadOverview();
+    }
+  }, [fullScanState, loadOverview]);
+
+  const lastScanMs = useMemo(() => {
+    if (!overview) return null;
+    const times = [
+      overview.smart.lastScanAtMs,
+      overview.dev.lastScanAtMs,
+      overview.diskScan.lastScanAtMs,
+      overview.large.lastScanAtMs,
+      overview.dupes.lastScanAtMs,
+    ].filter((v): v is number => typeof v === "number" && v > 0);
+    return times.length ? Math.max(...times) : null;
+  }, [overview]);
+  const lastScanText = useTimeText(lastScanMs, locale);
+
+  const hasResult =
+    !!overview &&
+    (overview.smart.loaded ||
+      overview.dev.loaded ||
+      overview.diskScan.loaded ||
+      overview.large.loaded ||
+      overview.dupes.loaded);
+
+  const volume = overview?.volume ?? null;
+  const available = volume?.availableBytes ?? 0;
+  const used = volume?.usedBytes ?? 0;
+  const total = volume?.totalBytes ?? 0;
   const usedPct =
-    v && v.totalBytes > 0
-      ? Math.min(100, Math.max(0, (v.usedBytes / v.totalBytes) * 100))
-      : null;
+    total > 0 ? Math.min(100, Math.max(0, (used / total) * 100)) : 0;
 
-  const cardClass =
-    "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card px-4 py-3 text-left transition-colors hover:bg-hover";
+  const recommended = overview?.recommendedCleanupBytes ?? 0;
+  const smartRecommended = overview?.smartDefaultBytes ?? 0;
+  const devRecommended = overview?.devRecommendedBytes ?? 0;
 
-  const smartStatus: ModuleStatus = overview?.smart ?? {
-    loaded: false,
-    stale: false,
-    lastScanAtMs: null,
-    state: "idle",
-  };
+  const scanning = fullScanState === "running";
+  const phaseText = (() => {
+    switch (fullScanPhase) {
+      case "disk":
+        return t("cleanup.r8.scanPhaseDisk");
+      case "large":
+        return t("cleanup.r8.scanPhaseLarge");
+      case "dupes":
+        return t("cleanup.r8.scanPhaseDupes");
+      case "dev":
+        return t("cleanup.r8.scanPhaseDev");
+      case "smart":
+        return t("cleanup.r8.scanPhaseSmart");
+      default:
+        return "";
+    }
+  })();
+
+  if (scanning) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1260px] px-6 pt-6 max-[820px]:px-4">
+          <h1 className="text-[19px] font-semibold tracking-[-0.3px]">
+            {t("cleanup.overview.title")}
+          </h1>
+        </div>
+        <ScanningView
+          title={t("cleanup.r8.scanMacTitle")}
+          phase={phaseText}
+          detail={
+            overview?.smartDefaultBytes
+              ? t("cleanup.r8.foundSoFar", {
+                  size: formatBytes(overview.smartDefaultBytes),
+                })
+              : undefined
+          }
+          cancelLabel={t("cleanup.r8.stop")}
+          cancellingLabel={t("cleanup.r8.stopping")}
+          cancelRequested={cancelRequested}
+          onCancel={() => void cancelFullScan()}
+          footnote={t("cleanup.r8.scanFootNote")}
+        />
+      </div>
+    );
+  }
+
+  const row = (
+    to: string,
+    icon: typeof Sparkles,
+    tone: CleanupTone,
+    title: string,
+    desc: string,
+    value?: string,
+    hint?: string
+  ) => (
+    <button
+      type="button"
+      className="cleanup-row"
+      data-clickable="true"
+      onClick={() => navigate(to)}
+    >
+      <IconBadge icon={icon} tone={tone} />
+      <span className="min-w-0 flex-1 text-left">
+        <span className="block text-[13px] font-semibold">{title}</span>
+        <span className="mt-1 block truncate text-xs text-text-secondary">
+          {desc}
+        </span>
+      </span>
+      {value ? (
+        <span className="cleanup-num">
+          <span className="block text-[14px] font-semibold">{value}</span>
+          {hint ? (
+            <span className="block text-[11px] text-text-muted">{hint}</span>
+          ) : null}
+        </span>
+      ) : null}
+      <ChevronRight className="size-4 flex-none text-text-muted" aria-hidden />
+    </button>
+  );
+
+  const shortcut = (
+    to: string,
+    icon: typeof Sparkles,
+    tone: CleanupTone,
+    title: string,
+    desc: string
+  ) => (
+    <button
+      type="button"
+      onClick={() => navigate(to)}
+      className="flex min-w-0 items-center gap-3 rounded-[10px] border border-border px-4 py-3.5 text-left transition-colors hover:bg-hover"
+    >
+      <IconBadge icon={icon} tone={tone} className="!size-8 !rounded-lg" />
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13px] font-semibold">{title}</span>
+        <span className="mt-0.5 block truncate text-[11px] text-text-secondary">
+          {desc}
+        </span>
+      </span>
+      <ChevronRight className="size-4 flex-none text-text-muted" aria-hidden />
+    </button>
+  );
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-5">
-      <div className="mx-auto max-w-[1320px] pb-8 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto w-full max-w-[1260px] px-6 pb-8 pt-6 max-[820px]:px-4">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-[17px] font-semibold">
+            <h1 className="text-[19px] font-semibold tracking-[-0.3px]">
               {t("cleanup.overview.title")}
-            </h2>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {t("cleanup.overview.subtitle")}
-            </p>
+            </h1>
+            {hasResult && lastScanText ? (
+              <p className="mt-1.5 text-xs text-text-secondary">
+                {fullScanState === "completed"
+                  ? t("cleanup.r8.ov.justScanned")
+                  : t("cleanup.r8.ov.lastScanAt", { time: lastScanText })}
+              </p>
+            ) : null}
           </div>
-          <Button kind="default" busy={loading} onClick={() => void load()}>
-            <RefreshCw className="size-3.5" />
-            {t("cleanup.refresh")}
-          </Button>
+          {hasResult ? (
+            <Button
+              kind="default"
+              onClick={() => void startFullScan()}
+              disabled={scanning}
+            >
+              <RefreshCw className="size-3.5" aria-hidden />
+              {t("cleanup.r8.rescan")}
+            </Button>
+          ) : null}
         </div>
 
-        {error && (
-          <div className="mt-3">
-            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
+        {fullScanState === "failed" ? (
+          <div className="cleanup-notice" role="alert">
+            {t("cleanup.r8.scanFailed")}
+            {fullScanMessage ? ` · ${fullScanMessage}` : ""}
+            {fullScanError ? ` (${fullScanError})` : ""}
           </div>
-        )}
-
-        {loading && !overview && (
-          <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-24 animate-pulse rounded-lg border border-border bg-card"
-              />
-            ))}
+        ) : null}
+        {fullScanState === "cancelled" ? (
+          <div className="mb-3 rounded-lg border border-border bg-card-secondary px-3 py-2 text-xs text-text-secondary">
+            {t("cleanup.r8.scanCancelled")}
           </div>
-        )}
+        ) : null}
 
-        {overview && (
-          <>
-            {overview.warnings.length > 0 && (
-              <div className="mt-3 flex flex-col gap-2">
-                {overview.warnings.map((w, i) => (
-                  <Notice key={i} tone="warn">
-                    {localizeBackendText(w, locale)}
-                  </Notice>
-                ))}
+        <div className="cleanup-hero">
+          <div className="flex min-w-0 items-center gap-5">
+            <div
+              className="cleanup-ring"
+              style={{
+                background: `conic-gradient(var(--color-accent) ${
+                  usedPct
+                }%, var(--color-border) 0)`,
+              }}
+              role="img"
+              aria-label={t("cleanup.r8.ov.usedOf", {
+                used: formatBytes(used),
+                total: formatBytes(total),
+              })}
+            >
+              <HardDrive className="size-8 text-text-primary" aria-hidden />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs text-text-secondary">
+                {t("cleanup.r8.ov.availableLabel")}
               </div>
+              <div className="mt-1 text-[34px] font-semibold leading-tight tracking-[-1px] tabular-nums">
+                {formatBytes(available)}
+              </div>
+              <p className="mt-1 text-xs text-text-secondary">
+                {t("cleanup.r8.ov.usedOf", {
+                  used: formatBytes(used),
+                  total: formatBytes(total),
+                })}
+              </p>
+            </div>
+          </div>
+          <div className="cleanup-hero-right">
+            {hasResult ? (
+              <>
+                <div className="text-xs text-text-secondary">
+                  {t("cleanup.r8.recommended")}
+                </div>
+                <div className="mb-2 mt-1 text-[28px] font-semibold leading-tight tracking-[-0.6px] tabular-nums">
+                  {formatBytes(recommended)}
+                </div>
+                <p className="text-xs leading-relaxed text-text-secondary">
+                  {recommended > 0
+                    ? t("cleanup.r8.ov.recommendedSub")
+                    : t("cleanup.r8.ov.noRecommended")}
+                </p>
+                {recommended > 0 ? (
+                  <button
+                    type="button"
+                    className="btn mt-4 h-9 px-4 text-[13px]"
+                    data-kind="primary"
+                    onClick={() => {
+                      if (
+                        !devScan ||
+                        devScan.stale ||
+                        devScan.historical ||
+                        (overview?.dev.loaded && overview.dev.stale)
+                      ) {
+                        void startFullScan();
+                        return;
+                      }
+                      void reviewRecommended();
+                    }}
+                  >
+                    <Sparkles className="size-3.5" aria-hidden />
+                    {t("cleanup.r8.ov.cleanRecommended")}
+                  </button>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <h2 className="text-[14px] font-semibold">
+                  {t("cleanup.r8.ov.unscannedTitle")}
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-text-secondary">
+                  {t("cleanup.r8.ov.unscannedDesc")}
+                </p>
+                <Button
+                  kind="primary"
+                  className="mt-4 h-10 px-6 text-[13px]"
+                  onClick={() => void startFullScan()}
+                >
+                  {t("cleanup.r8.scan")}
+                </Button>
+              </>
             )}
+          </div>
+        </div>
 
-            <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr]">
-              <div className="rounded-lg border border-border bg-card px-4 py-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <HardDrive
-                      className="size-4 text-text-secondary"
-                      aria-hidden="true"
-                    />
-                    <h3 className="text-[14px] font-semibold">
-                      {t("cleanup.overview.disk")}
-                    </h3>
-                  </div>
-                  {v && (
-                    <Tag tone={v.readOnly ? "warn" : "neutral"}>
-                      {v.fsType} ·{" "}
-                      {v.network
-                        ? t("cleanup.disk.network")
-                        : t("cleanup.disk.local")}
-                    </Tag>
-                  )}
-                </div>
-                {v ? (
-                  <>
-                    <div className="mt-3 flex items-baseline gap-2">
-                      <span className="text-2xl font-semibold tabular-nums">
-                        {formatBytes(v.availableBytes)}
-                      </span>
-                      <span className="text-xs text-text-secondary">
-                        {t("cleanup.overview.availableOf", {
-                          total: formatBytes(v.totalBytes),
-                        })}
-                      </span>
-                    </div>
-                    <div
-                      role="progressbar"
-                      aria-label={t("cleanup.overview.diskUsed")}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={Math.round(usedPct ?? 0)}
-                      className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-hover"
-                    >
-                      <div
-                        className="h-full rounded-full bg-accent"
-                        style={{ width: `${usedPct ?? 0}%` }}
-                      />
-                    </div>
-                    <div className="mt-1.5 flex justify-between text-xs text-text-secondary">
-                      <span>
-                        {t("cleanup.overview.used", {
-                          size: formatBytes(v.usedBytes),
-                        })}
-                      </span>
-                      <span>
-                        {t("cleanup.disk.mount", { path: v.mountPoint })}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-[11px] text-text-muted">
-                      {t("cleanup.overview.apfsNote")}
-                    </p>
-                  </>
-                ) : (
-                  <p className="mt-2 text-xs text-text-secondary">
-                    {t("cleanup.overview.diskUnavailable")}
-                  </p>
-                )}
-              </div>
+        <div className="mb-3 mt-6 flex items-center justify-between gap-2">
+          <h2 className="text-[15px] font-semibold">
+            {t("cleanup.r8.ov.spaceCleanup")}
+          </h2>
+          {hasResult ? (
+            <span className="text-xs text-text-secondary">
+              {t("cleanup.r8.ov.other")}
+            </span>
+          ) : null}
+        </div>
+        <div className="cleanup-panel">
+          {row(
+            "/cleanup/smart",
+            Sparkles,
+            "blue",
+            t("cleanup.tab.smart"),
+            t("cleanup.r8.ov.smartDesc"),
+            overview?.smart.loaded ? formatBytes(smartRecommended) : undefined
+          )}
+          {row(
+            "/cleanup/dev",
+            Brush,
+            "violet",
+            t("cleanup.tab.dev"),
+            t("cleanup.r8.ov.devDesc"),
+            overview?.dev.loaded ? formatBytes(devRecommended) : undefined
+          )}
+          {row(
+            "/cleanup/large",
+            FileSearch,
+            "amber",
+            t("cleanup.tab.large"),
+            t("cleanup.r8.ov.largeDesc"),
+            overview?.large.loaded
+              ? formatBytes(overview.largeTotalBytes)
+              : undefined,
+            overview?.large.loaded ? t("cleanup.r8.needsConfirm") : undefined
+          )}
+          {row(
+            "/cleanup/duplicates",
+            Copy,
+            "green",
+            t("cleanup.tab.dupes"),
+            t("cleanup.r8.ov.dupesDesc"),
+            overview?.dupes.loaded
+              ? formatBytes(overview.dupesReclaimableBytes)
+              : undefined,
+            overview?.dupes.loaded ? t("cleanup.r8.needsConfirm") : undefined
+          )}
+        </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="text-xs text-text-secondary">
-                    {t("cleanup.overview.recommended")}
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
-                    {smartStatus.loaded
-                      ? formatBytes(overview.smartDefaultBytes)
-                      : "—"}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {smartStatus.loaded
-                      ? t("cleanup.overview.recommendedHint", {
-                          n: overview.smartDefaultCount,
-                        })
-                      : t("cleanup.overview.notScannedYet")}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="text-xs text-text-secondary">
-                    {t("cleanup.overview.quarantine")}
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
-                    {formatBytes(overview.quarantineBytes)}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.quarantineHint", {
-                      n: overview.quarantineCount,
-                    })}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="text-xs text-text-secondary">
-                    {t("cleanup.overview.trash")}
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
-                    {overview.trash.exists
-                      ? overview.trash.sizeKnown
-                        ? formatBytes(overview.trash.allocatedBytes)
-                        : "—"
-                      : formatBytes(0)}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.trashHint")}
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="text-xs text-text-secondary">
-                    {t("cleanup.overview.appsStat")}
-                  </div>
-                  <div className="mt-1 text-xl font-semibold tabular-nums">
-                    {overview.apps.loaded ? overview.appsCount : "—"}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {overview.apps.loaded
-                      ? t("cleanup.overview.appsHint")
-                      : t("cleanup.overview.notScannedYet")}
-                  </div>
-                </div>
-              </div>
+        <div className="mb-3 mt-6 flex items-center justify-between gap-2">
+          <h2 className="text-[15px] font-semibold">
+            {t("cleanup.r8.ov.other")}
+          </h2>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          {shortcut(
+            "/cleanup/apps",
+            AppWindow,
+            "neutral",
+            t("cleanup.tab.apps"),
+            overview?.apps.loaded
+              ? t("cleanup.r8.ov.appsDesc", { n: overview.appsCount })
+              : t("cleanup.r8.apps.desc")
+          )}
+          {shortcut(
+            "/cleanup/disk",
+            FolderSearch,
+            "neutral",
+            t("cleanup.tab.diskAnalysis"),
+            t("cleanup.r8.ov.diskDesc")
+          )}
+          {shortcut(
+            "/cleanup/quarantine",
+            ShieldAlert,
+            "neutral",
+            t("cleanup.tab.quarantine"),
+            overview && overview.quarantineCount > 0
+              ? t("cleanup.r8.ov.quarantineDesc", {
+                  n: overview.quarantineCount,
+                  size: formatBytes(overview.quarantineBytes),
+                })
+              : t("cleanup.r8.ov.quarantineEmpty")
+          )}
+        </div>
+
+        {overview && overview.recentHistory.length > 0 ? (
+          <>
+            <div className="mb-3 mt-6 flex items-center justify-between gap-2">
+              <h2 className="text-[15px] font-semibold">
+                {t("cleanup.r8.ov.recent")}
+              </h2>
+              <button
+                type="button"
+                className="text-xs text-text-secondary hover:text-text-primary"
+                onClick={() => navigate("/cleanup/history")}
+              >
+                {t("cleanup.overview.allHistory")}
+              </button>
             </div>
-
-            <div className="mt-5">
-              <h3 className="text-[14px] font-semibold">
-                {t("cleanup.overview.shortcuts")}
-              </h3>
-              <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="cleanup-panel">
+              {overview.recentHistory.slice(0, 3).map((h) => (
                 <button
+                  key={h.id}
                   type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/smart")}
+                  className="cleanup-row"
+                  data-clickable="true"
+                  onClick={() => navigate("/cleanup/history")}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <Sparkles
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.smart")}
+                  <IconBadge icon={Clock} tone="neutral" />
+                  <span className="min-w-0 flex-1 text-left">
+                    <span className="block truncate text-[13px] font-medium">
+                      {t(`cleanup.history.kind.${h.kind}`, h.kind)}
                     </span>
-                    <Tag
-                      tone={
-                        smartStatus.stale
-                          ? "warn"
-                          : overview.smart.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, smartStatus, locale)}
-                    </Tag>
-                  </div>
-                  <div className="text-xl font-semibold tabular-nums">
-                    {overview.smart.loaded
-                      ? formatBytes(overview.smartDefaultBytes)
-                      : "—"}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {overview.smart.loaded
-                      ? t("cleanup.overview.smartHint", {
-                          n: overview.smartItemCount,
-                          selectable: formatBytes(
-                            overview.smartSelectableBytes
-                          ),
+                    <span className="mt-0.5 block text-[11px] text-text-muted">
+                      {t("cleanup.r8.history.itemCount", { n: h.itemsTotal })}
+                    </span>
+                  </span>
+                  <span className="cleanup-num text-xs">
+                    {h.freedBytes > 0
+                      ? t("cleanup.r8.history.freed", {
+                          size: formatBytes(h.freedBytes),
                         })
-                      : t("cleanup.overview.smartNotScanned")}
-                  </div>
+                      : h.quarantinedBytes > 0
+                        ? t("cleanup.r8.history.quarantinedShort", {
+                            size: formatBytes(h.quarantinedBytes),
+                          })
+                        : ""}
+                  </span>
                 </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/dev")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <Brush
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.dev")}
-                    </span>
-                    <Tag
-                      tone={devStatus?.state === "running" ? "warn" : "neutral"}
-                    >
-                      {devStatus?.state === "running"
-                        ? t("cleanup.overview.moduleRunning")
-                        : overview.devSnapshotSavedAt
-                          ? t("cleanup.overview.moduleReady")
-                          : t("cleanup.overview.moduleNotScanned")}
-                    </Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {overview.devSnapshotSavedAt
-                      ? t("cleanup.last_scan", {
-                          time: formatIso(overview.devSnapshotSavedAt, locale),
-                        })
-                      : t("cleanup.overview.devNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.devHint")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/apps")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <AppWindow
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.apps")}
-                    </span>
-                    <Tag
-                      tone={
-                        overview.apps.stale
-                          ? "warn"
-                          : overview.apps.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, overview.apps, locale)}
-                    </Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {overview.apps.loaded
-                      ? t("cleanup.overview.appsCountN", {
-                          n: overview.appsCount,
-                        })
-                      : t("cleanup.overview.appsNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.appsHint2")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/disk")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <FolderSearch
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.diskAnalysis")}
-                    </span>
-                    <Tag
-                      tone={
-                        overview.diskScan.stale
-                          ? "warn"
-                          : overview.diskScan.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, overview.diskScan, locale)}
-                    </Tag>
-                  </div>
-                  <div
-                    className="truncate font-mono text-[11px] text-text-secondary"
-                    title={overview.diskRoot ?? ""}
-                  >
-                    {overview.diskRoot ?? t("cleanup.overview.diskNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {overview.diskScan.loaded
-                      ? t("cleanup.overview.diskScanned", {
-                          size: formatBytes(overview.diskTotalAllocatedBytes),
-                          n: overview.diskInaccessible,
-                        })
-                      : t("cleanup.overview.diskHint")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/large")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <FileSearch
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.large")}
-                    </span>
-                    <Tag
-                      tone={
-                        overview.large.stale
-                          ? "warn"
-                          : overview.large.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, overview.large, locale)}
-                    </Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {overview.large.loaded
-                      ? t("cleanup.overview.largeCount", {
-                          n: overview.largeTotalFound,
-                        })
-                      : t("cleanup.overview.largeNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.largeHint")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/duplicates")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <Copy
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.dupes")}
-                    </span>
-                    <Tag
-                      tone={
-                        overview.dupes.stale
-                          ? "warn"
-                          : overview.dupes.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, overview.dupes, locale)}
-                    </Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {overview.dupes.loaded
-                      ? t("cleanup.overview.dupesCount", {
-                          n: overview.dupesGroups,
-                          size: formatBytes(overview.dupesReclaimableBytes),
-                        })
-                      : t("cleanup.overview.dupesNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.dupesHint")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/startup")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <Rocket
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.startup")}
-                    </span>
-                    <Tag
-                      tone={
-                        overview.startupAttention > 0
-                          ? "warn"
-                          : overview.startup.loaded
-                            ? "live"
-                            : "neutral"
-                      }
-                    >
-                      {moduleStateText(t, overview.startup, locale)}
-                    </Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {overview.startup.loaded
-                      ? t("cleanup.overview.startupCount", {
-                          n: overview.startupTotal,
-                          attention: overview.startupAttention,
-                        })
-                      : t("cleanup.overview.startupNotScanned")}
-                  </div>
-                  <div className="text-[11px] text-text-muted">
-                    {t("cleanup.overview.startupHint")}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  className={cardClass}
-                  onClick={() => navigate("/cleanup/leftovers")}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-2 text-[13px] font-semibold">
-                      <Trash2
-                        className="size-4 text-text-secondary"
-                        aria-hidden="true"
-                      />
-                      {t("cleanup.tab.leftovers")}
-                    </span>
-                    <Tag tone="neutral">{t("cleanup.overview.open")}</Tag>
-                  </div>
-                  <div className="text-xs text-text-secondary">
-                    {t("cleanup.overview.leftoversHint")}
-                  </div>
-                </button>
-              </div>
-            </div>
-
-            <div className="mt-5 grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr]">
-              <div className="rounded-lg border border-border bg-card px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="flex items-center gap-2 text-[14px] font-semibold">
-                    <Clock
-                      className="size-4 text-text-secondary"
-                      aria-hidden="true"
-                    />
-                    {t("cleanup.overview.recentHistory")}
-                  </h3>
-                  <Button
-                    kind="ghost"
-                    onClick={() => navigate("/cleanup/history")}
-                  >
-                    {t("cleanup.overview.allHistory")}
-                  </Button>
-                </div>
-                {overview.recentHistory.length === 0 ? (
-                  <p className="mt-3 text-xs text-text-secondary">
-                    {historyLoading
-                      ? t("cleanup.scanning")
-                      : t("cleanup.overview.noHistory")}
-                  </p>
-                ) : (
-                  <ul className="mt-2 divide-y divide-border">
-                    {overview.recentHistory.slice(0, 5).map((h) => {
-                      const st = historyDisplayStatus(
-                        h.status,
-                        h.itemsCompleted,
-                        h.itemsSkipped,
-                        h.itemsFailed
-                      );
-                      return (
-                        <li key={h.id} className="flex items-center gap-2 py-2">
-                          <Tag tone={st.tone}>{t(st.key, h.status)}</Tag>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13px] font-medium">
-                              {t(historyKindKey(h.kind), h.kind)}
-                              <span className="ml-1.5 text-xs font-normal text-text-secondary">
-                                {t("cleanup.r3.dialog.items", {
-                                  n: h.itemsTotal,
-                                })}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-text-muted">
-                              {formatIso(h.startedAt, locale)}
-                              {h.freedBytes > 0 &&
-                                ` · ${t("cleanup.r3.result.fShort", {
-                                  size: formatBytes(h.freedBytes),
-                                })}`}
-                              {h.quarantinedBytes > 0 &&
-                                ` · ${t("cleanup.r3.result.qShort", {
-                                  size: formatBytes(h.quarantinedBytes),
-                                })}`}
-                            </div>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
-
-              <div className="flex flex-col gap-3">
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <h3 className="flex items-center gap-2 text-[14px] font-semibold">
-                    <ShieldAlert
-                      className="size-4 text-text-secondary"
-                      aria-hidden="true"
-                    />
-                    {t("cleanup.overview.safetyTitle")}
-                  </h3>
-                  <ul className="mt-2 list-disc space-y-1 pl-4 text-xs text-text-secondary">
-                    <li>{t("cleanup.overview.safety1")}</li>
-                    <li>{t("cleanup.overview.safety2")}</li>
-                    <li>{t("cleanup.overview.safety3")}</li>
-                  </ul>
-                  <div className="mt-2.5 flex items-center justify-between text-xs">
-                    <span className="text-text-secondary">
-                      {t("cleanup.overview.protections", {
-                        n: overview.protectionsCount,
-                      })}
-                    </span>
-                    <Button
-                      kind="ghost"
-                      onClick={() => navigate("/cleanup/settings")}
-                    >
-                      {t("cleanup.tab.settings")}
-                    </Button>
-                  </div>
-                </div>
-                <div className="rounded-lg border border-border bg-card px-4 py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs text-text-secondary">
-                        {t("cleanup.overview.quarantineManage")}
-                      </div>
-                      <div className="text-[13px] font-medium">
-                        {t("cleanup.overview.quarantineManageHint", {
-                          n: overview.quarantineCount,
-                        })}
-                      </div>
-                    </div>
-                    <Button
-                      kind="default"
-                      onClick={() => navigate("/cleanup/quarantine")}
-                    >
-                      {t("cleanup.tab.quarantine")}
-                    </Button>
-                  </div>
-                </div>
-              </div>
+              ))}
             </div>
           </>
-        )}
+        ) : null}
       </div>
     </div>
   );

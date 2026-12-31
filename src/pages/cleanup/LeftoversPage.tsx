@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search, Trash2, X } from "lucide-react";
-import { Button, Notice, Tag } from "@/components/ui";
+import { ChevronDown, ChevronRight, FolderOpen, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui";
+import {
+  CleanupPageShell,
+  EmptyState,
+  IconBadge,
+  PageHeader,
+  SearchInput,
+  SelectionBar,
+  SummaryBar,
+  Toolbar,
+} from "@/components/cleanup/r8";
 import { Checkbox } from "@/components/cleanup/Bits";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
@@ -9,15 +19,27 @@ import {
   formatDateTime,
   localizeBackendText,
 } from "@/lib/cleanupFormat";
-import {
-  appCategoryKey,
-  associatedReasonKey,
-  evidenceKey,
-  riskTone,
-} from "@/lib/cleanupR3Format";
+import { appCategoryKey } from "@/lib/cleanupR3Format";
 import { useI18n } from "@/lib/i18n";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import type { LeftoverItem } from "@/types/cleanupR3";
+import { cn } from "@/lib/utils";
+
+function looksLikeBundleId(text: string): boolean {
+  return (
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+){1,}$/.test(text) &&
+    !/\s/.test(text) &&
+    !/\.(plist|savedState)$/i.test(text)
+  );
+}
+
+function friendlyName(item: LeftoverItem): string {
+  const cleaned = item.label.replace(/\.(plist|savedState)$/i, "");
+  if (!looksLikeBundleId(cleaned)) return cleaned;
+  const parts = item.path.split("/").filter(Boolean);
+  const base = parts[parts.length - 1] ?? cleaned;
+  return base.replace(/\.(plist|savedState)$/i, "");
+}
 
 export function LeftoversPage() {
   const { t, locale } = useI18n();
@@ -29,7 +51,6 @@ export function LeftoversPage() {
   const loadApps = useCleanupR3((s) => s.loadApps);
   const loadLeftovers = useCleanupR3((s) => s.loadLeftovers);
   const toggle = useCleanupR3((s) => s.toggleLeftover);
-  const selectAll = useCleanupR3((s) => s.selectAllLeftovers);
   const clear = useCleanupR3((s) => s.clearLeftovers);
   const createPlan = useCleanupR3((s) => s.createLeftoversPlan);
   const planBusy = useCleanupR3((s) => s.filePlanBusy);
@@ -37,6 +58,8 @@ export function LeftoversPage() {
   const clearPlanError = useCleanupR3((s) => s.clearFilePlanError);
   const [query, setQuery] = useState("");
   const [showSystem, setShowSystem] = useState(false);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [showUnchecked, setShowUnchecked] = useState(false);
 
   const rescan = async () => {
     await loadApps(true);
@@ -62,22 +85,27 @@ export function LeftoversPage() {
       if (!showSystem && i.systemLevel) return false;
       if (!q) return true;
       return (
-        i.label.toLowerCase().includes(q) ||
+        friendlyName(i).toLowerCase().includes(q) ||
         i.path.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q)
       );
     });
   }, [items, query, showSystem]);
 
-  const selectableIds = items
-    .filter((i) => i.selectable && !i.systemLevel)
-    .map((i) => i.id);
-  const allSelected =
-    selectableIds.length > 0 && selectableIds.every((id) => selected.has(id));
   const selectedItems = items.filter((i) => selected.has(i.id));
   const selectedBytes = selectedItems.reduce((s, i) => s + i.allocatedBytes, 0);
   const stale = view?.stale ?? false;
   const systemCount = items.filter((i) => i.systemLevel).length;
+  const unchecked = items.filter(
+    (i) => !i.selectable || !i.accessible || i.protected
+  );
+  const totalBytes = items.reduce((s, i) => s + i.allocatedBytes, 0);
+
+  const reveal = (path: string) => {
+    void cleanupApi
+      .revealInFinder(path)
+      .catch(() => toast("error", t("cleanup.smart.revealFailed")));
+  };
 
   const renderItem = (item: LeftoverItem) => {
     const disabled =
@@ -85,259 +113,263 @@ export function LeftoversPage() {
       item.systemLevel ||
       item.protected ||
       !item.accessible;
+    const open = expanded === item.id;
+    const name = friendlyName(item);
+    const orphan =
+      item.reason === "app_not_found" || item.evidence === "exact_bundle_id";
     return (
-      <li key={item.id} className="flex items-start gap-2 px-3 py-2.5">
-        <div className="mt-0.5">
+      <li key={item.id}>
+        <div
+          className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-b-0 hover:bg-hover"
+          role="button"
+          tabIndex={0}
+          onClick={() => setExpanded(open ? null : item.id)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              setExpanded(open ? null : item.id);
+            }
+          }}
+        >
           <Checkbox
             checked={selected.has(item.id) && !disabled}
             disabled={disabled}
-            label={item.label}
+            label={name}
             onChange={(c) => toggle(item.id, c)}
           />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span
-              className="truncate text-[13px] font-semibold"
-              title={item.label}
-            >
-              {item.label}
-            </span>
-            <Tag tone="neutral">
-              {t(appCategoryKey(item.category), item.category)}
-            </Tag>
-            <Tag
-              tone={
-                item.evidence.includes("container")
-                  ? "live"
-                  : item.evidence.startsWith("orphan")
-                    ? "warn"
-                    : "live"
-              }
-            >
-              {t(evidenceKey(item.evidence), item.evidence)}
-            </Tag>
-            <Tag tone={riskTone(item.risk)}>
-              {t(`cleanup.r3.risk.${item.risk}`, item.risk)}
-            </Tag>
-            {item.protected && (
-              <Tag tone="bad">{t("cleanup.apps.protectedTag")}</Tag>
-            )}
-            {item.systemLevel && (
-              <Tag tone="wait">{t("cleanup.leftovers.systemLevel")}</Tag>
-            )}
-            {!item.accessible && (
-              <Tag tone="warn">{t("cleanup.apps.inaccessible")}</Tag>
-            )}
-          </div>
-          <div
-            className="truncate font-mono text-[11px] text-text-muted"
-            title={item.path}
-          >
-            {item.path}
-          </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-secondary">
-            <span>
-              {t(
-                associatedReasonKey(item.reason),
-                localizeBackendText(item.reason, locale)
-              )}
-            </span>
-            {item.mtimeMs && (
-              <span>{formatDateTime(item.mtimeMs, locale)}</span>
-            )}
-            {item.files > 0 && (
-              <span>{t("cleanup.leftovers.files", { n: item.files })}</span>
-            )}
-          </div>
-          {item.notes.length > 0 && (
-            <div className="mt-0.5 text-[11px] text-text-muted">
-              {item.notes.map((n, i) => (
-                <div key={i}>· {localizeBackendText(n, locale)}</div>
-              ))}
+          <IconBadge icon={FolderOpen} tone={orphan ? "amber" : "blue"} />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-[13px] font-semibold" title={name}>
+                {name}
+              </span>
+              {item.protected ? (
+                <span className="text-[11px] text-text-muted">
+                  {t("cleanup.apps.protectedTag")}
+                </span>
+              ) : null}
             </div>
-          )}
-        </div>
-        <div className="flex flex-none flex-col items-end gap-1">
-          <span className="text-xs font-medium tabular-nums">
+            <div className="mt-0.5 truncate text-[11px] text-text-secondary">
+              {orphan
+                ? t("cleanup.r8.apps.orphanTitle")
+                : t(appCategoryKey(item.category), item.category)}
+            </div>
+          </div>
+          <span
+            className={cn(
+              "hidden flex-none text-[11px] md:block",
+              orphan ? "text-warning" : "text-text-muted"
+            )}
+          >
+            {orphan ? t("cleanup.r8.needsConfirm") : ""}
+          </span>
+          <span className="cleanup-num w-[78px] text-[13px] font-semibold">
             {item.sizeKnown ? formatBytes(item.allocatedBytes) : "—"}
           </span>
-          <Button
-            kind="ghost"
-            className="h-6 px-1.5"
-            title={t("cleanup.apps.reveal")}
-            onClick={() =>
-              void cleanupApi.revealInFinder(item.path).catch(() => {
-                toast("error", t("cleanup.smart.revealFailed"));
-              })
-            }
-          >
-            {t("cleanup.apps.reveal")}
-          </Button>
+          {open ? (
+            <ChevronDown
+              className="size-4 flex-none text-text-muted"
+              aria-hidden
+            />
+          ) : (
+            <ChevronRight
+              className="size-4 flex-none text-text-muted"
+              aria-hidden
+            />
+          )}
         </div>
+        {open ? (
+          <div className="border-b border-border bg-card-secondary px-4 py-2.5 text-[11px] text-text-secondary">
+            <div className="break-all font-mono text-text-muted">
+              {item.path}
+            </div>
+            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+              <span>{t(appCategoryKey(item.category), item.category)}</span>
+              {item.mtimeMs ? (
+                <span>{formatDateTime(item.mtimeMs, locale)}</span>
+              ) : null}
+              {item.files > 0 ? (
+                <span>{t("cleanup.leftovers.files", { n: item.files })}</span>
+              ) : null}
+              {!item.accessible ? (
+                <span className="text-warning">
+                  {t("cleanup.apps.inaccessible")}
+                </span>
+              ) : null}
+            </div>
+            {item.protected && item.protectedReason ? (
+              <div className="mt-1 text-warning">
+                {localizeBackendText(item.protectedReason, locale)}
+              </div>
+            ) : null}
+            {item.notes.length > 0 ? (
+              <div className="mt-1 space-y-0.5">
+                {item.notes.map((n, i) => (
+                  <div key={i}>· {localizeBackendText(n, locale)}</div>
+                ))}
+              </div>
+            ) : null}
+            <button
+              type="button"
+              className="mt-1.5 text-xs text-text-secondary underline"
+              onClick={() => reveal(item.path)}
+            >
+              {t("cleanup.r8.reveal")}
+            </button>
+          </div>
+        ) : null}
       </li>
     );
   };
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-5">
-      <div className="mx-auto max-w-[1320px] pb-8 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-[17px] font-semibold">
-              {t("cleanup.leftovers.title")}
-            </h2>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {t("cleanup.leftovers.subtitle")}
-            </p>
-          </div>
+    <CleanupPageShell
+      footer={
+        view && filtered.length > 0 ? (
+          <SelectionBar
+            selectedText={t("cleanup.r8.selected", {
+              n: selectedItems.length,
+              size: formatBytes(selectedBytes),
+            })}
+            hint={t("cleanup.r8.large.selectedHint")}
+            onClear={clear}
+            clearLabel={t("cleanup.r8.clearSelection")}
+            actionLabel={t("cleanup.r8.cleanSelected")}
+            onAction={() => void createPlan()}
+            busy={planBusy}
+            disabled={selectedItems.length === 0 || stale}
+          />
+        ) : undefined
+      }
+    >
+      <PageHeader
+        title={t("cleanup.r8.leftovers.title")}
+        actions={
           <Button kind="default" busy={loading} onClick={() => void rescan()}>
-            <RefreshCw className="size-3.5" />
-            {t("cleanup.leftovers.rescan")}
+            {t("cleanup.r8.rescan")}
+          </Button>
+        }
+      />
+
+      {error ? (
+        <div className="cleanup-notice" role="alert">
+          {localizeBackendText(error, locale)}
+        </div>
+      ) : null}
+      {planError ? (
+        <div className="cleanup-notice" role="alert">
+          {t(`cleanup.error.${planError.code}`, "") ||
+            localizeBackendText(planError.message, locale)}
+        </div>
+      ) : null}
+      {stale ? (
+        <div className="cleanup-notice items-center" role="status">
+          <span className="flex-1">{t("cleanup.leftovers.staleBanner")}</span>
+          <Button kind="default" className="!h-7" onClick={() => void rescan()}>
+            {t("cleanup.r8.rescan")}
           </Button>
         </div>
+      ) : null}
 
-        <div className="mt-3">
-          <Notice tone="warn">{t("cleanup.leftovers.caveat")}</Notice>
+      {loading && !view ? (
+        <div className="cleanup-panel flex items-center gap-2 px-4 py-10 text-sm text-text-secondary">
+          <span className="spinner" aria-hidden />
+          {t("cleanup.leftovers.scanning")}
         </div>
+      ) : null}
 
-        {error && (
-          <div className="mt-3">
-            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
-          </div>
-        )}
-        {stale && (
-          <div className="mt-3">
-            <Notice
-              tone="warn"
-              action={
-                <Button kind="default" onClick={() => void rescan()}>
-                  {t("cleanup.leftovers.rescan")}
-                </Button>
-              }
-            >
-              {t("cleanup.leftovers.staleBanner")}
-            </Notice>
-          </div>
-        )}
-        {planError && (
-          <div className="mt-3">
-            <Notice tone="bad">
-              {t(`cleanup.error.${planError.code}`, "") ||
-                localizeBackendText(planError.message, locale)}
-            </Notice>
-          </div>
-        )}
+      {view && !loading ? (
+        <>
+          <SummaryBar
+            main={formatBytes(totalBytes)}
+            label={t("cleanup.r8.apps.leftoversDesc")}
+            parts={[
+              {
+                value: String(items.length),
+                label: t("cleanup.r8.smart.itemsLabel"),
+              },
+            ]}
+            icon={Trash2}
+            tone="amber"
+          />
 
-        {loading && !view && (
-          <div className="mt-6 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-6 text-sm text-text-secondary">
-            <span className="spinner" aria-hidden="true" />
-            {t("cleanup.leftovers.scanning")}
-          </div>
-        )}
+          {unchecked.length > 0 ? (
+            <div className="cleanup-notice items-center" role="status">
+              <span className="flex-1">
+                {t("cleanup.r8.apps.uncheckedError", { n: unchecked.length })}
+              </span>
+              <button
+                type="button"
+                className="text-xs font-medium underline"
+                onClick={() => setShowUnchecked((v) => !v)}
+              >
+                {t("cleanup.r8.apps.viewDetails")}
+              </button>
+            </div>
+          ) : null}
+          {showUnchecked && unchecked.length > 0 ? (
+            <div className="cleanup-panel mb-3 px-4 py-2 text-xs text-text-secondary">
+              {unchecked.slice(0, 12).map((i) => (
+                <div key={i.id} className="truncate py-0.5">
+                  {friendlyName(i)}
+                  {i.protectedReason
+                    ? ` · ${localizeBackendText(i.protectedReason, locale)}`
+                    : !i.accessible
+                      ? ` · ${t("cleanup.apps.inaccessible")}`
+                      : ""}
+                </div>
+              ))}
+              {unchecked.length > 12 ? (
+                <div className="py-0.5 text-text-muted">
+                  +{unchecked.length - 12}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
-        {view && !loading && (
-          <>
-            {view.scan.warnings.length > 0 && (
-              <div className="mt-3 flex flex-col gap-2">
-                {view.scan.warnings.map((w, i) => (
-                  <Notice key={i} tone="warn">
-                    {localizeBackendText(w, locale)}
-                  </Notice>
-                ))}
-              </div>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <div className="relative flex min-w-[200px] flex-1 items-center">
-                <Search
-                  className="pointer-events-none absolute left-2.5 size-3.5 text-text-muted"
-                  aria-hidden="true"
-                />
+          <Toolbar>
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder={t("cleanup.r8.searchName")}
+            />
+            {systemCount > 0 ? (
+              <label className="flex cursor-pointer items-center gap-1.5 text-xs text-text-secondary">
                 <input
-                  type="search"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t("cleanup.leftovers.searchPlaceholder")}
-                  aria-label={t("cleanup.leftovers.searchPlaceholder")}
-                  className="h-8 w-full rounded-md border border-border bg-card pl-8 pr-2 text-[13px] outline-none focus-visible:outline-2 focus-visible:outline-accent"
+                  type="checkbox"
+                  className="size-4 accent-[var(--color-accent)]"
+                  checked={showSystem}
+                  onChange={(e) => setShowSystem(e.target.checked)}
                 />
-              </div>
-              {systemCount > 0 && (
-                <label className="flex cursor-pointer items-center gap-1.5 text-xs text-text-secondary">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-[var(--color-accent)]"
-                    checked={showSystem}
-                    onChange={(e) => setShowSystem(e.target.checked)}
-                  />
-                  {t("cleanup.leftovers.showSystem", { n: systemCount })}
-                </label>
-              )}
-              <div className="ml-auto flex gap-1.5">
-                <Button
-                  kind="ghost"
-                  disabled={selectableIds.length === 0}
-                  onClick={() => (allSelected ? clear() : selectAll())}
-                >
-                  {allSelected
-                    ? t("cleanup.leftovers.clearAll")
-                    : t("cleanup.leftovers.selectAll")}
-                </Button>
-              </div>
-            </div>
+                {t("cleanup.leftovers.showSystem", { n: systemCount })}
+              </label>
+            ) : null}
+          </Toolbar>
 
-            {filtered.length === 0 ? (
-              <div className="mt-4 flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-6 py-10 text-center">
-                <Trash2 className="size-5 text-text-muted" aria-hidden="true" />
-                <h3 className="text-sm font-semibold">
-                  {t("cleanup.leftovers.emptyTitle")}
-                </h3>
-                <p className="text-xs text-text-secondary">
-                  {items.length === 0
-                    ? t("cleanup.leftovers.emptyDesc")
-                    : t("cleanup.leftovers.noMatch")}
-                </p>
-              </div>
-            ) : (
-              <ul className="mt-3 divide-y divide-border overflow-hidden rounded-lg border border-border bg-card">
-                {filtered.map(renderItem)}
-              </ul>
-            )}
-
-            {view.scan.truncated && (
-              <p className="mt-2 text-[11px] text-warning">
-                {t("cleanup.leftovers.truncated")}
-              </p>
-            )}
-
-            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-              <div className="text-xs text-text-secondary">
-                {t("cleanup.leftovers.selectionSummary", {
-                  n: selectedItems.length,
-                  size: formatBytes(selectedBytes),
-                })}
-              </div>
-              <div className="ml-auto flex items-center gap-2">
-                <span className="text-[11px] text-text-muted">
-                  {t("cleanup.leftovers.notFreedHint")}
-                </span>
-                <Button
-                  kind="primary"
-                  busy={planBusy}
-                  disabled={selectedItems.length === 0 || stale}
-                  onClick={() => void createPlan()}
-                >
-                  <X className="size-3.5" />
-                  {t("cleanup.leftovers.createPlan", {
-                    n: selectedItems.length,
-                  })}
-                </Button>
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-    </div>
+          {filtered.length === 0 ? (
+            <EmptyState
+              icon={Trash2}
+              title={t("cleanup.leftovers.emptyTitle")}
+              description={
+                items.length === 0
+                  ? t("cleanup.leftovers.emptyDesc")
+                  : t("cleanup.r8.noMatch")
+              }
+              actionLabel={t("cleanup.r8.rescan")}
+              onAction={() => void rescan()}
+              busy={loading}
+            />
+          ) : (
+            <ul className="cleanup-panel">{filtered.map(renderItem)}</ul>
+          )}
+          {view.scan.truncated ? (
+            <p className="mt-2 text-[11px] text-warning">
+              {t("cleanup.leftovers.truncated")}
+            </p>
+          ) : null}
+        </>
+      ) : null}
+    </CleanupPageShell>
   );
 }
 

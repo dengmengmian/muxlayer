@@ -51,7 +51,10 @@ def assert_test_isolation():
         raise RuntimeError(
             f"test app bundle identifier mismatch: got {bid!r}, expected {EXPECTED_BUNDLE_ID!r}"
         )
-    if "cleanup-r7-acceptance" not in DATA_DIR_ID:
+    if not (
+        DATA_DIR_ID.startswith("com.mengmian.agentgate.cleanup-r")
+        and DATA_DIR_ID.endswith("-acceptance")
+    ):
         raise RuntimeError(f"acceptance build must use isolated data dir id, got {DATA_DIR_ID!r}")
     prod_data = Path.home() / "Library/Application Support/com.mengmian.agentgate"
     if app_data_dir().resolve() == prod_data.resolve():

@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { AlertTriangle, CheckCircle2, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, HelpCircle, XCircle } from "lucide-react";
 import { Button, Dialog, Notice, Tag } from "@/components/ui";
 import { formatBytes, localizeBackendText } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { outcomeLabelKey, outcomeTone, useCleanupR3 } from "@/store/cleanupR3";
-import { useCleanupDisk } from "@/store/cleanupDisk";
+import { useCleanupScan } from "@/store/cleanupScan";
 import type { FilePlanView } from "@/types/cleanupR3";
 import { cn } from "@/lib/utils";
 
@@ -50,16 +50,13 @@ export function FilePlanDialog() {
   const confirm = useCleanupR3((s) => s.confirmFilePlan);
   const close = useCleanupR3((s) => s.closeFilePlan);
   const cancelExecution = useCleanupR3((s) => s.cancelFilePlanExecution);
-  const refreshDiskViews = useCleanupDisk((s) => s.refreshAfterMutation);
+  const retryResult = useCleanupR3((s) => s.retryFilePlanResult);
+  const unknown = useCleanupR3((s) => s.filePlanUnknown);
   const [acknowledged, setAcknowledged] = useState(false);
 
   useEffect(() => {
     setAcknowledged(false);
   }, [plan?.id]);
-
-  useEffect(() => {
-    if (result) refreshDiskViews();
-  }, [result, refreshDiskViews]);
 
   if (!open || !plan) return null;
   const hasIrreversible = plan.items.some((i) => i.mode === "purge");
@@ -80,6 +77,25 @@ export function FilePlanDialog() {
     <Button kind="primary" onClick={close} data-autofocus>
       {t("cleanup.r3.dialog.done")}
     </Button>
+  ) : unknown ? (
+    <>
+      <Button kind="default" onClick={close}>
+        {t("cleanup.close")}
+      </Button>
+      <Button
+        kind="default"
+        onClick={() => {
+          close();
+          window.history.pushState(null, "", "/cleanup/history");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }}
+      >
+        {t("cleanup.r8.history.details")}
+      </Button>
+      <Button kind="primary" onClick={() => void retryResult()}>
+        {t("cleanup.r8.rec.retry")}
+      </Button>
+    </>
   ) : executing ? (
     <>
       <Button
@@ -127,7 +143,6 @@ export function FilePlanDialog() {
         <div className="flex flex-wrap items-center gap-2 text-xs text-text-secondary">
           <Tag tone={hasIrreversible ? "bad" : "warn"}>{sourceLabel}</Tag>
           <span>{t("cleanup.r3.dialog.items", { n: plan.items.length })}</span>
-          <span className="font-mono">{plan.id.slice(0, 8)}</span>
         </div>
 
         {plan.notes.length > 0 && (
@@ -300,6 +315,43 @@ export function FilePlanDialog() {
               </div>
             )}
           </>
+        )}
+
+        {unknown && !result && (
+          <Notice
+            tone="warn"
+            action={
+              <Button
+                kind="default"
+                onClick={() => {
+                  close();
+                  void useCleanupScan.getState().startFullScan();
+                }}
+              >
+                {t("cleanup.r8.rescan")}
+              </Button>
+            }
+          >
+            <div className="flex items-start gap-2">
+              <HelpCircle className="mt-0.5 size-4 flex-none" aria-hidden />
+              <div>
+                <div className="font-medium">
+                  {t("cleanup.r3.dialog.resultUnknown", "暂时无法确认清理结果")}
+                </div>
+                <div className="mt-0.5 text-xs">
+                  {t(
+                    "cleanup.r3.dialog.resultUnknownHint",
+                    "操作可能已经执行。请重新获取结果或查看清理历史，不要重复执行。"
+                  )}
+                </div>
+                {error?.message ? (
+                  <div className="mt-1 text-xs opacity-80">
+                    {localizeBackendText(error.message, locale)}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </Notice>
         )}
 
         {executing && !result && (

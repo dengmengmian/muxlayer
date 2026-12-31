@@ -192,3 +192,15 @@ def press_text(pid, needle, max_depth=16):
     """Find a button by title/desc substring and AXPress it without full dump."""
     rc, out, err = run("press_text", pid, needle, max_depth, timeout=15)
     return rc == 0 and "result=" in out, out + err
+
+
+def press_main(pid, role, exact, max_depth=22):
+    """Find an exact role+label inside AXLandmarkMain and AXPress atomically."""
+    rc, out, err = run("press_main", pid, role, exact, max_depth, timeout=15)
+    return rc == 0 and "result=" in out, out + err
+
+
+def press_main_contains(pid, role, needle, max_depth=22):
+    """Find a role inside AXLandmarkMain whose label contains needle and AXPress it."""
+    rc, out, err = run("press_main_contains", pid, role, needle, max_depth, timeout=15)
+    return rc == 0 and "result=" in out, out + err

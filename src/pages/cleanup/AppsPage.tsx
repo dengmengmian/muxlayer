@@ -2,11 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   AppWindow,
-  CheckCircle2,
   ExternalLink,
   RefreshCw,
   Search,
-  ShieldCheck,
   X,
 } from "lucide-react";
 import { Button, IconButton, Notice, Segmented, Tag } from "@/components/ui";
@@ -22,9 +20,6 @@ import {
 import {
   appBlockedKey,
   appCategoryKey,
-  appSourceKey,
-  associatedReasonKey,
-  evidenceKey,
   officialReasonKey,
 } from "@/lib/cleanupR3Format";
 import { useI18n } from "@/lib/i18n";
@@ -117,6 +112,16 @@ export function AppIcon({
       {letter}
     </span>
   );
+}
+
+function friendlyAssocName(item: AssociationItem): string {
+  const cleaned = item.label.replace(/\.(plist|savedState)$/i, "");
+  const looksId =
+    /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+){1,}$/.test(cleaned) && !/\s/.test(cleaned);
+  if (!looksId) return cleaned;
+  const parts = item.path.split("/").filter(Boolean);
+  const base = parts[parts.length - 1] ?? cleaned;
+  return base.replace(/\.(plist|savedState)$/i, "");
 }
 
 type Filter = "user" | "running" | "special" | "system" | "all";
@@ -257,46 +262,27 @@ export function AppsPage() {
       item.systemLevel ||
       item.shared ||
       item.protected;
+    const name = friendlyAssocName(item);
     return (
       <li key={item.id} className="px-3 py-2">
-        <div className="flex items-start gap-2">
-          <div className="mt-0.5">
-            <Checkbox
-              checked={checked && !disabled}
-              disabled={disabled}
-              label={item.label}
-              onChange={(c) => toggleAssoc(item.id, c)}
-            />
-          </div>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            checked={checked && !disabled}
+            disabled={disabled}
+            label={name}
+            onChange={(c) => toggleAssoc(item.id, c)}
+          />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                className="truncate text-[13px] font-medium"
-                title={item.label}
-              >
-                {item.label}
+              <span className="truncate text-[13px] font-medium" title={name}>
+                {name}
               </span>
-              <Tag tone="neutral">
+              <span className="text-[11px] text-text-muted">
                 {t(appCategoryKey(item.category), item.category)}
-              </Tag>
-              <Tag
-                tone={
-                  item.evidence === "exact_bundle_id" ||
-                  item.evidence === "container_metadata" ||
-                  item.evidence === "app_group_entitlement" ||
-                  item.evidence === "launch_agent_program"
-                    ? "live"
-                    : item.evidence === "strong_label" ||
-                        item.evidence === "container_name_only"
-                      ? "neutral"
-                      : item.evidence === "heuristic"
-                        ? "warn"
-                        : "bad"
-                }
-              >
-                {t(evidenceKey(item.evidence), item.evidence)}
-              </Tag>
-              {item.shared && <Tag tone="bad">{t("cleanup.apps.shared")}</Tag>}
+              </span>
+              {item.shared && (
+                <Tag tone="bad">{t("cleanup.r8.needsConfirm")}</Tag>
+              )}
               {item.protected && (
                 <Tag tone="warn">{t("cleanup.apps.protectedTag")}</Tag>
               )}
@@ -308,75 +294,45 @@ export function AppsPage() {
                 item.selectable && (
                   <Tag tone="warn">{t("cleanup.apps.userData")}</Tag>
                 )}
-            </div>
-            <div
-              className="truncate font-mono text-[11px] text-text-muted"
-              title={item.path}
-            >
-              {item.path}
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-text-secondary">
-              <span>
-                {t(
-                  associatedReasonKey(item.reason),
-                  localizeBackendText(item.reason, locale)
-                )}
-              </span>
               {!item.accessible && (
-                <span className="text-warning">
-                  {t("cleanup.apps.inaccessible")}
-                </span>
-              )}
-              {item.defaultSelectedDeep && item.selectable && (
-                <span className="text-success">
-                  {t("cleanup.apps.deepDefault")}
-                </span>
+                <Tag tone="warn">{t("cleanup.apps.inaccessible")}</Tag>
               )}
             </div>
-            {item.notes.length > 0 && (
-              <div className="mt-0.5 text-[11px] text-text-muted">
-                {item.notes.map((n, i) => (
-                  <div key={i}>· {localizeBackendText(n, locale)}</div>
-                ))}
-              </div>
-            )}
           </div>
-          <div className="flex flex-none flex-col items-end gap-1">
-            <span className="text-xs font-medium tabular-nums">
-              {item.sizeKnown ? formatBytes(item.allocatedBytes) : "—"}
-            </span>
-            <Button
-              kind="ghost"
-              className="h-6 px-1.5"
-              title={t("cleanup.apps.reveal")}
-              onClick={() => reveal(item.path)}
-            >
-              <ExternalLink className="size-3.5" />
-            </Button>
-          </div>
+          <span className="flex-none text-xs font-medium tabular-nums">
+            {item.sizeKnown ? formatBytes(item.allocatedBytes) : "—"}
+          </span>
+          <Button
+            kind="ghost"
+            className="!h-6 !px-1.5"
+            title={t("cleanup.apps.reveal")}
+            onClick={() => reveal(item.path)}
+          >
+            <ExternalLink className="size-3.5" />
+          </Button>
         </div>
       </li>
     );
   };
 
   const modeOptions: readonly (readonly [AppMode, string])[] = [
-    ["normal", t("cleanup.apps.mode.normal")],
-    ["deep", t("cleanup.apps.mode.deep")],
-    ["custom", t("cleanup.apps.mode.custom")],
+    ["normal", t("cleanup.r8.apps.uninstallOnly")],
+    ["deep", t("cleanup.r8.apps.uninstallDeep")],
+    ["custom", t("cleanup.r8.apps.custom")],
   ];
 
   return (
     <div className="flex min-h-0 flex-1">
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <div className="min-h-0 flex-1 overflow-y-auto px-5">
-          <div className="mx-auto max-w-[1320px] pb-8 pt-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6">
+          <div className="mx-auto max-w-[1260px] pb-8 pt-6">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="text-[17px] font-semibold">
                   {t("cleanup.apps.title")}
                 </h2>
-                <p className="mt-0.5 text-xs text-text-secondary">
-                  {t("cleanup.apps.subtitle")}
+                <p className="mt-1.5 text-xs text-text-secondary">
+                  {t("cleanup.r8.apps.desc")}
                 </p>
               </div>
               <Button
@@ -406,7 +362,7 @@ export function AppsPage() {
                     </Button>
                   }
                 >
-                  {t("cleanup.apps.staleBanner")}
+                  {t("cleanup.r8.apps.stale")}
                 </Notice>
               </div>
             )}
@@ -418,7 +374,7 @@ export function AppsPage() {
             {appsView && appsView.errors.length > 0 && (
               <div className="mt-3">
                 <Notice tone="warn">
-                  {t("cleanup.apps.scanWarnings", {
+                  {t("cleanup.r8.apps.uncheckedError", {
                     n: appsView.errors.length,
                   })}
                 </Notice>
@@ -444,8 +400,8 @@ export function AppsPage() {
                       type="search"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      placeholder={t("cleanup.apps.searchPlaceholder")}
-                      aria-label={t("cleanup.apps.searchPlaceholder")}
+                      placeholder={t("cleanup.r8.searchApp")}
+                      aria-label={t("cleanup.r8.searchApp")}
                       className="h-8 w-full rounded-md border border-border bg-card pl-8 pr-2 text-[13px] outline-none focus-visible:outline-2 focus-visible:outline-accent"
                     />
                   </div>
@@ -541,19 +497,9 @@ export function AppsPage() {
                                     {t("cleanup.apps.systemTag")}
                                   </Tag>
                                 )}
-                                {app.isSelf && (
-                                  <Tag tone="neutral">
-                                    {t("cleanup.apps.selfTag")}
-                                  </Tag>
-                                )}
                                 {app.officialUninstall && (
                                   <Tag tone="warn">
                                     {t("cleanup.apps.officialTag")}
-                                  </Tag>
-                                )}
-                                {app.sensitive && (
-                                  <Tag tone="warn">
-                                    {t("cleanup.apps.sensitiveTag")}
                                   </Tag>
                                 )}
                                 {app.protected && (
@@ -569,15 +515,15 @@ export function AppsPage() {
                                   </Tag>
                                 )}
                               </div>
-                              <div
-                                className="truncate font-mono text-[11px] text-text-muted"
-                                title={app.path}
-                              >
-                                {app.bundleId ?? "—"} · {app.path}
-                              </div>
-                              <div className="text-[11px] text-text-secondary">
-                                {t(appSourceKey(app.source), app.source)}
-                                {app.signer ? ` · ${app.signer}` : ""}
+                              <div className="mt-0.5 text-[11px] text-text-secondary">
+                                {app.lastUsedMs
+                                  ? `${t("cleanup.r8.apps.recentUse")}: ${
+                                      relativeTime(app.lastUsedMs, locale) ?? ""
+                                    }`
+                                  : t("cleanup.r8.apps.recentUse")}
+                                {app.isRunning
+                                  ? ` · ${t("cleanup.apps.running")}`
+                                  : ""}
                               </div>
                             </div>
                             <div className="flex-none text-right">
@@ -599,9 +545,6 @@ export function AppsPage() {
                     })}
                   </ul>
                 )}
-                <p className="mt-2 text-[11px] text-text-muted">
-                  {t("cleanup.apps.footnote")}
-                </p>
               </>
             )}
           </div>
@@ -615,11 +558,17 @@ export function AppsPage() {
         >
           <div className="flex items-start gap-2 border-b border-border px-4 pb-3 pt-4">
             <div className="min-w-0 flex-1">
-              <h2 className="truncate text-[15px] font-semibold">
+              <h2 className="truncate text-[17px] font-semibold">
                 {inspectorApp?.name ?? t("cleanup.apps.inspectorTitle")}
               </h2>
-              <div className="truncate font-mono text-[11px] text-text-muted">
-                {inspectorApp?.bundleId ?? ""}
+              <div className="truncate text-[11px] text-text-secondary">
+                {inspectorApp?.isRunning
+                  ? t("cleanup.r8.apps.runningHint")
+                  : `${t("cleanup.r8.apps.recentUse")}: ${
+                      inspectorApp?.lastUsedMs
+                        ? relativeTime(inspectorApp.lastUsedMs, locale)
+                        : t("cleanup.unknown")
+                    }`}
               </div>
             </div>
             <IconButton
@@ -655,15 +604,6 @@ export function AppsPage() {
                       {inspectorApp.version
                         ? `v${inspectorApp.version}`
                         : t("cleanup.unknown")}
-                      {inspectorApp.buildVersion
-                        ? ` (${inspectorApp.buildVersion})`
-                        : ""}
-                    </div>
-                    <div
-                      className="truncate font-mono text-[11px]"
-                      title={inspectorApp.path}
-                    >
-                      {inspectorApp.path}
                     </div>
                     <div>
                       {t("cleanup.apps.lastUsed")}:{" "}
@@ -673,41 +613,15 @@ export function AppsPage() {
                     </div>
                   </div>
                   <div className="flex-none text-right">
-                    <div className="text-xs font-semibold tabular-nums">
+                    <div className="text-[15px] font-semibold tabular-nums">
                       {inspectorApp.size.sizeKnown
                         ? formatBytes(inspectorApp.size.allocatedBytes)
                         : "—"}
                     </div>
                     <div className="text-[11px] text-text-muted">
-                      {t("cleanup.apps.appSize")}
+                      {t("cleanup.r8.apps.appSize")}
                     </div>
                   </div>
-                </div>
-
-                <div className="rounded-md bg-card-secondary px-3 py-2 text-[11px] text-text-secondary">
-                  <div>
-                    {t("cleanup.apps.identity", {
-                      source: t(
-                        appSourceKey(inspectorApp.source),
-                        inspectorApp.source
-                      ),
-                      signer: inspectorApp.signer ?? t("cleanup.unknown"),
-                    })}
-                  </div>
-                  <div>
-                    {t("cleanup.apps.signature", {
-                      state:
-                        inspectorApp.signed === true
-                          ? t("cleanup.apps.signed")
-                          : inspectorApp.signed === false
-                            ? t("cleanup.apps.unsigned")
-                            : t("cleanup.unknown"),
-                      team: inspectorApp.teamId ?? t("cleanup.unknown"),
-                    })}
-                  </div>
-                  {inspectorApp.hasMasReceipt && (
-                    <div>{t("cleanup.apps.masReceipt")}</div>
-                  )}
                 </div>
 
                 {inspectorApp.officialReasons.length > 0 && (
@@ -764,124 +678,120 @@ export function AppsPage() {
                     options={modeOptions}
                     onChange={(m) => setAppMode(m)}
                   />
-                  <p className="mt-1 text-[11px] text-text-muted">
-                    {t(`cleanup.apps.modeDesc.${appMode}`)}
+                  <p className="mt-1 text-[11px] text-text-secondary">
+                    {appMode === "normal"
+                      ? t("cleanup.r8.apps.keepPersonal")
+                      : appMode === "deep"
+                        ? t("cleanup.r8.apps.deepDesc")
+                        : t("cleanup.apps.modeDesc.custom")}
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-border">
-                  <div className="border-b border-border px-3 py-2">
-                    <label
-                      className={cn(
-                        "flex items-start gap-2",
-                        canBundle ? "cursor-pointer" : "opacity-80"
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        className="mt-0.5 size-4 accent-[var(--color-accent)]"
-                        checked={bundleSelected && canBundle}
-                        disabled={!canBundle}
-                        onChange={(e) => setBundleSelected(e.target.checked)}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 text-[13px] font-semibold">
-                          {t("cleanup.apps.bundleTitle")}
-                          <Tag tone="neutral">
-                            {t("cleanup.apps.bundleTag")}
-                          </Tag>
-                        </div>
-                        <div
-                          className="truncate font-mono text-[11px] text-text-muted"
-                          title={inspectorApp.path}
-                        >
-                          {inspectorApp.path}
-                        </div>
-                        {bundleBlockedReason && (
-                          <div className="mt-0.5 text-[11px] text-warning">
-                            {bundleBlockedReason === "official_uninstaller" ||
-                            bundleBlockedReason === "running" ||
-                            bundleBlockedReason === "app_running_unknown" ||
-                            bundleBlockedReason === "incomplete_bundle"
-                              ? t(
-                                  `cleanup.apps.bundleBlock.${bundleBlockedReason}`
-                                )
-                              : t(
-                                  appBlockedKey(bundleBlockedReason),
-                                  bundleBlockedReason
-                                )}
-                          </div>
+                {appMode !== "normal" ? (
+                  <div className="rounded-lg border border-border">
+                    <div className="border-b border-border px-3 py-2">
+                      <label
+                        className={cn(
+                          "flex items-start gap-2",
+                          canBundle ? "cursor-pointer" : "opacity-80"
                         )}
-                      </div>
-                      <span className="flex-none text-xs tabular-nums text-text-secondary">
-                        {inspectorApp.size.sizeKnown
-                          ? formatBytes(inspectorApp.size.allocatedBytes)
-                          : "—"}
-                      </span>
-                    </label>
-                    <div className="mt-1.5 flex items-center gap-2 pl-6">
-                      <Button
-                        kind="ghost"
-                        className="h-6 px-1.5 text-[11px]"
-                        onClick={() => reveal(inspectorApp.path)}
                       >
-                        {t("cleanup.apps.reveal")}
-                      </Button>
-                      <Button
-                        kind="ghost"
-                        className="h-6 px-1.5 text-[11px]"
-                        onClick={() => {
-                          void cleanupR3Api
-                            .openPath(inspectorApp.path)
-                            .catch(() =>
-                              toast("error", t("cleanup.large.openFailed"))
-                            );
-                        }}
-                      >
-                        {t("cleanup.apps.openApp")}
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="border-b border-border px-3 py-2">
-                    <div className="flex items-center justify-between">
-                      <div className="text-[13px] font-semibold">
-                        {t("cleanup.apps.associatedFiles")}
-                      </div>
-                      <Button
-                        kind="ghost"
-                        className="h-6 px-1.5"
-                        busy={assocLoading}
-                        onClick={() => void scanAssociations(assoc.app.id)}
-                      >
-                        {t("cleanup.apps.rescanAssoc")}
-                      </Button>
-                    </div>
-                    {assoc.scan.warnings.length > 0 && (
-                      <div className="mt-1.5 flex flex-col gap-1">
-                        {assoc.scan.warnings.map((w, i) => (
-                          <div key={i} className="text-[11px] text-warning">
-                            {localizeBackendText(w, locale)}
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 size-4 accent-[var(--color-accent)]"
+                          checked={bundleSelected && canBundle}
+                          disabled={!canBundle}
+                          onChange={(e) => setBundleSelected(e.target.checked)}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 text-[13px] font-semibold">
+                            {inspectorApp.name}
                           </div>
-                        ))}
+                          <div className="text-[11px] text-text-secondary">
+                            {t("cleanup.r8.apps.keepPersonalShort")}
+                          </div>
+                          {bundleBlockedReason && (
+                            <div className="mt-0.5 text-[11px] text-warning">
+                              {bundleBlockedReason === "official_uninstaller" ||
+                              bundleBlockedReason === "running" ||
+                              bundleBlockedReason === "app_running_unknown" ||
+                              bundleBlockedReason === "incomplete_bundle"
+                                ? t(
+                                    `cleanup.apps.bundleBlock.${bundleBlockedReason}`
+                                  )
+                                : t(
+                                    appBlockedKey(bundleBlockedReason),
+                                    bundleBlockedReason
+                                  )}
+                            </div>
+                          )}
+                        </div>
+                        <span className="flex-none text-xs tabular-nums text-text-secondary">
+                          {inspectorApp.size.sizeKnown
+                            ? formatBytes(inspectorApp.size.allocatedBytes)
+                            : "—"}
+                        </span>
+                      </label>
+                      <div className="mt-1.5 flex items-center gap-2 pl-6">
+                        <Button
+                          kind="ghost"
+                          className="h-6 px-1.5 text-[11px]"
+                          onClick={() => reveal(inspectorApp.path)}
+                        >
+                          {t("cleanup.apps.reveal")}
+                        </Button>
+                        <Button
+                          kind="ghost"
+                          className="h-6 px-1.5 text-[11px]"
+                          onClick={() => {
+                            void cleanupR3Api
+                              .openPath(inspectorApp.path)
+                              .catch(() =>
+                                toast("error", t("cleanup.large.openFailed"))
+                              );
+                          }}
+                        >
+                          {t("cleanup.apps.openApp")}
+                        </Button>
                       </div>
-                    )}
-                    {!assoc.scan.groupClaimsComplete && (
-                      <div className="mt-1.5 text-[11px] text-warning">
-                        {t("cleanup.apps.claimsIncomplete")}
+                    </div>
+
+                    <div className="border-b border-border px-3 py-2">
+                      <div className="flex items-center justify-between">
+                        <div className="text-[13px] font-semibold">
+                          {t("cleanup.apps.associatedFiles")}
+                        </div>
+                        <Button
+                          kind="ghost"
+                          className="h-6 px-1.5"
+                          busy={assocLoading}
+                          onClick={() => void scanAssociations(assoc.app.id)}
+                        >
+                          {t("cleanup.apps.rescanAssoc")}
+                        </Button>
                       </div>
+                      {(assoc.scan.warnings.length > 0 ||
+                        !assoc.scan.groupClaimsComplete) && (
+                        <div className="mt-1.5 text-[11px] text-warning">
+                          {t("cleanup.r8.apps.claimsIncomplete")}
+                        </div>
+                      )}
+                    </div>
+                    {assoc.scan.items.length === 0 ? (
+                      <p className="px-3 py-3 text-xs text-text-secondary">
+                        {t("cleanup.apps.noAssociations")}
+                      </p>
+                    ) : (
+                      <ul className="max-h-[46vh] divide-y divide-border overflow-y-auto">
+                        {assoc.scan.items.map(renderAssocItem)}
+                      </ul>
                     )}
                   </div>
-                  {assoc.scan.items.length === 0 ? (
-                    <p className="px-3 py-3 text-xs text-text-secondary">
-                      {t("cleanup.apps.noAssociations")}
-                    </p>
-                  ) : (
-                    <ul className="max-h-[46vh] divide-y divide-border overflow-y-auto">
-                      {assoc.scan.items.map(renderAssocItem)}
-                    </ul>
-                  )}
-                </div>
+                ) : (
+                  <div className="rounded-md bg-card-secondary px-3 py-2.5 text-xs text-text-secondary">
+                    {t("cleanup.r8.apps.keepPersonal")}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -903,12 +813,12 @@ export function AppsPage() {
               )}
               <div className="mb-2 flex items-center justify-between text-xs text-text-secondary">
                 <span>
-                  {t("cleanup.apps.selectionSummary", {
+                  {t("cleanup.r8.selected", {
                     n: selectedCount,
                     size: formatBytes(bundleBytes + selectedRelatedBytes),
                   })}
                 </span>
-                <span>{t("cleanup.apps.notFreedYet")}</span>
+                <span>{t("cleanup.r8.notFreedYet")}</span>
               </div>
               <Button
                 kind={bundleSelected ? "danger" : "primary"}
@@ -917,17 +827,9 @@ export function AppsPage() {
                 disabled={selectedCount === 0 || assocLoading || appsStale}
                 onClick={() => void createAppPlan()}
               >
-                {bundleSelected ? (
-                  <>
-                    <CheckCircle2 className="size-3.5" />
-                    {t("cleanup.apps.uninstallButton", { n: selectedCount })}
-                  </>
-                ) : (
-                  <>
-                    <ShieldCheck className="size-3.5" />
-                    {t("cleanup.apps.cleanRelatedButton", { n: selectedCount })}
-                  </>
-                )}
+                {bundleSelected
+                  ? t("cleanup.r8.apps.uninstall")
+                  : t("cleanup.r8.cleanSelected")}
               </Button>
               <p className="mt-1.5 text-[11px] text-text-muted">
                 {bundleSelected

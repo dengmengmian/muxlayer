@@ -110,6 +110,42 @@ func findButtonElement(_ el: AXUIElement, depth: Int, maxDepth: Int, needle: Str
     return nil
 }
 
+func trimWS(_ s: String) -> String {
+    return s.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func findMainArea(_ el: AXUIElement, depth: Int, maxDepth: Int) -> AXUIElement? {
+    let sub = stringAttr(el, kAXSubroleAttribute) ?? ""
+    if sub == "AXLandmarkMain" { return el }
+    if depth >= maxDepth { return nil }
+    if let children = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
+        for c in children {
+            if let hit = findMainArea(c, depth: depth + 1, maxDepth: maxDepth) { return hit }
+        }
+    }
+    return nil
+}
+
+func findExactRoleElement(_ el: AXUIElement, depth: Int, maxDepth: Int, role: String, needle: String, exact: Bool = true) -> AXUIElement? {
+    let r = stringAttr(el, kAXRoleAttribute) ?? ""
+    if r == role {
+        let title = trimWS(stringAttr(el, kAXTitleAttribute) ?? "")
+        let desc = trimWS(stringAttr(el, kAXDescriptionAttribute) ?? "")
+        let value = trimWS(stringAttr(el, kAXValueAttribute) ?? "")
+        let matched = exact
+            ? (title == needle || desc == needle || value == needle)
+            : (title.contains(needle) || desc.contains(needle) || value.contains(needle))
+        if matched { return el }
+    }
+    if depth >= maxDepth { return nil }
+    if let children = copyAttr(el, kAXChildrenAttribute) as? [AXUIElement] {
+        for c in children {
+            if let hit = findExactRoleElement(c, depth: depth + 1, maxDepth: maxDepth, role: role, needle: needle, exact: exact) { return hit }
+        }
+    }
+    return nil
+}
+
 func getWindows() -> [[String: Any]] {
     let opts: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
     guard let info = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] else { return [] }
@@ -156,6 +192,28 @@ case "press_text":
     if let windows = copyAttr(app, kAXWindowsAttribute) as? [AXUIElement] {
         for w in windows {
             if let f = findButtonElement(w, depth: 1, maxDepth: maxDepth, needle: needle) { hit = f; break }
+        }
+    }
+    guard let btn = hit else { print("notfound"); exit(1) }
+    let err = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+    print("press action=\(kAXPressAction) result=\(axErrorName(err))")
+    exit(err == .success ? 0 : 1)
+case "press_main", "press_main_contains":
+    guard args.count >= 5, let pid = pid_t(args[2]) else { fputs("usage: press_main <pid> <role> <text> [maxDepth]\n", stderr); exit(2) }
+    let exact = cmd == "press_main"
+    let role = args[3]
+    let needle = args[4]
+    let maxDepth = args.count > 5 ? Int(args[5]) ?? 22 : 22
+    let app = AXUIElementCreateApplication(pid)
+    var hit: AXUIElement? = nil
+    if let windows = copyAttr(app, kAXWindowsAttribute) as? [AXUIElement] {
+        for w in windows {
+            if let main = findMainArea(w, depth: 0, maxDepth: 8) {
+                if let f = findExactRoleElement(main, depth: 0, maxDepth: maxDepth, role: role, needle: needle, exact: exact) {
+                    hit = f
+                    break
+                }
+            }
         }
     }
     guard let btn = hit else { print("notfound"); exit(1) }

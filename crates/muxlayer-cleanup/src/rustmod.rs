@@ -141,7 +141,12 @@ fn components_within(child: &Path, parent: &Path) -> bool {
             _ => None,
         })
         .collect();
-    !p.is_empty() && c.len() >= p.len() && c[..p.len()] == p[..]
+    if p.is_empty() {
+        // The filesystem root "/" has no normal components but still covers
+        // every absolute path (used by whole-disk worktree discovery).
+        return parent.is_absolute();
+    }
+    c.len() >= p.len() && c[..p.len()] == p[..]
 }
 
 /// Parse the rustup default toolchain from `settings.toml` (read-only) and

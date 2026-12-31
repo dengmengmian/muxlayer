@@ -178,6 +178,27 @@ pub fn request_scope(
     Ok(ScanScope::entire_mac())
 }
 
+/// Protection policy augmented with the resolved scope exclusions so direct
+/// large/duplicate scans honor the same exclusion set as the disk snapshot.
+pub fn policy_with_scope(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+) -> Result<muxlayer_cleanup::protection::ProtectionPolicy, AppError> {
+    let mut rules = shared.load_rules()?;
+    for (i, ex) in resolved.exclusions.iter().enumerate() {
+        rules.push(muxlayer_cleanup::types::ProtectionRule {
+            id: format!("scope-exclude:{i}"),
+            kind: "exclude".to_string(),
+            value: ex.clone(),
+            note: Some("扫描范围排除".to_string()),
+        });
+    }
+    Ok(muxlayer_cleanup::protection::ProtectionPolicy::new(
+        &rules,
+        &shared.extra_protected,
+    ))
+}
+
 pub fn resolve_for_shared(
     shared: &CleanupShared,
     scope: &ScanScope,
@@ -285,6 +306,7 @@ pub fn scope_set(
         if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
             shared.bump_generation();
         }
+        manager.mark_dev_stale();
     }
     Ok(view)
 }

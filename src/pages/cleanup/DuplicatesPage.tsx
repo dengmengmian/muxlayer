@@ -1,15 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronRight,
   Copy,
-  ExternalLink,
-  Link2,
-  RefreshCw,
-  Search,
+  FolderOpen,
   ShieldCheck,
 } from "lucide-react";
-import { Button, Notice, Tag } from "@/components/ui";
-import { ScanScopeSelector } from "@/components/cleanup/ScanScopeSelector";
-import { CoverageCard } from "@/components/cleanup/CoverageCard";
+import { Button } from "@/components/ui";
+import {
+  CleanupPageShell,
+  EmptyState,
+  IconBadge,
+  PageHeader,
+  ScanStrip,
+  ScanningView,
+  SearchInput,
+  SelectionBar,
+  SummaryBar,
+  Toolbar,
+} from "@/components/cleanup/r8";
 import { Checkbox } from "@/components/cleanup/Bits";
 import { toast } from "@/components/common/Toast";
 import { cleanupApi } from "@/lib/cleanupApi";
@@ -18,17 +27,11 @@ import {
   formatDateTime,
   localizeBackendText,
 } from "@/lib/cleanupFormat";
-import { largeTagKey } from "@/lib/cleanupR3Format";
 import { useI18n } from "@/lib/i18n";
 import { useCleanupDisk } from "@/store/cleanupDisk";
-import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import type { DupGroup } from "@/types/cleanupR3";
 import { cn } from "@/lib/utils";
-
-function phaseKey(phase: string): string {
-  return `cleanup.dupes.phase.${phase}`;
-}
 
 export function DuplicatesPage() {
   const { t, locale } = useI18n();
@@ -36,11 +39,11 @@ export function DuplicatesPage() {
   const loading = useCleanupDisk((s) => s.dupesLoading);
   const error = useCleanupDisk((s) => s.dupesError);
   const scanning = useCleanupDisk((s) => s.dupesScanning);
-  const scopeRefreshing = useCleanupDisk((s) => s.scopeRefreshing);
   const query = useCleanupDisk((s) => s.dupesQuery);
   const offset = useCleanupDisk((s) => s.dupesOffset);
   const keepMap = useCleanupDisk((s) => s.dupesKeep);
   const selected = useCleanupDisk((s) => s.dupesSelected);
+  const selectedSizes = useCleanupDisk((s) => s.dupesSelectedSizes);
   const loadView = useCleanupDisk((s) => s.loadDupesView);
   const startScan = useCleanupDisk((s) => s.startDupesScan);
   const cancelScan = useCleanupDisk((s) => s.cancelDupesScan);
@@ -50,30 +53,23 @@ export function DuplicatesPage() {
   const selectGroup = useCleanupDisk((s) => s.selectGroupRemovable);
   const clearSel = useCleanupDisk((s) => s.clearDupesSelection);
   const createPlan = useCleanupDisk((s) => s.createDupesPlan);
-  const scanScope = useCleanupDisk((s) => s.scanScope);
-  const scopeLoaded = useCleanupDisk((s) => s.scopeLoaded);
-  const loadScope = useCleanupDisk((s) => s.loadScope);
-  const settings = useCleanup((s) => s.settings);
   const planBusy = useCleanupR3((s) => s.filePlanBusy);
   const planError = useCleanupR3((s) => s.filePlanError);
   const clearPlanError = useCleanupR3((s) => s.clearFilePlanError);
-  const [minMb, setMinMb] = useState<string>("");
-  const [customMode, setCustomMode] = useState(false);
-  const scopeReady =
-    scopeLoaded &&
-    (scanScope.kind !== "directories" || scanScope.directories.length > 0) &&
-    (scanScope.kind !== "volumes" || scanScope.volumes.length > 0);
   const [qText, setQText] = useState(query);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [shownCopies, setShownCopies] = useState<Record<string, number>>({});
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
   const debounce = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     clearPlanError();
-    if (!useCleanupDisk.getState().scopeLoaded) void loadScope();
     void loadView();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    if (!scanning) setCancelRequested(false);
+  }, [scanning]);
   useEffect(
     () => () => {
       if (debounce.current) clearTimeout(debounce.current);
@@ -81,43 +77,58 @@ export function DuplicatesPage() {
     []
   );
 
-  const groups = view?.groups ?? [];
-  const selectedKeys = [...selected];
-  const selectedGroups = new Set(
-    selectedKeys.map((k) => k.slice(0, k.indexOf(":")))
-  );
-  let selectedBytes = 0;
-  let skippedKeep = 0;
-  for (const g of groups) {
-    const keep = keepMap[g.id] ?? g.copies[g.keepIndex]?.path ?? "";
-    for (const c of g.copies) {
-      if (selected.has(`${g.id}:${c.path}`) && c.path !== keep)
-        selectedBytes += c.allocatedBytes;
-      if (selected.has(`${g.id}:${keep}`)) skippedKeep += 1;
+  const loaded = view?.loaded === true;
+  const groups = useMemo(() => view?.groups ?? [], [view]);
+  const totalGroups = view?.totalGroups ?? 0;
+  const limit = view?.limit ?? 20;
+  const totalPages = Math.max(1, Math.ceil(totalGroups / limit));
+  const page = Math.floor(offset / limit) + 1;
+
+  const selectedBytes = useMemo(() => {
+    let total = 0;
+    for (const key of selected) {
+      const size = selectedSizes.get(key);
+      if (typeof size === "number") {
+        total += size;
+      } else {
+        const idx = key.indexOf(":");
+        const gid = key.slice(0, idx);
+        const path = key.slice(idx + 1);
+        const group = groups.find((g) => g.id === gid);
+        const copy = group?.copies.find((c) => c.path === path);
+        total += copy?.allocatedBytes ?? 0;
+      }
     }
-  }
-  const totalPages = view
-    ? Math.max(1, Math.ceil(view.totalGroups / view.limit))
-    : 1;
-  const page = Math.floor(offset / (view?.limit ?? 20)) + 1;
+    return total;
+  }, [selected, selectedSizes, groups]);
+
+  const visibleKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const g of groups) {
+      for (const c of g.copies) keys.add(`${g.id}:${c.path}`);
+    }
+    return keys;
+  }, [groups]);
+  const hiddenSelected = useMemo(() => {
+    let count = 0;
+    for (const key of selected) if (!visibleKeys.has(key)) count += 1;
+    return count;
+  }, [selected, visibleKeys]);
 
   const doScan = () => {
-    if (customMode && minMb.trim() === "") {
-      toast("error", t("cleanup.dupes.invalidThreshold"));
-      return;
-    }
-    const mb = minMb === "" ? null : Number(minMb);
-    if (mb !== null && (!Number.isFinite(mb) || mb < 0 || mb > 102400)) {
-      toast("error", t("cleanup.dupes.invalidThreshold"));
-      return;
-    }
-    void startScan(mb);
+    setCancelRequested(false);
+    void startScan(null);
+  };
+
+  const doCancel = () => {
+    setCancelRequested(true);
+    void cancelScan();
   };
 
   const onSearch = (value: string) => {
     setQText(value);
     if (debounce.current) clearTimeout(debounce.current);
-    debounce.current = setTimeout(() => setQuery(value), 80);
+    debounce.current = setTimeout(() => void setQuery(value), 160);
   };
 
   const reveal = (path: string) => {
@@ -126,624 +137,419 @@ export function DuplicatesPage() {
       .catch(() => toast("error", t("cleanup.smart.revealFailed")));
   };
 
+  const selectedInGroup = (group: DupGroup, keepPath: string) =>
+    group.copies.filter(
+      (c) =>
+        c.path !== keepPath &&
+        c.selectable &&
+        selected.has(`${group.id}:${c.path}`)
+    ).length;
+
   const renderGroup = (group: DupGroup) => {
     const keepPath =
       keepMap[group.id] ??
       group.copies[group.keepIndex]?.path ??
       group.copies[0]?.path ??
       "";
-    const open = expanded === group.id;
+    const open = expanded[group.id] ?? false;
     const removable = group.copies.filter(
       (c) => c.path !== keepPath && c.selectable
     );
-    const selectedInGroup = removable.filter((c) =>
-      selected.has(`${group.id}:${c.path}`)
-    ).length;
+    const selectedCount = selectedInGroup(group, keepPath);
+    const displayName = group.copies[0]?.name ?? "";
+    const showCount = Math.min(
+      shownCopies[group.id] ?? 12,
+      group.copies.length
+    );
     return (
-      <section
-        key={group.id}
-        className="overflow-hidden rounded-lg border border-border bg-card"
-      >
-        <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2.5">
-          <Copy className="size-4 text-text-secondary" aria-hidden="true" />
-          <div className="min-w-0">
-            <div className="text-[13px] font-semibold">
-              {t("cleanup.dupes.groupTitle", {
+      <section key={group.id} className="cleanup-panel mb-3">
+        <button
+          type="button"
+          className="cleanup-row !w-full"
+          data-clickable="true"
+          aria-expanded={open}
+          onClick={() => setExpanded({ ...expanded, [group.id]: !open })}
+        >
+          <IconBadge icon={Copy} tone="green" />
+          <span className="min-w-0 flex-1 text-left">
+            <span className="block truncate text-[13px] font-semibold">
+              {displayName}
+            </span>
+            <span className="mt-0.5 block text-xs text-text-secondary">
+              {t("cleanup.r8.dupes.groupLine", {
                 n: group.copies.length,
-                size: formatBytes(group.sizeBytes),
-              })}
-            </div>
-            <div className="text-[11px] text-text-muted">
-              {t("cleanup.dupes.groupMeta", {
-                total: formatBytes(group.totalLogicalBytes),
-                alloc: formatBytes(group.totalAllocatedBytes),
-              })}
-              {" · "}
-              <span className="font-mono">{group.sha256.slice(0, 12)}…</span>
-            </div>
-          </div>
-          <div className="ml-auto flex items-center gap-1.5">
-            <Tag tone="warn">
-              {t("cleanup.dupes.estimate", {
                 size: formatBytes(group.reclaimableEstimatedBytes),
               })}
-            </Tag>
-            <Button
-              kind="ghost"
-              className="h-6 px-1.5"
-              onClick={() => setExpanded(open ? null : group.id)}
-              aria-label={t("cleanup.smart.details")}
-            >
-              {open ? t("cleanup.smart.hide") : t("cleanup.smart.details")}
-            </Button>
-          </div>
-        </div>
-        {open && (
-          <div className="border-b border-border bg-card-secondary px-3 py-1.5 text-[11px] text-text-secondary">
-            {t("cleanup.dupes.groupExplain")}
-          </div>
-        )}
-        <ul className="divide-y divide-border">
-          {group.copies
-            .slice(
-              0,
-              Math.min(shownCopies[group.id] ?? 60, group.copies.length)
-            )
-            .map((copy) => {
-              const isKeep = copy.path === keepPath;
-              const key = `${group.id}:${copy.path}`;
-              const checked = selected.has(key);
-              return (
-                <li
-                  key={copy.path}
-                  className="flex items-start gap-2 px-3 py-2"
-                >
-                  <div className="mt-0.5 flex flex-none items-center gap-1">
+            </span>
+          </span>
+          {selectedCount > 0 ? (
+            <span className="flex-none text-[11px] text-warning">
+              {selectedCount} / {removable.length}
+            </span>
+          ) : null}
+          {open ? (
+            <ChevronDown
+              className="size-4 flex-none text-text-muted"
+              aria-hidden
+            />
+          ) : (
+            <ChevronRight
+              className="size-4 flex-none text-text-muted"
+              aria-hidden
+            />
+          )}
+        </button>
+
+        {open ? (
+          <>
+            <ul className="border-t border-border">
+              {group.copies.slice(0, showCount).map((copy) => {
+                const isKeep = copy.path === keepPath;
+                const key = `${group.id}:${copy.path}`;
+                const checked = selected.has(key);
+                return (
+                  <li
+                    key={copy.path}
+                    className={cn(
+                      "flex items-center gap-3 border-b border-border px-4 py-2.5 last:border-b-0",
+                      checked && "bg-selected/60"
+                    )}
+                  >
                     <input
                       type="radio"
                       name={`keep-${group.id}`}
-                      aria-label={t("cleanup.dupes.setKeep", {
-                        name: copy.name,
-                      })}
+                      aria-label={t("cleanup.r8.dupes.keepThis")}
+                      title={t("cleanup.r8.dupes.keepThis")}
                       checked={isKeep}
                       onChange={() => setKeep(group.id, copy.path)}
-                      className="size-3.5 accent-[var(--color-accent)]"
+                      className="size-3.5 flex-none accent-[var(--color-accent)]"
                     />
                     <Checkbox
                       checked={checked && !isKeep && copy.selectable}
                       disabled={isKeep || !copy.selectable}
-                      label={t("cleanup.dupes.selectRemove", {
-                        name: copy.name,
-                      })}
+                      label={t("cleanup.r8.dupes.removeThis")}
                       onChange={(c) => toggleCopy(group.id, copy.path, c)}
                     />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span
-                        className="truncate text-[13px] font-medium"
-                        title={copy.name}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className="truncate text-[13px] font-medium"
+                          title={copy.path}
+                        >
+                          {copy.name}
+                        </span>
+                        {isKeep ? (
+                          <span className="flex-none rounded bg-success-soft px-1.5 text-[11px] leading-[18px] text-success">
+                            {t("cleanup.r8.dupes.keepTag")}
+                          </span>
+                        ) : checked ? (
+                          <span className="flex-none rounded bg-warning-soft px-1.5 text-[11px] leading-[18px] text-warning">
+                            {t("cleanup.r8.dupes.removeTag")}
+                          </span>
+                        ) : null}
+                        {!copy.selectable ? (
+                          <span className="flex-none text-[11px] text-text-muted">
+                            {t("cleanup.r8.large.protected")}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate text-[11px] text-text-secondary"
+                        title={copy.path}
                       >
-                        {copy.name}
-                      </span>
-                      {isKeep ? (
-                        <Tag tone="live">{t("cleanup.dupes.keepTag")}</Tag>
-                      ) : checked ? (
-                        <Tag tone="warn">{t("cleanup.dupes.removeTag")}</Tag>
+                        {copy.dir}
+                      </div>
+                      {copy.warningTags.length > 0 ? (
+                        <div className="mt-0.5 text-[11px] text-warning">
+                          {copy.warningTags
+                            .map((tag) => localizeBackendText(tag, locale))
+                            .join(" · ")}
+                        </div>
                       ) : null}
-                      {copy.warningTags
-                        .map((tag) => localizeBackendText(tag, locale))
-                        .map((tag) => (
-                          <Tag key={tag} tone="warn">
-                            {t(largeTagKey(tag), tag)}
-                          </Tag>
-                        ))}
                     </div>
-                    <div
-                      className="truncate font-mono text-[11px] text-text-muted"
-                      title={copy.path}
-                    >
-                      {copy.path}
+                    <div className="cleanup-num hidden text-[11px] text-text-secondary md:block">
+                      {formatDateTime(copy.mtimeMs, locale)}
                     </div>
-                    <div className="text-[11px] text-text-secondary">
-                      {formatDateTime(copy.mtimeMs, locale)} ·{" "}
-                      {t("cleanup.dupes.allocShort", {
-                        size: formatBytes(copy.allocatedBytes),
-                      })}
-                    </div>
-                  </div>
-                  <div className="flex flex-none items-center gap-1">
-                    <span className="text-xs tabular-nums text-text-secondary">
+                    <div className="cleanup-num w-[74px] text-[13px] font-semibold">
                       {formatBytes(copy.allocatedBytes)}
-                    </span>
-                    <Button
-                      kind="ghost"
-                      className="h-6 px-1"
-                      title={t("cleanup.apps.reveal")}
-                      aria-label={t("cleanup.apps.reveal")}
+                    </div>
+                    <button
+                      type="button"
+                      className="rounded-md p-1 text-text-muted hover:bg-hover hover:text-text-primary"
+                      title={t("cleanup.r8.reveal")}
+                      aria-label={t("cleanup.r8.reveal")}
                       onClick={() => reveal(copy.path)}
                     >
-                      <ExternalLink className="size-3" />
-                    </Button>
-                  </div>
+                      <FolderOpen className="size-3.5" />
+                    </button>
+                  </li>
+                );
+              })}
+              {group.copies.length > showCount ? (
+                <li className="border-b border-border px-4 py-2 text-center">
+                  <button
+                    type="button"
+                    className="text-xs text-text-secondary underline"
+                    onClick={() =>
+                      setShownCopies({
+                        ...shownCopies,
+                        [group.id]: showCount + 40,
+                      })
+                    }
+                  >
+                    {t("cleanup.dupes.showMoreCopies", {
+                      shown: Math.min(showCount + 40, group.copies.length),
+                      total: group.copies.length,
+                    })}
+                  </button>
                 </li>
-              );
-            })}
-          {group.copies.length >
-            Math.min(shownCopies[group.id] ?? 60, group.copies.length) && (
-            <li className="px-3 py-2 text-center">
-              <Button
-                kind="ghost"
-                className="h-7 px-2 text-[11px]"
-                onClick={() => {
-                  const cur = shownCopies[group.id] ?? 60;
-                  setShownCopies({ ...shownCopies, [group.id]: cur + 120 });
-                }}
-              >
-                {t("cleanup.dupes.showMoreCopies", {
-                  shown: Math.min(
-                    (shownCopies[group.id] ?? 60) + 120,
-                    group.copies.length
-                  ),
-                  total: group.copies.length,
-                })}
-              </Button>
-            </li>
-          )}
-        </ul>
-        <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2 text-[11px] text-text-secondary">
-          <span>
-            {t("cleanup.dupes.groupSelected", {
-              selected: selectedInGroup,
-              removable: removable.length,
-            })}
-          </span>
-          <div className="ml-auto flex gap-1.5">
-            <Button
-              kind="ghost"
-              className="h-6 px-1.5 text-[11px]"
-              disabled={removable.length === 0}
-              onClick={() => selectGroup(group.id)}
-            >
-              {t("cleanup.dupes.selectGroup")}
-            </Button>
-            <Button
-              kind="ghost"
-              className="h-6 px-1.5 text-[11px]"
-              disabled={selectedInGroup === 0}
-              onClick={() => {
-                for (const c of group.copies) {
-                  if (selected.has(`${group.id}:${c.path}`))
-                    toggleCopy(group.id, c.path, false);
-                }
-              }}
-            >
-              {t("cleanup.dupes.clearGroup")}
-            </Button>
-          </div>
-        </div>
+              ) : null}
+            </ul>
+            <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-[11px] text-text-secondary">
+              <ShieldCheck className="size-3.5 flex-none" aria-hidden />
+              <span>{t("cleanup.r8.dupes.keepRequired")}</span>
+              <div className="ml-auto flex gap-1.5">
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-hover disabled:opacity-40"
+                  disabled={removable.length === 0}
+                  onClick={() => selectGroup(group.id)}
+                >
+                  {t("cleanup.r8.dupes.selectExtras")}
+                </button>
+                <button
+                  type="button"
+                  className="rounded-md px-2 py-1 text-xs text-text-secondary hover:bg-hover disabled:opacity-40"
+                  disabled={selectedCount === 0}
+                  onClick={() => {
+                    for (const c of group.copies) {
+                      if (selected.has(`${group.id}:${c.path}`)) {
+                        toggleCopy(group.id, c.path, false);
+                      }
+                    }
+                  }}
+                >
+                  {t("cleanup.r8.clearSelection")}
+                </button>
+              </div>
+            </div>
+          </>
+        ) : null}
       </section>
     );
   };
 
+  const headerActions =
+    loaded || scanning ? (
+      <Button kind="default" disabled={scanning} onClick={doScan}>
+        {t("cleanup.r8.rescan")}
+      </Button>
+    ) : undefined;
+
+  if (scanning && !loaded) {
+    return (
+      <CleanupPageShell>
+        <PageHeader title={t("cleanup.r8.dupes.title")} />
+        <ScanningView
+          title={t("cleanup.r8.scanMacTitle")}
+          phase={t("cleanup.r8.scanPhaseDupes")}
+          cancelLabel={t("cleanup.r8.stop")}
+          cancellingLabel={t("cleanup.r8.stopping")}
+          cancelRequested={cancelRequested}
+          onCancel={doCancel}
+          footnote={t("cleanup.r8.scanFootNote")}
+        />
+      </CleanupPageShell>
+    );
+  }
+
+  if (!loaded && !scanning) {
+    return (
+      <CleanupPageShell>
+        <PageHeader
+          title={t("cleanup.r8.dupes.title")}
+          actions={headerActions}
+        />
+        {error ? (
+          <div className="cleanup-notice" role="alert">
+            {localizeBackendText(error, locale)}
+          </div>
+        ) : null}
+        <EmptyState
+          icon={Copy}
+          title={t("cleanup.r8.dupes.title")}
+          description={t("cleanup.r8.dupes.emptyDesc")}
+          actionLabel={t("cleanup.r8.scan")}
+          onAction={doScan}
+          busy={loading}
+          footnote={t("cleanup.r8.scanDefaultHint")}
+        />
+      </CleanupPageShell>
+    );
+  }
+
+  const selectedHint =
+    hiddenSelected > 0
+      ? `${t("cleanup.r8.hiddenSelected", { n: hiddenSelected })} · ${t(
+          "cleanup.r8.dupes.selectedHint"
+        )}`
+      : t("cleanup.r8.dupes.selectedHint");
+
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-5">
-      <div className="mx-auto max-w-[1320px] pb-8 pt-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <h2 className="text-[17px] font-semibold">
-              {t("cleanup.dupes.title")}
-            </h2>
-            <p className="mt-0.5 text-xs text-text-secondary">
-              {t("cleanup.dupes.subtitle")}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {scanning && (
-              <Button kind="default" onClick={() => void cancelScan()}>
-                {t("cleanup.scan_cancel")}
-              </Button>
-            )}
-            <Button
-              kind="primary"
-              busy={scanning}
-              disabled={!scopeReady}
-              onClick={doScan}
-            >
-              <RefreshCw className="size-3.5" />
-              {view?.loaded
-                ? t("cleanup.dupes.rescan")
-                : t("cleanup.dupes.scan")}
-            </Button>
-          </div>
+    <CleanupPageShell
+      footer={
+        loaded && totalGroups > 0 ? (
+          <SelectionBar
+            selectedText={t("cleanup.r8.selected", {
+              n: selected.size,
+              size: formatBytes(selectedBytes),
+            })}
+            hint={selectedHint}
+            onClear={clearSel}
+            clearLabel={t("cleanup.r8.clearSelection")}
+            actionLabel={t("cleanup.r8.cleanSelected")}
+            onAction={() => void createPlan()}
+            busy={planBusy}
+            disabled={selected.size === 0 || view?.stale === true}
+          />
+        ) : undefined
+      }
+    >
+      <PageHeader title={t("cleanup.r8.dupes.title")} actions={headerActions} />
+
+      {error ? (
+        <div className="cleanup-notice" role="alert">
+          {localizeBackendText(error, locale)}
         </div>
+      ) : null}
+      {planError ? (
+        <div className="cleanup-notice" role="alert">
+          {t(`cleanup.error.${planError.code}`, "") ||
+            localizeBackendText(planError.message, locale)}
+        </div>
+      ) : null}
 
-        {error && (
-          <div className="mt-3">
-            <Notice tone="bad">{localizeBackendText(error, locale)}</Notice>
-          </div>
-        )}
-        {planError && (
-          <div className="mt-3">
-            <Notice tone="bad">
-              {(() => {
-                const title = t(`cleanup.error.${planError.code}`, "");
-                const detail = localizeBackendText(planError.message, locale);
-                if (!title) return detail;
-                if (!detail || detail === title) return title;
-                return `${title}: ${detail}`;
-              })()}
-            </Notice>
-          </div>
-        )}
+      {scanning ? (
+        <ScanStrip
+          text={t("cleanup.r8.scanPhaseDupes")}
+          cancelLabel={t("cleanup.r8.stop")}
+          cancellingLabel={t("cleanup.r8.stopping")}
+          cancelRequested={cancelRequested}
+          onCancel={doCancel}
+        />
+      ) : null}
 
-        <ScanScopeSelector disabled={scanning || scopeRefreshing} />
-
-        <div className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-          <span className="text-xs font-semibold text-text-secondary">
-            {t("cleanup.dupes.minSize")}
-          </span>
-          <select
-            aria-label={t("cleanup.dupes.minSize")}
-            value={customMode ? "custom" : minMb}
+      {view?.stale ? (
+        <div className="cleanup-notice items-center" role="status">
+          <span className="flex-1">{t("cleanup.dupes.staleBanner")}</span>
+          <Button
+            kind="default"
+            className="!h-7"
             disabled={scanning}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "custom") {
-                setCustomMode(true);
-                setMinMb("");
-              } else {
-                setCustomMode(false);
-                setMinMb(v);
-              }
-            }}
-            className="h-8 rounded-md border border-border bg-bg px-2 text-xs"
+            onClick={doScan}
           >
-            <option value="">
-              {t("cleanup.dupes.thresholdFollow", {
-                mb: settings?.duplicateMinSizeMb ?? 4,
-              })}
-            </option>
-            {[1, 4, 10, 50, 100].map((mb) => (
-              <option key={mb} value={String(mb)}>
-                {mb} MB
-              </option>
-            ))}
-            <option value="custom">
-              {t("cleanup.dupes.thresholdCustomOption")}
-            </option>
-          </select>
-          {customMode && (
-            <>
-              <input
-                type="number"
-                min={0}
-                max={102400}
-                value={minMb}
-                onChange={(e) => setMinMb(e.target.value)}
-                aria-label={t("cleanup.dupes.minSize")}
-                className="h-8 w-20 rounded-md border border-border bg-bg px-1.5 text-xs tabular-nums"
-              />
-              <span className="text-xs text-text-secondary">MB</span>
-            </>
+            {t("cleanup.r8.rescan")}
+          </Button>
+        </div>
+      ) : null}
+      {view?.cancelled ? (
+        <div className="cleanup-notice" role="status">
+          {t("cleanup.dupes.cancelledBanner")}
+        </div>
+      ) : null}
+      {(view?.warnings.length ?? 0) > 0 ||
+      (view?.invalidRoots.length ?? 0) > 0 ? (
+        <div className="cleanup-notice" role="status">
+          {localizeBackendText(
+            view?.warnings[0] ?? view?.invalidRoots[0] ?? "",
+            locale
           )}
         </div>
+      ) : null}
 
-        {scanning && (
-          <div className="mt-3 rounded-lg border border-border bg-card px-3 py-2.5">
-            <div className="flex items-center gap-2 text-xs">
-              <span className="spinner" aria-hidden="true" />
-              {t(
-                phaseKey(view?.job.phase ?? "enumerating"),
-                view?.job.phase ?? "enumerating"
-              )}
-              <span className="ml-auto tabular-nums text-text-muted">
-                {view?.job.scanned ?? 0}
-                {view?.job.total ? ` / ${view.job.total}` : ""}
-                {view?.job.bytes ? ` · ${formatBytes(view.job.bytes)}` : ""}
-                {" · "}
-                {((view?.job.elapsedMs ?? 0) / 1000).toFixed(1)}s
-              </span>
+      {view && loaded ? (
+        <>
+          <SummaryBar
+            main={formatBytes(view.reclaimableEstimatedBytes)}
+            label={t("cleanup.r8.dupes.reclaimLabel")}
+            parts={[
+              {
+                value: String(view.totalGroups),
+                label: t("cleanup.r8.dupes.groupsLabel"),
+              },
+            ]}
+            icon={Copy}
+            tone="green"
+          />
+
+          <Toolbar>
+            <SearchInput
+              value={qText}
+              onChange={onSearch}
+              placeholder={t("cleanup.r8.searchName")}
+            />
+            <span className="text-[11px] text-text-muted">
+              {t("cleanup.r8.dupes.keepRequired")}
+            </span>
+          </Toolbar>
+
+          {loading && groups.length === 0 ? (
+            <div className="cleanup-panel flex items-center gap-2 px-4 py-8 text-sm text-text-secondary">
+              <span className="spinner" aria-hidden />
+              {t("cleanup.dupes.loading")}
             </div>
-            <div className="mt-2">
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-hover">
-                <div
-                  className={cn(
-                    "h-full rounded-full bg-accent transition-[width] duration-200",
-                    !view?.job.total && "w-1/3 animate-pulse"
-                  )}
-                  style={
-                    view?.job.total
-                      ? {
-                          width: `${Math.min(100, (view.job.scanned / Math.max(1, view.job.total)) * 100)}%`,
-                        }
-                      : undefined
-                  }
-                />
-              </div>
-            </div>
-            <p className="mt-1.5 text-[11px] text-text-muted">
-              {t("cleanup.dupes.phaseHint")}
-            </p>
-          </div>
-        )}
-
-        {view?.loaded && !scanning && (
-          <>
-            {view.stale && (
-              <div className="mt-3">
-                <Notice
-                  tone="warn"
-                  action={
-                    <Button kind="default" onClick={doScan}>
-                      {t("cleanup.dupes.rescan")}
-                    </Button>
-                  }
-                >
-                  {t("cleanup.dupes.staleBanner")}
-                </Notice>
-              </div>
-            )}
-            {view.cancelled && (
-              <div className="mt-3">
-                <Notice tone="warn">
-                  {t("cleanup.dupes.cancelledBanner")}
-                </Notice>
-              </div>
-            )}
-            {view.invalidRoots.length > 0 && (
-              <div className="mt-3">
-                <Notice tone="warn">
-                  {view.invalidRoots.map((r, i) => (
-                    <div key={i}>{localizeBackendText(r, locale)}</div>
-                  ))}
-                </Notice>
-              </div>
-            )}
-            {view.warnings.length > 0 && (
-              <div className="mt-3 flex flex-col gap-2">
-                {view.warnings.map((w, i) => (
-                  <Notice key={i} tone="warn">
-                    {localizeBackendText(w, locale)}
-                  </Notice>
-                ))}
-              </div>
-            )}
-            <CoverageCard coverage={view.coverage} counters={view.counters} />
-
-            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.dupes.statGroups")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {view.totalGroups}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.dupes.statFiles", { n: view.duplicateFileCount })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.dupes.statReclaimable")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {formatBytes(view.reclaimableEstimatedBytes)}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.dupes.statEstimateHint")}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.dupes.statScanned")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {view.candidatesScanned.toLocaleString()}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.dupes.statUnconfirmed", {
-                    n: view.unconfirmedCount,
+          ) : groups.length === 0 ? (
+            <EmptyState
+              icon={Copy}
+              title={
+                totalGroups === 0
+                  ? t("cleanup.r8.dupes.noGroups")
+                  : t("cleanup.r8.noMatch")
+              }
+              description={
+                totalGroups === 0
+                  ? t("cleanup.r8.dupes.emptyDesc")
+                  : t("cleanup.dupes.noMatchDesc")
+              }
+              actionLabel={t("cleanup.r8.rescan")}
+              onAction={doScan}
+              busy={scanning}
+            />
+          ) : (
+            <>
+              <div>{groups.map(renderGroup)}</div>
+              <div className="mt-3 flex items-center justify-between gap-3 text-xs text-text-secondary">
+                <span>
+                  {t("cleanup.r8.large.pageInfo", {
+                    page,
+                    pages: totalPages,
+                    total: totalGroups,
                   })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-border bg-card px-3 py-2">
-                <div className="text-xs text-text-secondary">
-                  {t("cleanup.dupes.statHardlinks")}
-                </div>
-                <div className="text-lg font-semibold tabular-nums">
-                  {view.totalHardlinkGroups}
-                </div>
-                <div className="text-[11px] text-text-muted">
-                  {t("cleanup.dupes.statHardlinksHint")}
-                </div>
-              </div>
-            </div>
-            {view.errors.permissionDenied + view.errors.other > 0 && (
-              <p className="mt-2 text-[11px] text-warning">
-                {t("cleanup.dupes.errorsHint", {
-                  denied: view.errors.permissionDenied,
-                  other: view.errors.other,
-                })}
-              </p>
-            )}
-
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <div className="relative flex min-w-[200px] flex-1 items-center">
-                <Search
-                  className="pointer-events-none absolute left-2.5 size-3.5 text-text-muted"
-                  aria-hidden="true"
-                />
-                <input
-                  type="search"
-                  value={qText}
-                  onChange={(e) => onSearch(e.target.value)}
-                  placeholder={t("cleanup.dupes.searchPlaceholder")}
-                  aria-label={t("cleanup.dupes.searchPlaceholder")}
-                  className="h-8 w-full rounded-md border border-border bg-card pl-8 pr-2 text-[13px]"
-                />
-              </div>
-              <Button
-                kind="ghost"
-                disabled={selectedKeys.length === 0}
-                onClick={() => clearSel()}
-              >
-                {t("cleanup.large.clearSelection")}
-              </Button>
-            </div>
-
-            {loading && groups.length === 0 ? (
-              <div className="mt-4 flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-6 text-sm text-text-secondary">
-                <span className="spinner" aria-hidden="true" />
-                {t("cleanup.dupes.loading")}
-              </div>
-            ) : groups.length === 0 ? (
-              <div className="mt-4 flex flex-col items-center gap-1.5 rounded-lg border border-border bg-card px-6 py-10 text-center">
-                <Copy className="size-5 text-text-muted" aria-hidden="true" />
-                <h3 className="text-sm font-semibold">
-                  {view.totalGroups === 0
-                    ? t("cleanup.dupes.emptyTitle")
-                    : t("cleanup.dupes.noMatch")}
-                </h3>
-                <p className="text-xs text-text-secondary">
-                  {view.totalGroups === 0
-                    ? t("cleanup.dupes.emptyDesc")
-                    : t("cleanup.dupes.noMatchDesc")}
-                </p>
-              </div>
-            ) : (
-              <>
-                <div className="mt-3 flex flex-col gap-3">
-                  {groups.map(renderGroup)}
-                </div>
-                <div className="mt-2 flex items-center justify-between text-xs text-text-secondary">
-                  <span>
-                    {t("cleanup.large.pageInfo", {
-                      page,
-                      pages: totalPages,
-                      total: view.totalGroups,
-                    })}
-                  </span>
-                  <div className="flex gap-1.5">
-                    <Button
-                      kind="default"
-                      disabled={page <= 1 || loading}
-                      onClick={() =>
-                        void loadView(Math.max(0, offset - view.limit), query)
-                      }
-                    >
-                      {t("cleanup.large.prevPage")}
-                    </Button>
-                    <Button
-                      kind="default"
-                      disabled={page >= totalPages || loading}
-                      onClick={() => void loadView(offset + view.limit, query)}
-                    >
-                      {t("cleanup.large.nextPage")}
-                    </Button>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {view.hardlinkGroups.length > 0 && (
-              <section className="mt-4 rounded-lg border border-border bg-card px-3 py-2.5">
-                <h3 className="flex items-center gap-2 text-[13px] font-semibold">
-                  <Link2
-                    className="size-4 text-text-secondary"
-                    aria-hidden="true"
-                  />
-                  {t("cleanup.dupes.hardlinksTitle", {
-                    n: view.totalHardlinkGroups,
-                  })}
-                </h3>
-                <p className="mt-0.5 text-[11px] text-text-muted">
-                  {localizeBackendText(view.hardlinkGroups[0].note, locale)}
-                </p>
-                <ul className="mt-2 space-y-1.5">
-                  {view.hardlinkGroups.slice(0, 20).map((h) => (
-                    <li
-                      key={h.id}
-                      className="rounded-md bg-card-secondary px-2.5 py-1.5 text-[11px]"
-                    >
-                      <div className="flex items-center gap-2 font-medium">
-                        <Tag tone="neutral">
-                          {t("cleanup.dupes.hardlinkPaths", {
-                            n: h.paths.length,
-                          })}
-                        </Tag>
-                        <span className="tabular-nums">
-                          {t("cleanup.dupes.allocShort", {
-                            size: formatBytes(h.allocatedBytes),
-                          })}
-                        </span>
-                      </div>
-                      {h.paths.map((p) => (
-                        <div
-                          key={p}
-                          className="truncate font-mono text-text-muted"
-                          title={p}
-                        >
-                          {p}
-                        </div>
-                      ))}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border pt-3">
-              <div className="text-xs text-text-secondary">
-                {t("cleanup.dupes.selectionSummary", {
-                  groups: selectedGroups.size,
-                  copies: selectedKeys.length,
-                  size: formatBytes(selectedBytes),
-                })}
-                {skippedKeep > 0 && (
-                  <span className="ml-1 text-warning">
-                    {t("cleanup.dupes.keepAutoKept")}
-                  </span>
-                )}
-              </div>
-              <div className="ml-auto flex items-center gap-2">
-                <span className="flex items-center gap-1 text-[11px] text-text-muted">
-                  <ShieldCheck className="size-3.5" aria-hidden="true" />
-                  {t("cleanup.dupes.keepProtectionHint")}
                 </span>
-                <Button
-                  kind="primary"
-                  busy={planBusy}
-                  disabled={selectedKeys.length === 0 || view.stale}
-                  onClick={() => void createPlan()}
-                >
-                  {t("cleanup.dupes.createPlan", { n: selectedGroups.size })}
-                </Button>
+                <div className="flex gap-1.5">
+                  <Button
+                    kind="default"
+                    disabled={page <= 1 || loading}
+                    onClick={() =>
+                      void loadView(Math.max(0, offset - limit), query)
+                    }
+                  >
+                    {t("cleanup.r8.large.prev")}
+                  </Button>
+                  <Button
+                    kind="default"
+                    disabled={page >= totalPages || loading}
+                    onClick={() => void loadView(offset + limit, query)}
+                  >
+                    {t("cleanup.r8.large.next")}
+                  </Button>
+                </div>
               </div>
-            </div>
-          </>
-        )}
-
-        {!view?.loaded && !scanning && !loading && (
-          <div className="mt-6 flex flex-col items-center gap-2 rounded-lg border border-border bg-card px-6 py-12 text-center">
-            <Copy className="size-6 text-text-muted" aria-hidden="true" />
-            <h3 className="text-sm font-semibold">
-              {t("cleanup.dupes.emptyTitle")}
-            </h3>
-            <p className="max-w-[520px] text-xs text-text-secondary">
-              {t("cleanup.dupes.introDesc")}
-            </p>
-            <Button
-              kind="primary"
-              disabled={!scopeReady || scopeRefreshing}
-              onClick={doScan}
-            >
-              {t("cleanup.dupes.scan")}
-            </Button>
-          </div>
-        )}
-      </div>
-    </div>
+            </>
+          )}
+        </>
+      ) : null}
+    </CleanupPageShell>
   );
 }
 
