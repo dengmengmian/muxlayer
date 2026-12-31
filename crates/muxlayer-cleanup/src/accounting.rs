@@ -106,6 +106,7 @@ pub fn summarize_dir_fast(path: &Path) -> DirSummary {
         cancel: None,
         disable_dataless_materialization: true,
         entries_counter: None,
+        consumer: crate::access::current_consumer(),
     };
     walk_inventory::<AccountingSink>(&opts).sink.into_summary()
 }
@@ -151,6 +152,7 @@ pub fn summarize_dir_cancellable(
         cancel,
         disable_dataless_materialization: true,
         entries_counter: None,
+        consumer: crate::access::current_consumer(),
     };
     let walk = walk_inventory_serial::<AccountingSink>(&opts);
     walk.sink.into_summary()
@@ -253,6 +255,7 @@ impl InventorySink for AccountingSink {
 
 /// Summarize a single regular file; symlinks/non-regular return None.
 pub fn stat_file(path: &Path) -> Option<SizeSummary> {
+    crate::access::record(crate::access::AccessKind::FileMetadata, 1);
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.file_type().is_file() {
         return None;

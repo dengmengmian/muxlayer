@@ -576,7 +576,7 @@ fn collect_app_caches(
     cancel: &dyn Fn() -> bool,
 ) {
     let caches_root = input.home.join("Library/Caches");
-    let Ok(rd) = fs::read_dir(&caches_root) else {
+    let Ok(rd) = crate::access::read_dir_counted(&caches_root) else {
         return;
     };
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -698,7 +698,7 @@ fn collect_app_logs(
     cancel: &dyn Fn() -> bool,
 ) {
     let logs_root = input.home.join("Library/Logs");
-    let Ok(rd) = fs::read_dir(&logs_root) else {
+    let Ok(rd) = crate::access::read_dir_counted(&logs_root) else {
         return;
     };
     let cutoff = input.now_ms - i64::from(input.log_min_age_days) * DAY_MS;
@@ -796,7 +796,7 @@ fn collect_crash_reports(
     cancel: &dyn Fn() -> bool,
 ) {
     let dir = input.home.join("Library/Logs/DiagnosticReports");
-    let Ok(rd) = fs::read_dir(&dir) else {
+    let Ok(rd) = crate::access::read_dir_counted(&dir) else {
         return;
     };
     let cutoff = input.now_ms - i64::from(input.crash_min_age_days) * DAY_MS;
@@ -861,7 +861,7 @@ fn collect_temp(
         warnings.push("跳过共享临时目录 /tmp 或无效的临时目录范围".to_string());
         return;
     }
-    let Ok(rd) = fs::read_dir(input.temp_dir) else {
+    let Ok(rd) = crate::access::read_dir_counted(input.temp_dir) else {
         return;
     };
     let file_cutoff = input.now_ms - i64::from(input.temp_min_age_days) * DAY_MS;
@@ -1030,7 +1030,7 @@ fn collect_browser_caches(
             .join("Library")
             .join(vendor.base_rel)
             .join(vendor.profiles_rel);
-        let Ok(rd) = fs::read_dir(&base) else {
+        let Ok(rd) = crate::access::read_dir_counted(&base) else {
             continue;
         };
         let mut profiles: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -1098,7 +1098,7 @@ fn collect_installers(
     cancel: &dyn Fn() -> bool,
 ) {
     let downloads = input.home.join("Downloads");
-    let Ok(rd) = fs::read_dir(&downloads) else {
+    let Ok(rd) = crate::access::read_dir_counted(&downloads) else {
         return;
     };
     let mut entries: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
@@ -1411,7 +1411,7 @@ pub fn purge_trash(home: &Path, cancel: &dyn Fn() -> bool) -> TrashPurgeResult {
     let mut skipped = 0u32;
     let mut failed = 0u32;
     let mut cancelled = false;
-    let Ok(rd) = fs::read_dir(&trash) else {
+    let Ok(rd) = crate::access::read_dir_counted(&trash) else {
         return TrashPurgeResult {
             status: "failed".to_string(),
             entries,

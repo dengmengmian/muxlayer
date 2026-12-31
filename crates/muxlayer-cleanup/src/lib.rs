@@ -7,6 +7,7 @@
 // FFI (macOS getattrlistbulk) is isolated in `inventory::macos`.
 #![deny(unsafe_code)]
 
+pub mod access;
 pub mod accounting;
 pub mod app;
 pub mod disk;

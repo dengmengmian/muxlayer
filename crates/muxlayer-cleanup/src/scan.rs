@@ -339,6 +339,7 @@ fn discover_root(
         .into_iter()
         .filter_entry(|entry| {
             if entry.depth() == 0 {
+                crate::access::record_directory_enumeration(entry.path());
                 return true;
             }
             let path = entry.path();
@@ -366,6 +367,7 @@ fn discover_root(
                 if skip_discovery_dir(path, &name, root, home, prune_home_noise) {
                     return false;
                 }
+                crate::access::record_directory_enumeration(path);
                 return true;
             }
             if file_type.is_file() {
@@ -384,7 +386,9 @@ fn discover_root(
     for result in walker {
         out.entries += 1;
         match result {
-            Ok(_) => {}
+            Ok(_) => {
+                crate::access::record(crate::access::AccessKind::FileMetadata, 1);
+            }
             Err(err) => {
                 let kind = err.io_error().map(io_error_kind).unwrap_or("other");
                 let path = err.path();
@@ -611,6 +615,7 @@ fn size_project(
         cancel: Some(cancel),
         disable_dataless_materialization: true,
         entries_counter: Some(entries),
+        consumer: crate::access::ScanConsumer::Developer,
     };
     let root = seed.dir.clone();
     let kinds = seed.kinds.clone();
@@ -882,7 +887,9 @@ fn analyze_one(
     // Ecosystem assets are discovered for every project (Node / Python /
     // Swift / Electron). Rust profile assets were already added above.
     let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
-    let eco_assets = analyze_project_assets(
+    let eco_assets = crate::access::with_consumer(
+        crate::access::ScanConsumer::Developer,
+        || analyze_project_assets(
         &project.id,
         &project.name,
         &seed.dir,
@@ -894,6 +901,7 @@ fn analyze_one(
         r.options.keep_days,
         r.options.now_ms,
         Some(cancel),
+    ),
     );
     let mut any_eco_cleanable = false;
     let mut build_cleanable = project.cleanable_bytes;
@@ -1235,7 +1243,9 @@ pub fn scan_with_observer(
             cancelled = true;
             break;
         }
-        let found = discover_root(root, &policy, cancel, options.home_dir.as_deref());
+        let found = crate::access::with_consumer(crate::access::ScanConsumer::Developer, || {
+            discover_root(root, &policy, cancel, options.home_dir.as_deref())
+        });
         discovery_entries += found.entries;
         errors.merge(&found.errors);
         for (path, mark) in found.projects {
@@ -1801,12 +1811,17 @@ pub fn scan_with_observer(
     let phase_start = Instant::now();
     let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     if let Some(env) = &options.global_cache_env {
-        let (infos, global_assets) = crate::ecosystem::scan_global_caches_cancellable(
-            env,
-            &policy,
-            options.keep_days,
-            options.now_ms,
-            cancel,
+        let (infos, global_assets) = crate::access::with_consumer(
+            crate::access::ScanConsumer::Developer,
+            || {
+                crate::ecosystem::scan_global_caches_cancellable(
+                    env,
+                    &policy,
+                    options.keep_days,
+                    options.now_ms,
+                    cancel,
+                )
+            },
         );
         for a in global_assets {
             asset_candidates.insert(a.id.clone(), a);

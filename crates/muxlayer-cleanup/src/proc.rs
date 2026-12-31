@@ -170,6 +170,7 @@ pub fn run_command_cancellable(
         cmd.process_group(0);
     }
     COMMANDS_EXECUTED.fetch_add(1, Ordering::Relaxed);
+    crate::access::record_process(&program.to_string_lossy());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {

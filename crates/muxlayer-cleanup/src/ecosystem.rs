@@ -822,7 +822,7 @@ fn project_evidence(project_dir: &Path, markers: &[&str]) -> Vec<String> {
 /// compiled module must have its source `.py` beside the cache directory.
 fn validate_pycache(dir: &Path) -> Vec<String> {
     let mut blockers = Vec::new();
-    let Ok(entries) = fs::read_dir(dir) else {
+    let Ok(entries) = crate::access::read_dir_counted(dir) else {
         blockers.push("无法读取缓存目录".to_string());
         return blockers;
     };
@@ -1110,10 +1110,10 @@ pub fn analyze_project_assets(
             }
             // Editable installs reference source outside the virtualenv; source
             // stays untouched, but clarity in UI matters.
-            if let Ok(entries) = fs::read_dir(dir.join("lib")) {
+            if let Ok(entries) = crate::access::read_dir_counted(&dir.join("lib")) {
                 for entry in entries.flatten() {
                     let site = entry.path().join("site-packages");
-                    if let Ok(sp) = fs::read_dir(&site) {
+                    if let Ok(sp) = crate::access::read_dir_counted(&site) {
                         for f in sp.flatten() {
                             let fname = f.file_name().to_string_lossy().to_string();
                             if fname.starts_with("__editable__") || fname.ends_with(".pth") {
@@ -1622,7 +1622,7 @@ pub fn scan_global_caches_cancellable(
         if let Some(store_root) = active_store.parent() {
             let active_canon =
                 fs::canonicalize(active_store).unwrap_or_else(|_| active_store.clone());
-            if let Ok(entries) = fs::read_dir(store_root) {
+            if let Ok(entries) = crate::access::read_dir_counted(store_root) {
                 let mut siblings: Vec<PathBuf> = entries
                     .flatten()
                     .map(|e| e.path())
@@ -2002,7 +2002,7 @@ pub fn scan_global_caches_cancellable(
     // Xcode DerivedData: read-only per-project stats; Archive/Profiles/Keychain
     // are out of scope and never listed as cleanable.
     if let Some(dd) = &env.xcode_derived_data {
-        if let Ok(entries) = fs::read_dir(dd) {
+        if let Ok(entries) = crate::access::read_dir_counted(dd) {
             let mut dirs: Vec<PathBuf> = entries
                 .flatten()
                 .map(|e| e.path())

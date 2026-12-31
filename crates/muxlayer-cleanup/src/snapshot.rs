@@ -445,7 +445,7 @@ pub fn is_package_dir_name(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn child_dir_flags(child_name: &str, parent_flags: u32, path: &Path, home: Option<&Path>) -> u32 {
+pub fn child_dir_flags(child_name: &str, parent_flags: u32, path: &Path, home: Option<&Path>) -> u32 {
     let mut flags = parent_flags & (DIR_HIDDEN | DIR_LARGE_SKIP | DIR_DUPES_SKIP | DIR_HAS_GIT);
     let lower = child_name.to_ascii_lowercase();
     if child_name.starts_with('.') {

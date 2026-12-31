@@ -160,6 +160,8 @@ pub struct InventoryOptions<'a> {
     pub disable_dataless_materialization: bool,
     /// Optional progress counter incremented in batches of 256 entries.
     pub entries_counter: Option<&'a AtomicU64>,
+    /// Diagnostic consumer tag for access metrics.
+    pub consumer: crate::access::ScanConsumer,
 }
 
 impl<'a> InventoryOptions<'a> {
@@ -172,6 +174,7 @@ impl<'a> InventoryOptions<'a> {
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         }
     }
 }
@@ -187,6 +190,8 @@ pub struct SerialInventoryOptions<'a> {
     pub disable_dataless_materialization: bool,
     /// Optional progress counter incremented in batches of 256 entries.
     pub entries_counter: Option<&'a AtomicU64>,
+    /// Diagnostic consumer tag for access metrics.
+    pub consumer: crate::access::ScanConsumer,
 }
 
 impl<'a> SerialInventoryOptions<'a> {
@@ -198,6 +203,7 @@ impl<'a> SerialInventoryOptions<'a> {
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         }
     }
 }
@@ -275,6 +281,7 @@ struct RawEntry {
 }
 
 struct Hooks<'a, F: ?Sized, C: ?Sized> {
+    consumer: crate::access::ScanConsumer,
     same_device: bool,
     skip: Option<&'a F>,
     cancel: Option<&'a C>,
@@ -445,6 +452,7 @@ fn handle_raw<S: InventorySink, F: ?Sized, C: ?Sized>(
     C: Fn() -> bool,
 {
     let kind = raw.kind.unwrap_or(EntryKind::Other);
+    crate::access::record_for(hooks.consumer, crate::access::AccessKind::FileMetadata, 1);
     if let Some(skip) = hooks.skip {
         if skip(&parent.join(name)) {
             return;
@@ -515,6 +523,7 @@ fn enumerate_std_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
     C: Fn() -> bool,
 {
     stats.dirs_enumerated += 1;
+    crate::access::record_directory_enumeration_for(hooks.consumer, parent);
     let rd = match fs::read_dir(parent) {
         Ok(rd) => rd,
         Err(e) => {
@@ -582,6 +591,12 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
     match result {
         Ok(()) => {
             stats.dirs_enumerated += 1;
+            crate::access::record_directory_enumeration_for(hooks.consumer, parent);
+            crate::access::record_for(
+                hooks.consumer,
+                crate::access::AccessKind::NativeBulkEnumeration,
+                1,
+            );
             stats.bulk_calls += bulk_calls;
             stats.used_bulk = true;
             stats.clone_attrs |= clone_attrs;
@@ -598,6 +613,11 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
                     // for this entry only (never an unconditional per-file stat).
                     stats.metadata_calls += 1;
                     stats.metadata_backfills += 1;
+                    crate::access::record_for(
+                        hooks.consumer,
+                        crate::access::AccessKind::MetadataFallback,
+                        1,
+                    );
                     match fs::symlink_metadata(parent.join(&name)) {
                         Ok(meta) => {
                             let mut exact = raw_from_meta(&meta);
@@ -679,6 +699,12 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
     match result {
         Ok(()) => {
             stats.dirs_enumerated += 1;
+            crate::access::record_directory_enumeration_for(hooks.consumer, parent);
+            crate::access::record_for(
+                hooks.consumer,
+                crate::access::AccessKind::NativeBulkEnumeration,
+                1,
+            );
             stats.used_bulk = true;
             stats.metadata_calls += metadata_calls;
             if hooks.cancelled() {
@@ -914,6 +940,7 @@ pub fn scan_directory_native(
         return Err((InventoryErrorKind::Other, "目标不是目录".to_string()));
     }
     let hooks: Hooks<'_, dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool + Sync> = Hooks {
+        consumer: crate::access::current_consumer(),
         same_device: false,
         skip: None,
         cancel,
@@ -939,6 +966,7 @@ pub fn walk_inventory_serial<S: InventorySink>(
 ) -> InventoryWalk<S> {
     let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks: Hooks<'_, dyn Fn(&Path) -> bool, dyn Fn() -> bool> = Hooks {
+        consumer: opts.consumer,
         same_device: opts.same_device,
         skip: opts.skip,
         cancel: opts.cancel,
@@ -958,6 +986,7 @@ pub fn walk_inventory_serial_with_sink<S: InventorySink>(
 ) -> InventoryWalk<S> {
     let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks: Hooks<'_, dyn Fn(&Path) -> bool, dyn Fn() -> bool> = Hooks {
+        consumer: opts.consumer,
         same_device: opts.same_device,
         skip: opts.skip,
         cancel: opts.cancel,
@@ -1116,13 +1145,16 @@ where
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::current_consumer(),
         };
         return walk_inventory_with_sink(&opts, make_sink);
     };
     let workers = concurrency.clamp(1, 8);
+    let polled_consumer = crate::access::current_consumer();
     if workers == 1 {
         let dir_seen = Mutex::new(std::collections::HashSet::new());
         let hooks: Hooks<'_, dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool> = Hooks {
+            consumer: polled_consumer,
             same_device,
             skip,
             cancel: Some(&|| cancel()),
@@ -1164,6 +1196,7 @@ where
                 dyn Fn(&Path) -> bool + Sync,
                 dyn Fn() -> bool + Sync,
             > = Hooks {
+                consumer: polled_consumer,
                 same_device,
                 skip,
                 cancel: None,
@@ -1272,6 +1305,7 @@ where
 pub fn walk_inventory<S: InventorySink>(opts: &InventoryOptions<'_>) -> InventoryWalk<S> {
     let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks = Hooks::<dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool + Sync> {
+        consumer: opts.consumer,
         same_device: opts.same_device,
         skip: opts.skip,
         cancel: opts.cancel,
@@ -1295,6 +1329,7 @@ where
 {
     let dir_seen = Mutex::new(std::collections::HashSet::new());
     let hooks = Hooks::<dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool + Sync> {
+        consumer: opts.consumer,
         same_device: opts.same_device,
         skip: opts.skip,
         cancel: opts.cancel,
@@ -1371,6 +1406,7 @@ mod tests {
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         };
         let _ = &counter;
         let parallel = walk_inventory::<CountSink>(&par_opts);
@@ -1408,6 +1444,7 @@ mod tests {
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         };
         let walk = walk_inventory_serial::<CountSink>(&opts);
         assert_eq!(walk.sink.files, 1);
@@ -1420,6 +1457,7 @@ mod tests {
             cancel: Some(&cancel),
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         };
         let cancelled = walk_inventory_serial::<CountSink>(&opts_cancel);
         assert!(cancelled.stats.cancelled);
@@ -1447,6 +1485,7 @@ mod tests {
             cancel: Some(&cancel_fn),
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         };
         let walk = walk_inventory::<CountSink>(&opts);
         assert!(walk.stats.cancelled);
@@ -1497,6 +1536,7 @@ mod tests {
             cancel: None,
             disable_dataless_materialization: true,
             entries_counter: None,
+            consumer: crate::access::ScanConsumer::Inventory,
         };
         let walk = walk_inventory::<CloneSink>(&opts);
         assert!(!walk.stats.cancelled);
