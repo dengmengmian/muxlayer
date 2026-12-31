@@ -3,14 +3,26 @@
 - 更新日期：2026-12-31
 - 基线：`main` `4fba70c`（含 R8 与 R9 Master Audit 资产；审计基线 `f5f870c`）
 - 工作分支：`cleanup-engine-r9`
-- Rust 测试：`RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-cleanup --offline --no-fail-fast` → **215 passed / 0 failed**
-- 当前 HEAD：本次提交（父提交 `b888f6b`；续跑阶段 R9-032～R9-034 修复）
+- Rust 测试：`RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-cleanup --offline --no-fail-fast` → **217 passed / 0 failed**
+- 当前 HEAD：本次提交（父提交 `47df6e5`；进入 R9.1 原生枚举第一步）
 - 前端验证：`./node_modules/.bin/tsc --noEmit` 通过；`vitest run src/pages/cleanup/R8Fixes.test.tsx src/types/cleanup.test.ts` → 10 passed
 - Windows 编译：`CARGO_BUILD_RUSTC_WRAPPER="" CARGO_INCREMENTAL=0 cargo check -p muxlayer-cleanup --target x86_64-pc-windows-msvc --offline` → **通过（0 error）**
 - 本地 main 集成：**未合并**（未达到 R9 完整集成条件）
 - 远端 push/tag/release：**未执行**（本轮要求）
 
 > 本轮为 R9.0 部分完成，不是 R9 Final 完整完成。未完成项目已明确标记，禁止视为已通过。
+
+## 当前进行中：R9.1 原生扫描（第一步）
+
+- 新增 `crates/muxlayer-cleanup/src/inventory.rs` 统一 Inventory 枚举引擎：
+  - macOS `getattrlistbulk(2)`（NAME/DEVID/OBJTYPE/MODTIME/FLAGS/FILEID/LINKCOUNT/ALLOCSIZE/DATALENGTH），256 KiB 对齐缓冲，属性解析失败/不支持时回退 `read_dir + lstat`；`setiopolicy_np` 禁止 dataless 云文件实体化。
+  - 有界并行 worker（目录队列 + Condvar，1..=8，取消唤醒修复）；串行/并行同一 sink 模型，`AccountingSink` 跨 worker 按 (dev,ino) 去重硬链接。
+  - 提供 serial（非 Sync 闭包，兼容现有 `&dyn Fn` 调用链）与 parallel options；Progress 计数支持（entries_counter）。
+- 已接入生产路径：
+  - `accounting::summarize_dir` / `summarize_dir_cancellable` 及新增 `summarize_dir_fast`（无 skip 路径避免每文件 PathBuf 拼接）；调用方（rules/app/ecosystem/rustmod/execute/worktree）已切换。
+  - `scan.rs::size_project` 改用 Inventory（保留 policy/nested 排除、硬链接去重、构建分类、activity、错误与进度计数）。
+- 验证：cleanup crate 217 passed；Windows `cargo check` 通过；新增 inventory 串并行/bulk 一致性、skip、cancel 单元测试。
+- 尚未完成 R9.1：`disk.rs`、`large.rs`、`dupes.rs`、`snapshot.rs` 仍各自遍历；尚未建统一 Scan Coordinator/持久索引/首批流式结果；Windows 原生枚举与外部进程治理未开始。
 
 ## 阶段状态
 

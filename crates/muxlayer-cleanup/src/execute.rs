@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::accounting::summarize_dir;
+use crate::accounting::summarize_dir_fast;
 use crate::ecosystem::{validate_command_path, GlobalCacheEnv};
 use crate::fs_safety::{
     acquire_lock, delete_unit, existing_cargo_lock_paths, volume_available_bytes, DeleteOutcome,
@@ -447,7 +447,7 @@ fn execute_command_asset(
     if let Err(reason) = validate_command_path(action, cache_path, env) {
         return asset_skipped(candidate, PlanSkipReason::new("DIR_CHANGED", reason));
     }
-    let before_summary = summarize_dir(Path::new(cache_path), &|_| false);
+    let before_summary = summarize_dir_fast(Path::new(cache_path));
     let before = before_summary.size.allocated_bytes;
     let (program, args, overrides): (&str, Vec<&str>, Vec<(&str, String)>) = match action {
         "go_clean_cache" => {
@@ -493,7 +493,7 @@ fn execute_command_asset(
         Some(cancel),
     );
     if out.cancelled {
-        let after_summary = summarize_dir(Path::new(cache_path), &|_| false);
+        let after_summary = summarize_dir_fast(Path::new(cache_path));
         let freed = before.saturating_sub(after_summary.size.allocated_bytes);
         let mut o = combined_asset_outcome(
             candidate,
@@ -523,7 +523,7 @@ fn execute_command_asset(
                 .collect::<String>();
         // The official tool may have removed part of the cache before
         // failing; account for the observed before/after size change.
-        let after_summary = summarize_dir(Path::new(cache_path), &|_| false);
+        let after_summary = summarize_dir_fast(Path::new(cache_path));
         let freed = before.saturating_sub(after_summary.size.allocated_bytes);
         return combined_asset_outcome(
             candidate,
@@ -543,7 +543,7 @@ fn execute_command_asset(
             after_summary.size.files,
         );
     }
-    let after = summarize_dir(Path::new(cache_path), &|_| false)
+    let after = summarize_dir_fast(Path::new(cache_path))
         .size
         .allocated_bytes;
     let freed = before.saturating_sub(after);

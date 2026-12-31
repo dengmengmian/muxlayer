@@ -20,7 +20,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::accounting::{summarize_dir, summarize_dir_cancellable};
+use crate::accounting::{summarize_dir, summarize_dir_cancellable_fast};
 use crate::proc::run_command_cancellable;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{display_path, path_within_roots};
@@ -1532,7 +1532,7 @@ pub fn scan_global_caches_cancellable(
         {
             let canon = fs::canonicalize(store).unwrap_or_else(|_| store.clone());
             let id = format!("gc:pnpm:store:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
             if cancel() || summary.error.as_deref() == Some("已取消") {
                 return (Vec::new(), Vec::new());
             }
@@ -1635,7 +1635,7 @@ pub fn scan_global_caches_cancellable(
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_default();
                     let canon = fs::canonicalize(&dir).unwrap_or(dir);
-                    let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+                    let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
                     if cancel() || summary.error.as_deref() == Some("已取消") {
                         return (Vec::new(), Vec::new());
                     }
@@ -1719,7 +1719,7 @@ pub fn scan_global_caches_cancellable(
         {
             let canon = fs::canonicalize(go_build).unwrap_or_else(|_| go_build.clone());
             let id = format!("gc:go:build:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
             if cancel() || summary.error.as_deref() == Some("已取消") {
                 return (Vec::new(), Vec::new());
             }
@@ -1832,7 +1832,7 @@ pub fn scan_global_caches_cancellable(
         {
             let canon = fs::canonicalize(pip).unwrap_or_else(|_| pip.clone());
             let id = format!("gc:pip:cache:{}", fnv(display_path(&canon).as_bytes()));
-            let summary = summarize_dir_cancellable(&canon, &|_| false, Some(cancel));
+            let summary = summarize_dir_cancellable_fast(&canon, Some(cancel));
             if cancel() || summary.error.as_deref() == Some("已取消") {
                 return (Vec::new(), Vec::new());
             }

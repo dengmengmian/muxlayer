@@ -4,13 +4,15 @@
 //! APFS clones/snapshots cannot be distinguished from stat alone and are
 //! documented as an estimation boundary (`clone_uncertain`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use walkdir::WalkDir;
-
-use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
+use crate::inventory::{
+    walk_inventory_serial, EntryKind, InventoryEntry, InventoryErrorKind, InventorySink,
+    SerialInventoryOptions,
+};
+use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_nlink};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SizeSummary {
@@ -87,6 +89,27 @@ pub fn summarize_dir(path: &Path, skip: &dyn Fn(&Path) -> bool) -> DirSummary {
     summarize_dir_cancellable(path, skip, None)
 }
 
+/// Fast path when no path exclusion filter is needed (skips per-entry path
+/// construction). Same semantics as `summarize_dir_cancellable` with `|_| false`.
+pub fn summarize_dir_fast(path: &Path) -> DirSummary {
+    summarize_dir_cancellable_fast(path, None)
+}
+
+pub fn summarize_dir_cancellable_fast(
+    path: &Path,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> DirSummary {
+    let opts = SerialInventoryOptions {
+        root: path,
+        same_device: true,
+        skip: None,
+        cancel,
+        disable_dataless_materialization: true,
+        entries_counter: None,
+    };
+    walk_inventory_serial::<AccountingSink>(&opts).sink.into_summary()
+}
+
 /// Summarize a directory tree with an optional cancellation check. When
 /// cancelled, `error` is set to `Some("已取消")` and a partial summary is
 /// returned; callers must treat it as aborted, never as a complete size.
@@ -95,62 +118,113 @@ pub fn summarize_dir_cancellable(
     skip: &dyn Fn(&Path) -> bool,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> DirSummary {
-    let mut acc = SizeAccumulator::new();
-    let mut newest_mtime_ms: Option<i64> = None;
-    let mut error: Option<String> = None;
-    let mut first_error: Option<String> = None;
-    let walker = WalkDir::new(path)
-        .follow_links(false)
-        .same_file_system(true)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            !skip(entry.path())
-        });
-    for entry in walker {
-        if cancel.map(|f| f()).unwrap_or(false) {
-            error = Some("已取消".to_string());
-            break;
+    let opts = SerialInventoryOptions {
+        root: path,
+        same_device: true,
+        skip: Some(skip),
+        cancel,
+        disable_dataless_materialization: true,
+        entries_counter: None,
+    };
+    let walk = walk_inventory_serial::<AccountingSink>(&opts);
+    walk.sink.into_summary()
+}
+
+#[derive(Default)]
+struct AccountingSink {
+    single_allocated: u64,
+    single_logical: u64,
+    single_files: u64,
+    /// Multi-link files keyed by (dev, ino); merged across workers so the same
+    /// file object is never counted twice even if enumerated from two dirs.
+    multi: HashMap<(u64, u64), (u64, u64)>,
+    multi_occurrences: u64,
+    symlinks: u64,
+    newest_mtime_ms: Option<i64>,
+    error: Option<String>,
+}
+
+impl AccountingSink {
+    fn into_summary(mut self) -> DirSummary {
+        let mut allocated = self.single_allocated;
+        let mut logical = self.single_logical;
+        let mut files = self.single_files;
+        for (alloc, log) in self.multi.values() {
+            allocated = allocated.saturating_add(*alloc);
+            logical = logical.saturating_add(*log);
+            files += 1;
         }
-        match entry {
-            Ok(entry) => {
-                if entry.depth() == 0 {
-                    continue;
-                }
-                let file_type = entry.file_type();
-                if file_type.is_symlink() {
-                    acc.add_symlink();
-                } else if file_type.is_file() {
-                    match entry.metadata() {
-                        Ok(meta) => {
-                            acc.add_file(&meta);
-                            let ms = meta_mtime_ms(&meta);
-                            newest_mtime_ms = Some(newest_mtime_ms.map_or(ms, |cur| cur.max(ms)));
-                        }
-                        Err(e) => {
-                            if first_error.is_none() {
-                                first_error = Some(format!("{}: {e}", entry.path().display()));
-                            }
-                            error = first_error.clone();
-                        }
-                    }
-                }
-            }
-            Err(e) => {
-                if first_error.is_none() {
-                    first_error = Some(format!("{}: {e}", e));
-                }
-                error = first_error.clone();
-            }
+        let hardlinks_deduped = self
+            .multi_occurrences
+            .saturating_sub(self.multi.len() as u64);
+        let mut acc = SizeAccumulator::new();
+        acc.summary = SizeSummary {
+            allocated_bytes: allocated,
+            logical_bytes: logical,
+            files,
+            symlinks: self.symlinks,
+            hardlinks_deduped,
+        };
+        let _ = &mut acc;
+        DirSummary {
+            size: acc.summary,
+            newest_mtime_ms: self.newest_mtime_ms,
+            newest_source_mtime_ms: None,
+            error: self.error.take(),
         }
     }
-    DirSummary {
-        size: acc.summary,
-        newest_mtime_ms,
-        newest_source_mtime_ms: None,
-        error,
+}
+
+impl InventorySink for AccountingSink {
+    fn record(&mut self, _parent: &Path, entry: &InventoryEntry<'_>) {
+        match entry.kind {
+            EntryKind::File => {
+                if entry.nlink > 1 {
+                    self.multi_occurrences = self.multi_occurrences.saturating_add(1);
+                    self.multi
+                        .entry((entry.dev, entry.ino))
+                        .or_insert((entry.allocated_bytes, entry.logical_bytes));
+                } else {
+                    self.single_files = self.single_files.saturating_add(1);
+                    self.single_allocated =
+                        self.single_allocated.saturating_add(entry.allocated_bytes);
+                    self.single_logical = self.single_logical.saturating_add(entry.logical_bytes);
+                }
+                if let Some(ns) = entry.mtime_ns {
+                    let ms = ns / 1_000_000;
+                    self.newest_mtime_ms = Some(self.newest_mtime_ms.map_or(ms, |cur| cur.max(ms)));
+                }
+            }
+            EntryKind::Symlink => {
+                self.symlinks = self.symlinks.saturating_add(1);
+            }
+            EntryKind::Dir | EntryKind::Other => {}
+        }
+    }
+
+    fn record_error(&mut self, path: &Path, _kind: InventoryErrorKind, message: &str) {
+        if self.error.is_none() {
+            self.error = Some(format!("{}: {message}", path.display()));
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.single_allocated = self.single_allocated.saturating_add(other.single_allocated);
+        self.single_logical = self.single_logical.saturating_add(other.single_logical);
+        self.single_files = self.single_files.saturating_add(other.single_files);
+        self.multi_occurrences = self
+            .multi_occurrences
+            .saturating_add(other.multi_occurrences);
+        for (k, v) in other.multi {
+            self.multi.entry(k).or_insert(v);
+        }
+        self.symlinks = self.symlinks.saturating_add(other.symlinks);
+        if let Some(ms) = other.newest_mtime_ms {
+            self.newest_mtime_ms = Some(self.newest_mtime_ms.map_or(ms, |cur| cur.max(ms)));
+        }
+        if self.error.is_none() {
+            self.error = other.error;
+        }
     }
 }
 
@@ -187,7 +261,7 @@ mod tests {
         fs::write(&outside, vec![2u8; 8192]).unwrap();
         symlink(&outside, dir.join("link.bin")).unwrap();
 
-        let summary = summarize_dir(&dir, &|_| false);
+        let summary = summarize_dir_fast(&dir);
         assert!(summary.error.is_none());
         assert_eq!(
             summary.size.files, 1,

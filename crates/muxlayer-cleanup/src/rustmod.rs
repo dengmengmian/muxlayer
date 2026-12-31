@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::accounting::{stat_file, summarize_dir, SizeSummary};
+use crate::accounting::{stat_file, summarize_dir_fast, SizeSummary};
 use crate::ecosystem::asset_stable_id;
 use crate::fs_safety::{
     cargo_lock_path, is_valid_crate_unit_name, is_valid_session_name, probe_cargo_locks,
@@ -1023,7 +1023,7 @@ pub struct AnalyzeContext<'a> {
 }
 
 fn dir_stats(path: &Path) -> (u64, u64, u64, Option<i64>, Option<String>) {
-    let summary = summarize_dir(path, &|_| false);
+    let summary = summarize_dir_fast(path);
     (
         summary.size.allocated_bytes,
         summary.size.logical_bytes,

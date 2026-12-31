@@ -4,7 +4,8 @@
 //! no UI, no database: scanning, protection, planning and the fd-relative
 //! executor live here and are tested against real temporary directories.
 
-#![forbid(unsafe_code)]
+// FFI (macOS getattrlistbulk) is isolated in `inventory::macos`.
+#![deny(unsafe_code)]
 
 pub mod accounting;
 pub mod app;
@@ -15,6 +16,7 @@ pub mod execute;
 pub mod fileops;
 pub mod fs_safety;
 pub mod fsmeta;
+pub mod inventory;
 pub mod large;
 pub mod plan;
 pub mod platform;

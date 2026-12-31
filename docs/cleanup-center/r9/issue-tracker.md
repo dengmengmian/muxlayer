@@ -7,9 +7,9 @@
 | R9-001 | Windows 核心编译错误 | PARTIAL | `cargo check --target x86_64-pc-windows-msvc --offline` 0 error；`rustunits` 改用 `fsmeta::MetaExt`；`disk::volume_info` 非 Unix 返回 `None`。Windows 身份/分配大小仍为保守占位（见 R9-003） |
 | R9-002 | Windows 执行/隔离/恢复 stub | NOT_EXECUTED | 非 Unix 仍拒绝破坏性操作 |
 | R9-003 | Windows 文件身份与空间计量占位值 | NOT_EXECUTED | `fsmeta` 非 Unix：dev/ino=0、nlink=1、blocks=0（已停止用逻辑大小冒充分配大小，但尚未实现 Win32 真实字段） |
-| R9-004 | 多遍遍历/单线程/无原生批量枚举 | NOT_EXECUTED | — |
+| R9-004 | 多遍遍历/单线程/无原生批量枚举 | PARTIAL | 新增统一 `inventory` 模块（macOS getattrlistbulk + 有界并行）并接入 accounting 与 `size_project`；disk/large/dupes/snapshot 仍各自遍历 |
 | R9-005 | Cargo 1.98 split build-dir 漏识别 | FIXED | `fs_safety_unix.rs` 支持 `.cargo-build-lock`/`.cargo-lock`/`.cargo-artifact-lock`，遍历所有锁探测；`rustmod.rs` 使用实际锁路径；回归 `scan_rust_test`、`cargo_lock_test`、`r22_unit_cleanup_test`、`r23_hardening_test` |
-| R9-006 | 开发扫描多次遍历与大量子进程 | NOT_EXECUTED | — |
+| R9-006 | 开发扫描多次遍历与大量子进程 | PARTIAL | 项目 sizing 改为单次 Inventory 遍历；discovery 仍独立，cargo metadata/外部进程治理未开始 |
 | R9-007 | 五阶段串行扫描与结果不共享 | NOT_EXECUTED | — |
 | R9-008 | 首批有效结果延迟 | NOT_EXECUTED | — |
 | R9-009 | 扫描范围与文案不一致 | NOT_EXECUTED | — |

@@ -6,8 +6,11 @@ description = "MuxLayer Cleanup Center core (private, self-implemented)"
 publish = false
 license = "UNLICENSED"
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+todo = "warn"
 
 [dependencies]
 serde = { workspace = true }
@@ -15,6 +18,9 @@ serde_json = { workspace = true }
 walkdir = "2.5"
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 sha2 = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27.0"

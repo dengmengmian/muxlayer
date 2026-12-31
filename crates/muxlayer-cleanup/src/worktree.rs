@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::accounting::summarize_dir;
+use crate::accounting::summarize_dir_fast;
 use crate::proc::CmdOutput;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::stable_id;
@@ -420,7 +420,7 @@ fn protected_entry_size(worktree: &Path, rel: &str) -> (u64, u64) {
         let alloc = crate::platform::meta_blocks(&meta).saturating_mul(512);
         (alloc, size)
     } else if meta.file_type().is_dir() {
-        let summary = summarize_dir(&full, &|_| false);
+        let summary = summarize_dir_fast(&full);
         (summary.size.allocated_bytes, summary.size.logical_bytes)
     } else {
         (0, 0)

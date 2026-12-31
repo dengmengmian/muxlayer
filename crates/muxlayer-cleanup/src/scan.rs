@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 use crate::ecosystem::{analyze_project_assets, GlobalCacheEnv};
-use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
+use crate::inventory::{
+    walk_inventory_serial_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventorySink,
+    SerialInventoryOptions,
+};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
     analyze_rust, canon_path, cargo_version_cancellable, display_path, is_verified_cargo_version,
@@ -473,100 +476,114 @@ fn rel_starts_with_prefix(rel: &Path, prefix: &Path) -> bool {
         })
 }
 
-fn size_project(
-    seed: &SizeSeed,
-    policy: &ProtectionPolicy,
-    cancel: &(dyn Fn() -> bool + Sync),
-    entries: &AtomicU64,
-) -> ProjectSize {
-    let mut out = ProjectSize::default();
-    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
-    let walker = WalkDir::new(&seed.dir)
-        .follow_links(false)
-        .same_file_system(true)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            let path = entry.path();
-            if policy.is_excluded(path) {
-                return false;
-            }
-            if seed.nested_exclude.contains(path) {
-                return false;
-            }
-            true
-        });
-    let mut count = 0u64;
-    for result in walker {
-        count += 1;
-        if count.is_multiple_of(256) {
-            entries.fetch_add(256, Ordering::Relaxed);
-            if cancel() {
-                break;
-            }
+struct ProjectSizeSink {
+    root: PathBuf,
+    kinds: Vec<ProjectKind>,
+    build_prefixes: Vec<PathBuf>,
+    size: ProjectSize,
+    seen_inodes: HashSet<(u64, u64)>,
+}
+
+impl Default for ProjectSizeSink {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            kinds: Vec::new(),
+            build_prefixes: Vec::new(),
+            size: ProjectSize::default(),
+            seen_inodes: HashSet::new(),
         }
-        let entry = match result {
-            Ok(entry) => entry,
-            Err(err) => {
-                let kind = err.io_error().map(io_error_kind).unwrap_or("other");
-                out.errors.record(kind, err.path(), format!("{err}"));
-                continue;
-            }
-        };
-        if entry.depth() == 0 {
-            continue;
+    }
+}
+
+impl InventorySink for ProjectSizeSink {
+    fn record(&mut self, parent: &Path, entry: &InventoryEntry<'_>) {
+        if entry.kind != EntryKind::File {
+            return;
         }
-        let file_type = entry.file_type();
-        if file_type.is_symlink() {
-            continue;
+        if entry.nlink > 1 && !self.seen_inodes.insert((entry.dev, entry.ino)) {
+            return;
         }
-        if !file_type.is_file() {
-            continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(err) => {
-                let kind = err.io_error().map(io_error_kind).unwrap_or("other");
-                out.errors
-                    .record(kind, Some(entry.path()), format!("{err}"));
-                continue;
-            }
-        };
-        let key = (meta_dev(&meta), meta_ino(&meta));
-        if meta_nlink(&meta) > 1 && !seen_inodes.insert(key) {
-            continue;
-        }
-        let allocated = meta_blocks(&meta).saturating_mul(512);
-        let rel = match entry.path().strip_prefix(&seed.dir) {
-            Ok(rel) => rel,
-            Err(_) => continue,
+        let rel = match parent.strip_prefix(&self.root) {
+            Ok(rel) => rel.join(entry.name),
+            Err(_) => return,
         };
         let first = rel
             .components()
             .next()
             .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let is_build = seed
+        let is_build = self
             .build_prefixes
             .iter()
-            .any(|p| rel_starts_with_prefix(rel, p))
-            || build_dir_has_evidence(&first, &seed.kinds);
+            .any(|p| rel_starts_with_prefix(&rel, p))
+            || build_dir_has_evidence(&first, &self.kinds);
         let is_deps = DEPS_DIR_NAMES.contains(&first.as_str());
+        let allocated = entry.allocated_bytes;
         if is_build {
-            out.build = out.build.saturating_add(allocated);
+            self.size.build = self.size.build.saturating_add(allocated);
         } else if is_deps {
-            out.deps = out.deps.saturating_add(allocated);
+            self.size.deps = self.size.deps.saturating_add(allocated);
         } else if first == ".git" {
-            out.other = out.other.saturating_add(allocated);
+            self.size.other = self.size.other.saturating_add(allocated);
         } else {
-            out.source = out.source.saturating_add(allocated);
-            let ms = meta_mtime_ms(&meta);
-            out.activity_ms = Some(out.activity_ms.map_or(ms, |cur| cur.max(ms)));
+            self.size.source = self.size.source.saturating_add(allocated);
+            if let Some(ns) = entry.mtime_ns {
+                let ms = ns / 1_000_000;
+                self.size.activity_ms =
+                    Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
+            }
         }
     }
-    entries.fetch_add(count % 256, Ordering::Relaxed);
+
+    fn record_error(&mut self, path: &Path, kind: InventoryErrorKind, message: &str) {
+        self.size
+            .errors
+            .record(kind.label(), Some(path), message.to_string());
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.size.total = self.size.total.saturating_add(other.size.total);
+        self.size.build = self.size.build.saturating_add(other.size.build);
+        self.size.source = self.size.source.saturating_add(other.size.source);
+        self.size.deps = self.size.deps.saturating_add(other.size.deps);
+        self.size.other = self.size.other.saturating_add(other.size.other);
+        if let Some(ms) = other.size.activity_ms {
+            self.size.activity_ms = Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
+        }
+        self.size.errors.merge(&other.size.errors);
+        for key in other.seen_inodes {
+            self.seen_inodes.insert(key);
+        }
+    }
+}
+
+fn size_project(
+    seed: &SizeSeed,
+    policy: &ProtectionPolicy,
+    cancel: &(dyn Fn() -> bool + Sync),
+    entries: &AtomicU64,
+) -> ProjectSize {
+    let skip = |p: &Path| policy.is_excluded(p) || seed.nested_exclude.contains(p);
+    let cancel_fn = || cancel();
+    let opts = SerialInventoryOptions {
+        root: &seed.dir,
+        same_device: true,
+        skip: Some(&skip),
+        cancel: Some(&cancel_fn),
+        disable_dataless_materialization: true,
+        entries_counter: Some(entries),
+    };
+    let sink = ProjectSizeSink {
+        root: seed.dir.clone(),
+        kinds: seed.kinds.clone(),
+        build_prefixes: seed.build_prefixes.clone(),
+        size: ProjectSize::default(),
+        seen_inodes: HashSet::new(),
+    };
+    let walk = walk_inventory_serial_with_sink(&opts, sink);
+    entries.fetch_add((walk.stats.entries + 1) % 256, Ordering::Relaxed);
+    let mut out = walk.sink.size;
     out.total = out
         .build
         .saturating_add(out.source)

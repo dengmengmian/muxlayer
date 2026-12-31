@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::accounting::{stat_file, summarize_dir_cancellable};
+use crate::accounting::{stat_file, summarize_dir_fast};
 use crate::platform::meta_mtime_ms;
 use crate::plist_min::{read_plist, PlValue};
 use crate::proc::run_command;
@@ -658,7 +658,7 @@ fn path_size_inner(path: &Path) -> (AppSize, Option<i64>, Option<String>) {
                 );
             }
             if meta.is_dir() {
-                let summary = summarize_dir_cancellable(path, &|_| false, None);
+                let summary = summarize_dir_fast(path);
                 if summary.error.is_some() {
                     return (
                         AppSize {
@@ -1159,7 +1159,7 @@ fn item_from_path(
             }
             if meta.is_dir() {
                 item.kind = "dir".to_string();
-                let summary = summarize_dir_cancellable(path, &|_| false, None);
+                let summary = summarize_dir_fast(path);
                 item.files = summary.size.files + summary.size.symlinks;
                 item.mtime_ms = summary.newest_mtime_ms.or(Some(meta_mtime_ms(&meta)));
                 if summary.error.is_some() {

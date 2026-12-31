@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use crate::accounting::{stat_file, summarize_dir_cancellable};
+use crate::accounting::{stat_file, summarize_dir_cancellable_fast, summarize_dir_fast};
 use crate::app::{
     is_browser_bundle, is_sensitive_bundle, scan_leftovers, AppInfo, LeftoverInput, RunningApp,
 };
@@ -417,7 +417,7 @@ fn inspect_path(path: &Path, cancel: &dyn Fn() -> bool) -> PathSize {
     }
     let identity = scan_identity_from_meta(&meta, meta.is_file());
     if meta.is_dir() {
-        let summary = summarize_dir_cancellable(path, &|_| false, Some(cancel));
+        let summary = summarize_dir_cancellable_fast(path, Some(cancel));
         if summary.error.is_some() {
             return PathSize {
                 identity: Some(identity),
@@ -1366,7 +1366,7 @@ pub fn trash_info(home: &Path) -> TrashInfo {
             warning: Some("废纸篓不是可访问的目录".to_string()),
         };
     }
-    let summary = summarize_dir_cancellable(&path, &|_| false, None);
+    let summary = summarize_dir_fast(&path);
     TrashInfo {
         path: path_str,
         exists: true,
