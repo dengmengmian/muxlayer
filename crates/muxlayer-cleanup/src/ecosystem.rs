@@ -694,7 +694,7 @@ fn make_tree_asset(
         path: primary,
         targets,
         allocated_bytes: allocated,
-        reclaimable_bytes: reclaimable,
+        reclaimable_bytes: if cleanable { reclaimable } else { 0 },
         shared_hardlink_bytes: shared,
         logical_bytes: logical,
         files,
@@ -734,6 +734,36 @@ fn exists_non_symlink_dir(path: &Path) -> Option<fs::Metadata> {
     } else {
         None
     }
+}
+
+/// Nearest ancestor containing a `.git` entry (dir or worktree file).
+fn git_root_for(dir: &Path) -> Option<PathBuf> {
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        if fs::symlink_metadata(p.join(".git")).is_ok() {
+            return Some(p.to_path_buf());
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+/// `Some(true)` when Git tracks at least one path under `rel` in a repo;
+/// `Some(false)` when the repo was checked and nothing is tracked; `None`
+/// when the check could not be completed (timeout/error) — callers must treat
+/// that conservatively, never as "untracked".
+fn git_tracked_under(
+    dir: &Path,
+    rel: &str,
+    cancel: Option<&dyn Fn() -> bool>,
+) -> Option<bool> {
+    let no_cancel = || false;
+    let cancel_fn: &dyn Fn() -> bool = match cancel {
+        Some(f) => f,
+        None => &no_cancel,
+    };
+    let out = crate::worktree::git_ok_cancel(&["ls-files", "-z", "--", rel], dir, cancel_fn)?;
+    Some(!out.split('\0').all(|entry| entry.is_empty()))
 }
 
 fn has_any_file(dir: &Path, names: &[&str]) -> bool {
@@ -874,6 +904,21 @@ pub fn analyze_project_assets(
             let mut extra = Vec::new();
             if !project_dir.join("package.json").exists() {
                 extra.push("未发现 package.json，无法确认依赖归属".to_string());
+            }
+            if let Some(git_root) = git_root_for(project_dir) {
+                let rel = nm
+                    .strip_prefix(&git_root)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| "node_modules".to_string());
+                match git_tracked_under(project_dir, &rel, cancel) {
+                    Some(true) => extra.push(
+                        "node_modules 包含 Git 跟踪文件，不能按可重建依赖清理".to_string(),
+                    ),
+                    Some(false) => {}
+                    None => extra.push(
+                        "无法确认 node_modules 的 Git 跟踪状态，保守保护".to_string(),
+                    ),
+                }
             }
             if !has_any_file(
                 project_dir,

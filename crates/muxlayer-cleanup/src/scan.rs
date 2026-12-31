@@ -430,6 +430,30 @@ const BUILD_DIR_NAMES: &[&str] = &[
     ".build",
     "deriveddata",
 ];
+
+/// Directory name alone is not evidence of build output (a personal `target/`
+/// or `build/` folder inside a Git repo must stay source). Classify only when
+/// the project ecosystem proves that directory name is a build dir, or when a
+/// verified Cargo build_prefix matched.
+fn build_dir_has_evidence(first: &str, kinds: &[ProjectKind]) -> bool {
+    if !BUILD_DIR_NAMES.contains(&first) {
+        return false;
+    }
+    let has = |k: ProjectKind| kinds.contains(&k);
+    match first {
+        "target" => has(ProjectKind::Rust),
+        "dist" | "out" | ".next" | ".nuxt" | ".turbo" => has(ProjectKind::Node),
+        ".build" | "deriveddata" => has(ProjectKind::Swift),
+        "build" => {
+            has(ProjectKind::Node)
+                || has(ProjectKind::Rust)
+                || has(ProjectKind::Go)
+                || has(ProjectKind::Python)
+                || has(ProjectKind::Swift)
+        }
+        _ => false,
+    }
+}
 const DEPS_DIR_NAMES: &[&str] = &[
     "node_modules",
     "vendor",
@@ -524,11 +548,11 @@ fn size_project(
             .next()
             .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let is_build = BUILD_DIR_NAMES.contains(&first.as_str())
-            || seed
-                .build_prefixes
-                .iter()
-                .any(|p| rel_starts_with_prefix(rel, p));
+        let is_build = seed
+            .build_prefixes
+            .iter()
+            .any(|p| rel_starts_with_prefix(rel, p))
+            || build_dir_has_evidence(&first, &seed.kinds);
         let is_deps = DEPS_DIR_NAMES.contains(&first.as_str());
         if is_build {
             out.build = out.build.saturating_add(allocated);
@@ -815,11 +839,18 @@ fn analyze_one(
         Some(cancel),
     );
     let mut any_eco_cleanable = false;
+    let mut build_cleanable = project.cleanable_bytes;
     for a in eco_assets {
         if a.cleanable {
             any_eco_cleanable = true;
             project.cleanable_bytes = project.cleanable_bytes.saturating_add(a.reclaimable_bytes);
             project.cleanable_count += 1;
+            // Dependencies (node_modules / Python venv) are reported in
+            // deps_bytes, not build_bytes; only build/cache assets reduce the
+            // protected build estimate.
+            if !matches!(a.kind.as_str(), "node_modules" | "python_venv") {
+                build_cleanable = build_cleanable.saturating_add(a.reclaimable_bytes);
+            }
         } else if let Some(first) = a.reasons.first() {
             if !project.protected_reasons.iter().any(|r| r == first) {
                 project
@@ -840,7 +871,12 @@ fn analyze_one(
         project.status = ProjectStatus::Cleanable;
     }
     project.status_reasons = status_reasons;
-    project.protected_bytes = project.build_bytes.saturating_sub(project.cleanable_bytes);
+    // Protected build bytes = build bytes not covered by verified build
+    // cleanable candidates. Dependencies cleanable (node_modules/venv) are not
+    // subtracted from build_bytes (previously mixed different scopes).
+    project.protected_bytes = project
+        .build_bytes
+        .saturating_sub(build_cleanable.min(project.build_bytes));
     AnalyzedProject {
         idx,
         project,

@@ -379,7 +379,16 @@ fn pnpm_store_prune_isolated_and_readonly_caches_never_cleanable() {
         ("XDG_STATE_HOME".into(), root.join("state").into_os_string()),
     ];
     let env = resolve_global_cache_env(&raw_env, &|| false);
-    assert!(env.pnpm_version.is_some(), "pnpm must resolve in test env");
+    if env.pnpm_version.is_none() {
+        // Isolated HOME has no corepack cache and the test sandbox has no
+        // network. Keep the gate visible as an explicit environment skip
+        // instead of pretending pnpm was validated.
+        eprintln!(
+            "skip: pnpm cannot resolve in isolated offline HOME (corepack cache missing); \
+             official-command pnpm validation requires a pre-seeded corepack cache"
+        );
+        return;
+    }
     let store = env.pnpm_store.clone().expect("store path");
     assert!(
         store.starts_with(&root),
@@ -476,4 +485,55 @@ fn protected_global_command_cache_is_not_cleanable_or_plannable() {
         "protected Go cache info was cleanable"
     );
     assert_eq!(fs::read(gocache.join("entry")).unwrap().len(), 4096);
+}
+
+#[test]
+fn git_tracked_node_modules_is_not_cleanable_and_zero_reclaimable_when_blocked() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let tracked = root.join("tracked");
+    fs::create_dir_all(tracked.join("node_modules/pkg")).unwrap();
+    fs::write(tracked.join("package.json"), "{\"name\":\"tracked\"}\n").unwrap();
+    fs::write(tracked.join("node_modules/pkg/index.js"), b"manual vendored").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&tracked)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-f", "package.json", "node_modules/pkg/index.js"]);
+
+    let untracked = root.join("untracked");
+    fs::create_dir_all(untracked.join("node_modules/pkg")).unwrap();
+    fs::write(untracked.join("package.json"), "{\"name\":\"untracked\"}\n").unwrap();
+    fs::write(untracked.join("node_modules/pkg/index.js"), vec![b'x'; 4096]).unwrap();
+
+    let snap = scan_root(&root);
+    let blocked = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && a.path.contains("tracked"))
+        .expect("tracked node_modules asset");
+    assert!(!blocked.cleanable, "git tracked node_modules must be protected");
+    assert!(
+        blocked.reasons.iter().any(|r| r.contains("Git 跟踪")),
+        "blocked reason should explain git tracking: {:?}",
+        blocked.reasons
+    );
+    assert_eq!(
+        blocked.reclaimable_bytes, 0,
+        "blocked asset must not report positive reclaimable bytes"
+    );
+    assert!(blocked.allocated_bytes > 0, "allocated bytes are still measured");
+
+    let allowed = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && a.path.contains("untracked"))
+        .expect("untracked node_modules asset");
+    assert!(allowed.cleanable, "untracked node_modules remains cleanable");
+    assert!(allowed.reclaimable_bytes > 0);
 }
