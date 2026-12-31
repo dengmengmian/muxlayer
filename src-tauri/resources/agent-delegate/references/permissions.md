@@ -14,21 +14,51 @@ workspace boundary. It does not allow writing outside the workspace, changing
 the Gateway config/other agents' config, or silent network/privileged actions.
 
 Enforcement is reported by `write_enforcement`:
-- Claude Code (`cli_flags+os_sandbox`): `Edit/Write/Bash` allowlist, acceptEdits,
-  init validation, macOS sandbox-exec confines writes to workspace + session
-  state + agent state dirs; built-in web/agent tools removed.
+- Claude Code (`cli_flags+os_sandbox`, macOS): `Edit/Write/Bash` allowlist,
+  acceptEdits, init validation, sandbox-exec; workspace_write allows writes in
+  workspace + session + Claude runtime state dirs + TMPDIR + `~/.claude.json`
+  runtime metadata, read_only only session/runtime dirs (plus caches/TMPDIR
+  roots); the Gateway service token file and common credential dirs are denied
+  to reads; built-in web/agent tools removed for read_only. Non-macOS has no
+  OS sandbox (workspace_write refused on that path where applicable).
 - Codex (`native_sandbox`): native `workspace-write` sandbox; `on-request`
-  approval policy for sandbox escapes/network.
-- Pi (`cli_flags+os_sandbox`): write tools + macOS sandbox-exec write confinement.
+  approval policy for sandbox escapes/network; `networkAccess: false`. Codex
+  does not provide read denial for the Gateway token file; Gateway IPC rejects
+  user-role connections from processes inside a running task.
+- Pi (`cli_flags+os_sandbox`, macOS): write tools + sandbox-exec for both
+  modes; each connect rebuilds a fresh isolated session-scoped agent config
+  dir (symlink replacement is rejected) with read-only links to the user's
+  auth/models/settings; user `~/.pi/agent` is not writable and its
+  sessions/other config are denied to reads; read_only does not allow workspace
+  writes at the OS level. On non-macOS only the tool allowlist applies
+  (workspace_write is refused; read_only has no OS sandbox or config-dir
+  isolation guarantee).
 - CodeLeveler (`agent_permission`): Chat collaboration + `request-approval`
   workspace write fence; external writes are denied or require approval via the
-  JSONL approval bridge; `--deny-network`.
+  JSONL approval bridge; `--deny-network`; headless `steer` uses the structured
+  stdin control channel on the running turn.
 - ACP (`protocol_permission`): read-only only today.
 
 Read-only boundary: write tools/commands are disabled structurally (CLI flags /
-sandbox / protocol denial), not by prompt. Read isolation still depends on the
-target (a read-only agent may be able to read outside cwd unless the adapter
-reports OS read isolation); do not treat read-only as OS confinement for reads.
+sandbox / protocol denial), not by prompt. Read isolation is not uniform: on
+macOS Claude Code and Pi deny common credential dirs and the Gateway token file
+but can read other user files outside cwd; Codex/CLI read policy follows their
+own sandbox and CodeLeveler reads are governed by its permission fence.
+Network: Claude Code and Pi do not isolate the network of their command tools
+(model API and commands share one process); do not claim network denial for
+them. Use Codex or CodeLeveler when network denial is required.
+
+Caller-bound IPC: MCP/CLI processes launched inside a task authenticate with the
+scoped caller token; the connection is bound to that task subtree and cannot
+call user-level methods (manifest import/enable, registry refresh, worktree
+remove, service shutdown, approval respond, service status/inspect/profiles).
+User-role IPC using the on-disk service token is rejected when the peer process
+is a descendant of the running Gateway service (so an executing task's shells
+cannot bypass caller scoping by unsetting the caller env). Sandboxed Claude/Pi
+on macOS cannot read the token file at all; Codex/CodeLeveler can read it, and
+a detached same-user process that escapes the service process tree remains a
+documented residual risk. Approval responses reject every caller-scoped
+connection.
 
 Rules for the delegating agent:
 

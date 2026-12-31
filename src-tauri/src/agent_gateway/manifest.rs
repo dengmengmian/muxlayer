@@ -134,6 +134,19 @@ pub struct ApprovalsSection {
     pub response_event: Option<String>,
 }
 
+/// 通用声明式 CLI 控制通道（R1 通用能力）：Agent 从 stdin 读取 JSON Lines
+/// 控制输入（运行中追加消息 steer、取消 cancel），复用 JSONL 审批通道的
+/// 同一条 stdin。仅在 Prompt 走 {{prompt_file}}（stdin 空闲）时可用。
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ControlSection {
+    /// 目前支持 `stdin_jsonl`。
+    pub channel: String,
+    /// stdin 控制行的 `type` 值（默认 `steer`）。
+    #[serde(default)]
+    pub steer_event: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct EnvSection {
@@ -243,6 +256,8 @@ pub struct AgentManifest {
     pub capabilities: Option<HintCapabilities>,
     #[serde(default)]
     pub approvals: Option<ApprovalsSection>,
+    #[serde(default)]
+    pub control: Option<ControlSection>,
 }
 
 impl AgentManifest {
@@ -920,12 +935,85 @@ pub fn validate_manifest(m: &AgentManifest) -> Result<(), ManifestError> {
                 "[approvals] requires prompt input via {{prompt_file}} so stdin remains available for approval responses",
             ));
         }
+        if let Some(resume) = &m.resume {
+            if !resume
+                .args
+                .iter()
+                .any(|arg| arg.contains("{{prompt_file}}"))
+            {
+                return Err(ManifestError::new(
+                    "approvals",
+                    "[approvals] requires resume prompt input via {{prompt_file}} so stdin remains available for approval responses",
+                ));
+            }
+        }
+    }
+    if let Some(control) = &m.control {
+        if control.channel != "stdin_jsonl" {
+            return Err(ManifestError::new(
+                "control.channel",
+                "control.channel must be \"stdin_jsonl\"",
+            ));
+        }
+        for (name, field) in [(control.steer_event.as_deref(), "control.steer_event")] {
+            if let Some(name) = name {
+                if name.is_empty()
+                    || name.len() > 64
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                {
+                    return Err(ManifestError::new(
+                        field,
+                        "control event name must be a plain event name",
+                    ));
+                }
+            }
+        }
+        let run_uses_file = m
+            .run
+            .as_ref()
+            .is_some_and(|run| run.args.iter().any(|a| a.contains("{{prompt_file}}")));
+        if !run_uses_file {
+            return Err(ManifestError::new(
+                "control.channel",
+                "[control] requires prompt input via {{prompt_file}} so stdin remains available for control lines",
+            ));
+        }
+        if let Some(resume) = &m.resume {
+            if !resume
+                .args
+                .iter()
+                .any(|arg| arg.contains("{{prompt_file}}"))
+            {
+                return Err(ManifestError::new(
+                    "control.channel",
+                    "[control] requires resume prompt input via {{prompt_file}} so stdin remains available for control lines",
+                ));
+            }
+        }
+        let output_jsonl = m
+            .output
+            .as_ref()
+            .is_some_and(|o| o.format == "jsonl" && o.event.is_some());
+        if !output_jsonl {
+            return Err(ManifestError::new(
+                "control.channel",
+                "[control] requires output.format = \"jsonl\" with output.event",
+            ));
+        }
     }
     if let Some(discovery) = &m.discovery {
         validate_discovery(discovery, &m.command, true)?;
     }
     if let Some(caps) = &m.capabilities {
         validate_hints(caps)?;
+        if caps.steer && m.protocol == "cli" && m.control.is_none() {
+            return Err(ManifestError::new(
+                "capabilities.steer",
+                "CLI manifests must declare [control] to advertise steer",
+            ));
+        }
         if m.protocol == "cli"
             && caps.permission_enforcement.as_deref() == Some("protocol_permission")
         {
@@ -1662,5 +1750,108 @@ permission_enforcement = "agent_native"
         assert_eq!(caps.permission_enforcement.as_deref(), Some("agent_native"));
         assert!(caps.workspace_write);
         assert!(caps.permission_request);
+        assert!(caps.steer);
+        let control = manifest.control.as_ref().unwrap();
+        assert_eq!(control.channel, "stdin_jsonl");
+        assert_eq!(control.steer_event.as_deref(), Some("steer"));
+        assert!(run.args.contains(&"--control-channel".to_string()));
+        assert!(manifest
+            .resume
+            .as_ref()
+            .unwrap()
+            .args
+            .contains(&"--control-channel".to_string()));
+        // Read-only resume must also use the JSONL approval channel so stdin
+        // never blocks on an interactive prompt.
+        assert!(manifest
+            .resume
+            .as_ref()
+            .unwrap()
+            .args_by_permission
+            .get("read_only")
+            .unwrap()
+            .contains(&"--approval-channel".to_string()));
+    }
+
+    fn control_manifest(control: &str, caps: &str, args: &str) -> String {
+        format!(
+            r#"
+schema = 1
+id = "controlled"
+name = "Controlled CLI"
+protocol = "cli"
+command = "controlled"
+[run]
+args = {args}
+input = "arg"
+{control}
+[output]
+format = "jsonl"
+event = "$.type"
+[capabilities]
+permission_enforcement = "agent_native"
+{caps}
+"#
+        )
+    }
+
+    #[test]
+    fn control_channel_requires_prompt_file_and_output_jsonl() {
+        let valid = control_manifest(
+            "[control]\nchannel = \"stdin_jsonl\"\n",
+            "steer = true\n",
+            "[\"run\", \"--task-file\", \"{{prompt_file}}\"]",
+        );
+        let manifest = parse_manifest(&valid).unwrap();
+        assert!(manifest.control.is_some());
+        // Prompt from stdin competes with control lines.
+        let stdin_prompt = r#"
+schema = 1
+id = "controlled"
+name = "Controlled CLI"
+protocol = "cli"
+command = "controlled"
+[run]
+args = ["run"]
+input = "stdin"
+[control]
+channel = "stdin_jsonl"
+[output]
+format = "jsonl"
+event = "$.type"
+"#;
+        assert_eq!(
+            parse_manifest(stdin_prompt).unwrap_err().field,
+            "control.channel"
+        );
+        // Steer cannot be advertised without a control channel.
+        let no_control = control_manifest(
+            "",
+            "steer = true\n",
+            "[\"run\", \"--task-file\", \"{{prompt_file}}\"]",
+        );
+        assert_eq!(
+            parse_manifest(&no_control).unwrap_err().field,
+            "capabilities.steer"
+        );
+        // Unknown channels and event names are rejected.
+        let bad_channel = control_manifest(
+            "[control]\nchannel = \"stdio\"\n",
+            "",
+            "[\"run\", \"--task-file\", \"{{prompt_file}}\"]",
+        );
+        assert_eq!(
+            parse_manifest(&bad_channel).unwrap_err().field,
+            "control.channel"
+        );
+        let bad_event = control_manifest(
+            "[control]\nchannel = \"stdin_jsonl\"\nsteer_event = \"steer\\n\"\n",
+            "",
+            "[\"run\", \"--task-file\", \"{{prompt_file}}\"]",
+        );
+        assert_eq!(
+            parse_manifest(&bad_event).unwrap_err().field,
+            "control.steer_event"
+        );
     }
 }

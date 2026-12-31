@@ -624,4 +624,20 @@ export const agents = {
   "agents.task_err.budget_exceeded": ["已超过任务预算上限。", "The task budget limit was reached."],
   "agents.task_err.recursion_detected": ["委派层级或递归超过上限。", "Delegation depth or recursion limit reached."],
   "agents.task_err.approval_expired": ["审批请求已过期。", "The approval request expired."],
+  "agents.task_err.task_cancelled": [
+    "任务已按请求取消，已产生的修改会保留在下方。",
+    "The task was cancelled as requested; any changes already made are kept below.",
+  ],
+  "agents.changes.status.added": ["新增", "added"],
+  "agents.changes.status.modified": ["修改", "modified"],
+  "agents.changes.status.deleted": ["删除", "deleted"],
+  "agents.changes.status.renamed": ["重命名", "renamed"],
+  "agents.changes.status.moved": ["移动", "moved"],
+  "agents.changes.status.untracked": ["未跟踪", "untracked"],
+  "agents.changes.status.unavailable": ["不可用", "unavailable"],
+  "agents.changes.binary": ["二进制", "binary"],
+  "agents.task.diff_truncated": [
+    "Diff 已截断：这里只显示前一部分；完整修改仍在工作区中。",
+    "Diff truncated: only part of the changes are shown; full changes remain in the workspace."
+  ],
 } satisfies MessageTable;

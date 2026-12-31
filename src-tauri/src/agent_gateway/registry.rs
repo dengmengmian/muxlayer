@@ -307,22 +307,7 @@ fn is_sha256_hex(text: &str) -> bool {
 }
 
 fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 128 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    super::workspace::sha256_file(path)
 }
 
 fn short_hash(text: &str) -> String {
@@ -401,6 +386,7 @@ fn catalog_definition(entry: &CatalogEntry) -> Result<AgentDefinition, ManifestE
             limits: manifest::LimitsSection::default(),
             capabilities: None,
             approvals: None,
+            control: None,
         };
         manifest::validate_manifest(&synthesized)?;
         Some(synthesized)
@@ -732,6 +718,7 @@ fn acp_entry_definition(
         limits: manifest::LimitsSection::default(),
         capabilities: None,
         approvals: None,
+        control: None,
     };
     manifest::validate_manifest(&synthesized)?;
     let canonical_entry = serde_json::to_string(entry).unwrap_or_default();
@@ -966,6 +953,7 @@ impl RegistryRuntime {
                         version: record.version,
                         source: record.source,
                         error: record.error,
+                        executable_sha256: record.executable_sha256,
                     },
                 )
             })
@@ -1301,6 +1289,7 @@ impl RegistryRuntime {
                                 "agent does not support the current platform ({})",
                                 manifest::current_platform()
                             )),
+                            executable_sha256: None,
                         }
                     } else {
                         discovery::discover_binary(
@@ -1336,16 +1325,107 @@ impl RegistryRuntime {
                 source: result.source.clone(),
                 error: result.error.clone(),
                 probed_at: probed_at.clone(),
+                executable_sha256: result.executable_sha256.clone(),
             })
             .collect();
-        if let Err(error) = self.store.save_discovery_cache(&records) {
-            tracing::warn!(error = %error.message, "agent discovery cache could not be persisted");
-        }
         let discovered = results.iter().filter(|(_, r)| r.status.is_usable()).count() as u32;
 
         let (revision, errors) = {
             let mut inner = self.inner.write().unwrap();
             if inner.generation == generation {
+                // A trusted manifest's executable identity is pinned to the
+                // realpath + content digest observed at discovery. If either
+                // changes — or an upgraded/legacy cache lacks the digest —
+                // the old trust confirmation no longer covers the target and
+                // must be re-confirmed. Persist trust invalidation BEFORE the
+                // new discovery record is written so a failure cannot leave
+                // old trust paired with new bytes.
+                let mut state_updates: Vec<RegistryAgentState> = Vec::new();
+                for (id, result) in &results {
+                    let Some(previous) = inner.discovery.get(id) else {
+                        continue;
+                    };
+                    let previously_installed = previous.executable.is_some();
+                    let currently_installed = result.executable.is_some();
+                    if !previously_installed && !currently_installed {
+                        continue;
+                    }
+                    // Untrusted discovery never hashes the binary; the first
+                    // refresh after set_enabled is the initial trust grant,
+                    // not a replacement of a previously trusted identity.
+                    let previous_untrusted_initial = previous.status == DiscoveryStatus::Untrusted
+                        && previous.executable_sha256.is_none();
+                    let changed = if !previously_installed || !currently_installed {
+                        true
+                    } else if previous_untrusted_initial {
+                        // Untrusted discovery never hashes the binary; the first
+                        // refresh after set_enabled is the initial trust grant,
+                        // not a replacement of a previously trusted identity.
+                        false
+                    } else {
+                        // Any other previous record (usable, or an earlier
+                        // failed/unsupported probe that still carried a digest)
+                        // is a real identity: a changed digest or target must
+                        // invalidate trust even if the previous probe was not
+                        // usable.
+                        previous.executable_sha256.is_none()
+                            || result.executable_sha256.is_none()
+                            || previous.executable_sha256 != result.executable_sha256
+                            || previous.realpath != result.realpath
+                    };
+                    if !changed {
+                        continue;
+                    }
+                    let definition = inner
+                        .definitions
+                        .iter()
+                        .find(|definition| definition.id == *id)
+                        .cloned();
+                    let Some(definition) = definition else {
+                        continue;
+                    };
+                    let existing = inner.states.get(id).cloned();
+                    let mut next = existing.clone().unwrap_or_else(|| RegistryAgentState {
+                        agent_id: id.clone(),
+                        enabled: definition.is_bundled(),
+                        trusted_sha256: None,
+                        trusted_at: None,
+                        updated_at: now(),
+                    });
+                    if definition.is_bundled() {
+                        // Bundled agents are trusted by catalog, so require a
+                        // user re-enable confirmation when their binary is
+                        // replaced instead of silently running new bytes.
+                        if next.enabled {
+                            next.enabled = false;
+                            next.trusted_sha256 = None;
+                            next.trusted_at = None;
+                            next.updated_at = now();
+                            state_updates.push(next);
+                        }
+                    } else if next.trusted_sha256.is_some() || next.trusted_at.is_some() {
+                        next.trusted_sha256 = None;
+                        next.trusted_at = None;
+                        next.updated_at = now();
+                        state_updates.push(next);
+                    }
+                }
+                if !state_updates.is_empty() {
+                    for state in &state_updates {
+                        self.store
+                            .set_registry_state(state)
+                            .map_err(|e| {
+                                tracing::error!(agent = %state.agent_id, error = %e.message, "trust invalidation could not be persisted");
+                                internal(format!(
+                                    "could not persist trust invalidation for {}: {}",
+                                    state.agent_id, e.message
+                                ))
+                            })?;
+                    }
+                    for state in &state_updates {
+                        inner.states.insert(state.agent_id.clone(), state.clone());
+                    }
+                }
                 for (id, result) in results {
                     inner.discovery.insert(id, result);
                 }
@@ -1361,6 +1441,9 @@ impl RegistryRuntime {
             }
             (inner.revision, inner.errors.clone())
         };
+        if let Err(error) = self.store.save_discovery_cache(&records) {
+            tracing::warn!(error = %error.message, "agent discovery cache could not be persisted");
+        }
         Ok(RegistryRefreshReport {
             revision,
             agents: self.list(),
@@ -1912,6 +1995,66 @@ impl RegistryRuntime {
                     ErrorCode::AgentNotTrusted,
                     format!(
                         "agent `{}` executable digest {actual} does not match the ACP Registry pinned sha256 {expected}; refusing to run",
+                        def.id
+                    ),
+                ));
+            }
+        }
+        // Trust identity is pinned to the discovered realpath + content digest:
+        // replacing the binary or retargeting a symlink at the same path must
+        // invalidate the old trust instead of silently running new bytes.
+        if !def.is_bundled()
+            && view.discovery.executable.is_some()
+            && view.discovery.executable_sha256.is_none()
+        {
+            return Err(AgentError::new(
+                ErrorCode::AgentNotTrusted,
+                format!(
+                    "agent `{}` has no recorded executable digest; re-scan discovery and re-confirm trust before running",
+                    def.id
+                ),
+            ));
+        }
+        if let Some(recorded) = &view.discovery.executable_sha256 {
+            let executable = view.discovery.executable.as_ref().ok_or_else(|| {
+                AgentError::new(
+                    ErrorCode::AgentNotInstalled,
+                    format!("agent `{}` executable was not found", def.id),
+                )
+            })?;
+            if let Some(expected_real) = &view.discovery.realpath {
+                let current_real = std::fs::canonicalize(executable).map_err(|e| {
+                    AgentError::new(
+                        ErrorCode::AgentNotTrusted,
+                        format!(
+                            "agent `{}` executable can no longer be resolved: {e}",
+                            def.id
+                        ),
+                    )
+                })?;
+                if &current_real != expected_real {
+                    return Err(AgentError::new(
+                        ErrorCode::AgentNotTrusted,
+                        format!(
+                            "agent `{}` executable target changed since discovery (was {}, now {}); re-scan and trust the new target",
+                            def.id,
+                            expected_real.display(),
+                            current_real.display()
+                        ),
+                    ));
+                }
+            }
+            let actual = sha256_file(executable).map_err(|e| {
+                AgentError::new(
+                    ErrorCode::AgentNotInstalled,
+                    format!("cannot hash `{}` for trust verification: {e}", def.id),
+                )
+            })?;
+            if &actual != recorded {
+                return Err(AgentError::new(
+                    ErrorCode::AgentNotTrusted,
+                    format!(
+                        "agent `{}` executable changed since it was trusted (discovered sha256 {recorded}, current {actual}); refusing to run replaced bytes",
                         def.id
                     ),
                 ));
@@ -2714,6 +2857,139 @@ mod tests {
         assert_eq!(err.code, ErrorCode::UnknownAgent);
     }
 
+    fn trust_manifest(env_var: &str) -> String {
+        format!(
+            r#"
+schema = 1
+id = "trust-demo"
+name = "Trust Demo CLI"
+protocol = "cli"
+command = "trust-demo-bin"
+[discovery]
+bin_names = ["trust-demo-bin"]
+env_override = "{env_var}"
+version_args = ["--version"]
+version_pattern = "([0-9]+\\.[0-9]+\\.[0-9]+)"
+[run]
+args = ["--version"]
+input = "stdin"
+[output]
+format = "text"
+[capabilities]
+permission_enforcement = "agent_native"
+"#
+        )
+    }
+
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn replaced_executable_or_changed_manifest_requires_reconfirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("trust-demo-bin");
+        write_script(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi\n",
+        );
+        std::env::set_var("AGENTGATE_TEST_TRUST_BIN", &script);
+        let (_d, registry) = registry();
+        let raw = trust_manifest("AGENTGATE_TEST_TRUST_BIN");
+        let imported = registry.import_manifest_bytes(&raw).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        let enabled = registry.set_enabled("trust-demo", true).unwrap();
+        assert!(enabled.trusted);
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap();
+
+        // Same path, replaced bytes: old trust must not cover the new file.
+        write_script(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi # replaced\n",
+        );
+        let err = registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::AgentNotTrusted, "{}", err.message);
+        assert!(err.message.contains("changed since it was trusted"));
+
+        // Refreshing records the new identity and invalidates the old trust.
+        registry.refresh_discovery().await.unwrap();
+        let err = registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustRequired, "{}", err.message);
+        // Explicit re-confirmation trusts the new bytes.
+        registry.set_enabled("trust-demo", true).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap();
+
+        // Editing the manifest file on disk invalidates the confirmed digest.
+        let manifest_path = PathBuf::from(&imported.path);
+        let original = std::fs::read_to_string(&manifest_path).unwrap();
+        std::fs::write(
+            &manifest_path,
+            format!("{original}\n# trusted config changed on disk\n"),
+        )
+        .unwrap();
+        registry.reload_definitions().unwrap();
+        let err = registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustRequired, "{}", err.message);
+        std::env::remove_var("AGENTGATE_TEST_TRUST_BIN");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn retargeted_executable_symlink_invalidates_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.sh");
+        let second = dir.path().join("second.sh");
+        let link = dir.path().join("trust-demo-bin");
+        write_script(
+            &first,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi\n",
+        );
+        write_script(
+            &second,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi # other\n",
+        );
+        std::os::unix::fs::symlink(&first, &link).unwrap();
+        std::env::set_var("AGENTGATE_TEST_TRUST_LINK", &link);
+        let (_d, registry) = registry();
+        let raw = trust_manifest("AGENTGATE_TEST_TRUST_LINK");
+        registry.import_manifest_bytes(&raw).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry.set_enabled("trust-demo", true).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap();
+        // Same path string, different symlink target: refuse old authorization.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&second, &link).unwrap();
+        let err = registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::AgentNotTrusted, "{}", err.message);
+        assert!(
+            err.message.contains("target changed since discovery"),
+            "{}",
+            err.message
+        );
+        std::env::remove_var("AGENTGATE_TEST_TRUST_LINK");
+    }
+
     #[tokio::test]
     async fn imported_manifest_is_untrusted_and_not_runnable_until_enabled() {
         let (_dir, registry) = registry();
@@ -2866,5 +3142,59 @@ permission_enforcement = "agent_native"
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::ManifestInvalid);
         assert!(err.message.contains("sha256"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn failed_probe_then_replaced_bytes_still_invalidates_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("trust-demo-bin");
+        let flag = dir.path().join("probe-fail");
+        let body = format!(
+            "#!/bin/sh\nif [ -f \"{}\" ]; then exit 1; fi\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi\n# original\n",
+            flag.display()
+        );
+        write_script(&script, &body);
+        std::env::set_var("AGENTGATE_TEST_TRUST_PROBE_BIN", &script);
+        let (_d, registry) = registry();
+        registry
+            .import_manifest_bytes(&trust_manifest("AGENTGATE_TEST_TRUST_PROBE_BIN"))
+            .unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry.set_enabled("trust-demo", true).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap();
+
+        // Same bytes, transient version-probe failure: discovery becomes
+        // UnsupportedVersion while still carrying the trusted H1 digest.
+        std::fs::write(&flag, "fail").unwrap();
+        registry.refresh_discovery().await.unwrap();
+        let resolved =
+            registry.resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None);
+        assert!(
+            resolved.is_err(),
+            "unsupported version must not be reported runnable"
+        );
+        // Replace the bytes at the same path. The previous record is not
+        // usable, but it is not an initial untrusted record either: trust must
+        // still be invalidated instead of silently accepting H2.
+        std::fs::remove_file(&flag).unwrap();
+        write_script(
+            &script,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'demo 1.0.0'; fi\n# replaced H2\n",
+        );
+        registry.refresh_discovery().await.unwrap();
+        let err = registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::TrustRequired, "{}", err.message);
+        registry.set_enabled("trust-demo", true).unwrap();
+        registry.refresh_discovery().await.unwrap();
+        registry
+            .resolve_agent("trust-demo", PermissionMode::ReadOnly, None, None, None)
+            .unwrap();
+        std::env::remove_var("AGENTGATE_TEST_TRUST_PROBE_BIN");
     }
 }

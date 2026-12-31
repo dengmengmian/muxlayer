@@ -199,7 +199,7 @@ pub(crate) fn spawn(command: &mut Command) -> std::io::Result<OwnedChild> {
 # dash 会把后台任务的 stdin 强制接到 /dev/null，先把调用方 stdin 存到 fd 4，
 # 子进程再从 fd 4 取，避免 Linux 上 CLI 一启动就收到 EOF。
 exit_file="${MUXLAYER_EXIT_STATUS_FILE-}"
-unset MUXLAYER_EXIT_STATUS_FILE
+unset MUXLAYER_EXIT_STATUS_FILE MUXLAYER_PROVIDER_STDERR_FILE
 exec 4<&0
 interrupted=0
 trap 'interrupted=1; if [ -n "${agent-}" ]; then kill -INT "$agent" 2>/dev/null; fi' USR1
@@ -430,7 +430,7 @@ mod bounded_line_tests {
             BoundedLine::Eof
         ));
 
-        let huge = vec![b'x'; 128];
+        let huge = [b'x'; 128];
         let mut reader = tokio::io::BufReader::new(&huge[..]);
         assert!(matches!(
             read_bounded_line(&mut reader, 64).await.unwrap(),

@@ -37,7 +37,7 @@ fn map_exit_code_name(name: &str) -> (Option<ErrorCode>, Option<TurnOutcome>, bo
         "session_not_found" => (Some(ErrorCode::SessionNotFound), None, false),
         "agent_error" => (Some(ErrorCode::Adapter), None, false),
         "timeout" => (Some(ErrorCode::TaskTimeout), None, false),
-        "cancelled" => (None, Some(TurnOutcome::Interrupted), false),
+        "cancelled" => (None, Some(TurnOutcome::Cancelled), false),
         "rate_limited" => (Some(ErrorCode::RateLimited), None, false),
         "auth_required" => (Some(ErrorCode::AuthRequired), None, false),
         "model_unavailable" => (Some(ErrorCode::ModelUnavailable), None, false),
@@ -180,6 +180,7 @@ struct CliAdapter {
     /// 保持打开的 stdin（仅在 manifest 声明 [approvals] 时用于写回审批决定）。
     stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
     approvals: Option<manifest::ApprovalsSection>,
+    control: Option<manifest::ControlSection>,
 }
 
 impl Drop for CliAdapter {
@@ -257,6 +258,7 @@ impl CliRunnerFactory {
             session_dir: options.session_dir.clone(),
             stdin: Arc::new(AsyncMutex::new(None)),
             approvals: self.manifest.approvals.clone(),
+            control: self.manifest.control.clone(),
         }))
     }
 }
@@ -532,7 +534,7 @@ impl CliAdapter {
         // macOS process owner 将子进程 stderr 固定到 /dev/null；可用时采集截断脱敏。
         let stderr = child.stderr.take();
         let sender = self.sender.clone();
-        let keep_stdin = self.approvals.is_some();
+        let keep_stdin = self.approvals.is_some() || self.control.is_some();
         {
             let mut guard = self.stdin.lock().await;
             *guard = stdin;
@@ -881,7 +883,8 @@ impl CliAdapter {
             let error = if graceful && cancel_exit {
                 None
             } else {
-                Some(adapter_error(
+                Some(AgentError::new(
+                    ErrorCode::TaskCancelled,
                     "CLI process was terminated by the cancel request",
                 ))
             };
@@ -903,7 +906,7 @@ impl CliAdapter {
                 return AdapterEvent::TurnFinished {
                     thread_id,
                     turn_id,
-                    outcome: TurnOutcome::Interrupted,
+                    outcome: TurnOutcome::Cancelled,
                     final_answer: None,
                     error: None,
                 };
@@ -942,7 +945,10 @@ impl CliAdapter {
                             turn_id,
                             outcome,
                             final_answer: None,
-                            error: Some(adapter_error(format!("CLI agent cancelled ({name})"))),
+                            error: Some(AgentError::new(
+                                ErrorCode::TaskCancelled,
+                                format!("CLI agent cancelled ({name})"),
+                            )),
                         };
                     }
                     if is_ok {
@@ -1310,6 +1316,80 @@ impl AgentAdapter for CliAdapter {
         })
     }
 
+    /// 通用声明式 CLI 原生 Steer：向 stdin 控制通道写入一条结构化控制行。
+    /// 仅当 Manifest 声明了 [control] 时可用，否则明确返回 UnsupportedCapability。
+    fn steer<'a>(
+        &'a self,
+        thread_id: &'a str,
+        turn_id: &'a str,
+        prompt: &'a str,
+    ) -> BoxFuture<'a, Result<(), AgentError>> {
+        Box::pin(async move {
+            let Some(control) = &self.control else {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "this CLI manifest does not declare a [control] channel",
+                ));
+            };
+            if self.thread.lock().unwrap().as_deref() != Some(thread_id) {
+                return Err(AgentError::new(
+                    ErrorCode::SessionMismatch,
+                    "steer does not belong to the current CLI session",
+                ));
+            }
+            if self.turn.lock().unwrap().as_deref() != Some(turn_id) {
+                return Err(AgentError::new(
+                    ErrorCode::UnsupportedCapability,
+                    "CLI turn is no longer active; cannot steer",
+                ));
+            }
+            if prompt.trim().is_empty() {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    "prompt must not be empty",
+                ));
+            }
+            if prompt.len() > self.manifest.limits.prompt_bytes() {
+                return Err(AgentError::new(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "steer prompt exceeds {} bytes",
+                        self.manifest.limits.prompt_bytes()
+                    ),
+                ));
+            }
+            let steer_event = control.steer_event.as_deref().unwrap_or("steer");
+            let id = uuid::Uuid::new_v4().to_string();
+            let mut line = serde_json::json!({
+                "type": steer_event,
+                "id": id,
+                "text": prompt,
+            })
+            .to_string();
+            line.push('\n');
+            let mut guard = self.stdin.lock().await;
+            let Some(stdin) = guard.as_mut() else {
+                return Err(AgentError::new(
+                    ErrorCode::Closed,
+                    "CLI control input is closed",
+                ));
+            };
+            stdin.write_all(line.as_bytes()).await.map_err(|e| {
+                AgentError::new(
+                    ErrorCode::ProcessExited,
+                    format!("CLI steer write failed: {e}"),
+                )
+            })?;
+            stdin.flush().await.map_err(|e| {
+                AgentError::new(
+                    ErrorCode::ProcessExited,
+                    format!("CLI steer flush failed: {e}"),
+                )
+            })?;
+            Ok(())
+        })
+    }
+
     fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
         Box::pin(async move {
             *self.interrupt_deadline.lock().unwrap() = None;
@@ -1396,7 +1476,7 @@ mod tests {
         assert_eq!(map_error_code_text("unknown_thing"), ErrorCode::Adapter);
         let (code, outcome, _) = map_exit_code_name("cancelled");
         assert!(code.is_none());
-        assert_eq!(outcome, Some(TurnOutcome::Interrupted));
+        assert_eq!(outcome, Some(TurnOutcome::Cancelled));
     }
     fn filtered_adapter() -> CliAdapter {
         let raw = r#"
@@ -1453,7 +1533,113 @@ authentication = "auth_required"
             session_dir: PathBuf::from("/tmp"),
             stdin: Arc::new(AsyncMutex::new(None)),
             approvals: None,
+            control: None,
         }
+    }
+
+    #[tokio::test]
+    async fn control_channel_steer_writes_the_structured_line_and_reads_acks() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("controlled.sh");
+        let seen = dir.path().join("steer.seen");
+        let body = r#"#!/bin/sh
+IFS= read -r line
+printf '%s' "$line" > '@SEEN@'
+printf '%s\n' '{"type":"steer_queued","id":"c1","text_len":9}'
+printf '%s\n' '{"type":"steer_delivered","id":"c1","text_len":9}'
+printf '%s\n' '{"type":"session_started","session_id":"native-ctl"}'
+printf '%s\n' '{"type":"finished","text":"STEERED"}'
+exit 0
+"#
+        .replace("@SEEN@", &seen.display().to_string());
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let raw = r#"
+schema = 1
+id = "controlled"
+name = "Controlled CLI"
+protocol = "cli"
+command = "controlled"
+[run]
+args = ["--task-file", "{{prompt_file}}", "--control-channel", "jsonl"]
+input = "arg"
+[output]
+format = "jsonl"
+event = "$.type"
+session_id = "$.session_id"
+message = "$.text"
+message_event = "finished"
+progress_events = ["session_started", "steer_queued", "steer_delivered", "finished"]
+[control]
+channel = "stdin_jsonl"
+steer_event = "steer"
+[capabilities]
+steer = true
+"#;
+        let manifest = manifest::parse_manifest(raw).unwrap();
+        let descriptor = AgentDescriptor {
+            id: "controlled".into(),
+            name: "Controlled".into(),
+            permissions: vec![PermissionMode::ReadOnly],
+            supports_continuation: true,
+            supports_cancel: true,
+            capabilities: AgentCapabilities {
+                steer: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let factory = CliRunnerFactory::new(manifest, script, descriptor);
+        let options = RunOptions {
+            agent_id: "controlled".into(),
+            task_id: "task-steer".into(),
+            cwd: dir.path().to_path_buf(),
+            session_dir: dir.path().join("session"),
+            permission: PermissionMode::ReadOnly,
+            ..Default::default()
+        };
+        let adapter = factory.connect_with(&options).await.unwrap();
+        let thread = adapter.start_thread(dir.path()).await.unwrap();
+        let turn = adapter.start_turn(&thread, "do work").await.unwrap();
+        adapter.steer(&thread, &turn, "add boundary").await.unwrap();
+        let mut kinds = Vec::new();
+        let outcome = loop {
+            match adapter.next_event().await.unwrap() {
+                AdapterEvent::Progress { kind, .. } => kinds.push(kind),
+                AdapterEvent::TurnFinished {
+                    outcome,
+                    final_answer,
+                    error,
+                    ..
+                } => {
+                    assert!(error.is_none(), "{error:?}");
+                    assert_eq!(final_answer.as_deref(), Some("STEERED"));
+                    break outcome;
+                }
+                AdapterEvent::ProcessExited { message } => panic!("exited: {message}"),
+            }
+        };
+        assert_eq!(outcome, TurnOutcome::Completed);
+        assert!(kinds.contains(&"cli.steer_queued".to_string()), "{kinds:?}");
+        assert!(
+            kinds.contains(&"cli.steer_delivered".to_string()),
+            "{kinds:?}"
+        );
+        let sent: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+        assert_eq!(sent["type"], "steer");
+        assert_eq!(sent["text"], "add boundary");
+        assert!(!sent["id"].as_str().unwrap_or("").is_empty());
+        adapter.shutdown().await.unwrap();
+
+        // A manifest without [control] refuses native steer explicitly.
+        let plain = filtered_adapter();
+        let err = plain
+            .steer("thread", "turn", "add boundary")
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::UnsupportedCapability);
     }
 
     #[test]

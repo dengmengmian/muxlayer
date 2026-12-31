@@ -24,6 +24,11 @@ pub const DEFAULT_EVENT_PAGE: u32 = 100;
 const MAX_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_LEGACY_MEMORY_EVENTS: usize = 2000;
 const MAX_PERSISTED_EVENTS_PER_TASK: u32 = 10_000;
+/// 内存中保留的活跃/近期任务与会话上限。历史终态任务按需从 SQLite 读取，
+/// 避免长期运行内存随任务与事件历史无界增长。
+const MAX_TERMINAL_TASKS_IN_MEMORY: usize = 200;
+const MAX_SESSIONS_IN_MEMORY: usize = 128;
+const MAX_SESSION_TASK_IDS_IN_MEMORY: usize = 500;
 
 pub struct AgentService {
     inner: Arc<Inner>,
@@ -72,6 +77,9 @@ struct State {
     task_grants: HashMap<String, Vec<String>>,
     controls: HashMap<String, ControlRecord>,
     leases: HashMap<String, WorkspaceLeaseRecord>,
+    /// 是否已把部分终态任务/会话移出内存（列表查询需要合并数据库）。
+    evicted_tasks: bool,
+    sessions_from_store: bool,
 }
 impl State {
     fn rejects_work(&self) -> bool {
@@ -273,6 +281,267 @@ impl AgentService {
         let state = self.inner.state.lock().unwrap();
         resolve_caller_state(&state, auth)
     }
+
+    /// 用 scoped caller token 解析调用方身份（用于 IPC 连接级认证：
+    /// MCP/CLI 不再需要读取服务 token 文件，连接只能以该任务子树身份行动）。
+    pub fn caller_auth_for_token(&self, token: &str) -> Option<CallerAuth> {
+        if token.trim().is_empty() {
+            return None;
+        }
+        let state = self.inner.state.lock().unwrap();
+        let task_id = state
+            .caller_tokens
+            .iter()
+            .find(|(_, expected)| expected.as_str() == token)
+            .map(|(task_id, _)| task_id.clone())?;
+        let auth = CallerAuth {
+            task_id,
+            token: token.to_string(),
+        };
+        resolve_caller_state(&state, Some(&auth)).ok().flatten()?;
+        Some(auth)
+    }
+
+    /// 只读查询的调用方子树约束（R-11）：scoped caller token 只能读取自身或
+    /// 后代任务；无 caller 的用户入口不受限。
+    pub fn authorize_task_read(
+        &self,
+        auth: Option<&CallerAuth>,
+        target_task_id: &str,
+    ) -> Result<(), AgentError> {
+        let Some(auth) = auth else {
+            return Ok(());
+        };
+        let state = self.inner.state.lock().unwrap();
+        let caller =
+            resolve_caller_state(&state, Some(auth))?.expect("caller auth resolves to a context");
+        if !state.tasks.contains_key(target_task_id) {
+            return Err(error(ErrorCode::TaskNotFound, "task not found"));
+        }
+        if !caller_can_control(&state, &caller, target_task_id) {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "caller task {} can only read its own task or descendants",
+                    caller.task_id
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn authorize_session_read(
+        &self,
+        auth: Option<&CallerAuth>,
+        session_id: &str,
+    ) -> Result<(), AgentError> {
+        let Some(auth) = auth else {
+            return Ok(());
+        };
+        let state = self.inner.state.lock().unwrap();
+        let caller =
+            resolve_caller_state(&state, Some(auth))?.expect("caller auth resolves to a context");
+        let ids = subtree_ids(&state, &caller.task_id);
+        let allowed = caller.session_id == session_id
+            || state
+                .tasks
+                .values()
+                .any(|task| ids.contains(&task.task_id) && task.session_id == session_id);
+        if !allowed {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "caller task {} can only read sessions belonging to its own task subtree",
+                    caller.task_id
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn caller_subtree(
+        &self,
+        auth: Option<&CallerAuth>,
+    ) -> Result<Option<HashSet<String>>, AgentError> {
+        let Some(auth) = auth else {
+            return Ok(None);
+        };
+        let state = self.inner.state.lock().unwrap();
+        let caller =
+            resolve_caller_state(&state, Some(auth))?.expect("caller auth resolves to a context");
+        Ok(Some(subtree_ids(&state, &caller.task_id)))
+    }
+
+    /// 任务列表：scoped caller 只看到自己子树；无 caller 时与 `tasks` 相同。
+    pub fn tasks_scoped(
+        &self,
+        query: &TaskQuery,
+        auth: Option<&CallerAuth>,
+    ) -> Result<TaskPage, AgentError> {
+        let Some(subtree) = self.caller_subtree(auth)? else {
+            return Ok(self.tasks(query));
+        };
+        let state = self.inner.state.lock().unwrap();
+        let summaries = state
+            .tasks
+            .values()
+            .filter(|task| subtree.contains(&task.task_id))
+            .map(|task| {
+                let agent = state
+                    .sessions
+                    .get(&task.session_id)
+                    .map(|session| session.record.agent.as_str())
+                    .unwrap_or_default();
+                let mut summary = TaskSummary::new(task, agent);
+                if let Some(error) = state.persistence_errors.get(&task.task_id) {
+                    summary.error = Some(error.clone());
+                }
+                summary
+            });
+        Ok(page_tasks(summaries, query))
+    }
+
+    pub fn approvals_scoped(
+        &self,
+        query: &ApprovalListQuery,
+        auth: Option<&CallerAuth>,
+    ) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        let Some(subtree) = self.caller_subtree(auth)? else {
+            return Ok(self.approvals(query));
+        };
+        let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+        if let Some(task_id) = query.task_id.as_deref() {
+            if !subtree.contains(task_id) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    "caller task can only read approvals of its own subtree",
+                ));
+            }
+        }
+        let records = self
+            .inner
+            .store
+            .approvals_filtered(query.task_id.as_deref(), query.status, 500)
+            .unwrap_or_else(|_| {
+                self.inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .approvals
+                    .values()
+                    .cloned()
+                    .collect()
+            });
+        let mut records: Vec<ApprovalRequestRecord> = records
+            .into_iter()
+            .filter(|record| subtree.contains(&record.task_id))
+            .filter(|record| {
+                query
+                    .task_id
+                    .as_ref()
+                    .is_none_or(|task_id| *task_id == record.task_id)
+            })
+            .filter(|record| query.status.is_none_or(|status| status == record.status))
+            .collect();
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        records.truncate(limit);
+        Ok(records)
+    }
+
+    pub fn approval_scoped(
+        &self,
+        approval_id: &str,
+        auth: Option<&CallerAuth>,
+    ) -> Result<ApprovalRequestRecord, AgentError> {
+        let Some(subtree) = self.caller_subtree(auth)? else {
+            return self.approval(approval_id);
+        };
+        let record = self.approval(approval_id)?;
+        if !subtree.contains(&record.task_id) {
+            return Err(error(
+                ErrorCode::PermissionDenied,
+                "caller task can only read approvals of its own subtree",
+            ));
+        }
+        Ok(record)
+    }
+
+    pub fn workspaces_scoped(&self, auth: Option<&CallerAuth>) -> Result<Value, AgentError> {
+        let Some(subtree) = self.caller_subtree(auth)? else {
+            return Ok(self.workspaces());
+        };
+        let mut value = self.workspaces();
+        if let Some(leases) = value["leases"].as_array_mut() {
+            leases.retain(|lease| {
+                lease["owner_task_id"]
+                    .as_str()
+                    .is_some_and(|id| subtree.contains(id))
+            });
+        }
+        if let Some(worktrees) = value["worktrees"].as_array_mut() {
+            worktrees.retain(|worktree| {
+                worktree["task_id"]
+                    .as_str()
+                    .is_some_and(|id| subtree.contains(id))
+            });
+        }
+        Ok(value)
+    }
+
+    pub fn sessions_scoped(
+        &self,
+        auth: Option<&CallerAuth>,
+    ) -> Result<Vec<SessionRecord>, AgentError> {
+        let Some(subtree) = self.caller_subtree(auth)? else {
+            return Ok(self.sessions());
+        };
+        let state = self.inner.state.lock().unwrap();
+        let caller_session = state
+            .tasks
+            .get(&auth.as_ref().expect("caller auth").task_id)
+            .map(|task| task.session_id.clone());
+        let allowed_sessions: HashSet<&str> = state
+            .tasks
+            .values()
+            .filter(|task| subtree.contains(&task.task_id))
+            .map(|task| task.session_id.as_str())
+            .collect();
+        let mut sessions: Vec<SessionRecord> = state
+            .sessions
+            .values()
+            .map(|session| session.record.clone())
+            .filter(|session| {
+                caller_session.as_deref() == Some(session.session_id.as_str())
+                    || allowed_sessions.contains(session.session_id.as_str())
+            })
+            .collect();
+        sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        Ok(sessions)
+    }
+}
+
+/// task_id 及其全部后代的集合（含自身）。
+fn subtree_ids(state: &State, task_id: &str) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    ids.insert(task_id.to_string());
+    loop {
+        let mut added = false;
+        for task in state.tasks.values() {
+            if !ids.contains(&task.task_id)
+                && task
+                    .parent_task_id
+                    .as_ref()
+                    .is_some_and(|parent| ids.contains(parent))
+            {
+                ids.insert(task.task_id.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    ids
 }
 
 /// 请求中携带的调用方凭据（由 IPC 层从受信任环境/参数解析后传入）。
@@ -407,12 +676,16 @@ impl AgentService {
         self.inner.registry.clone()
     }
 
-    /// 启动恢复：装载持久化状态，并把重启时仍未终态的任务降为 `interrupted`。
-    /// 不确定的旧状态不允许保留为 `running`，否则会留下僵死任务。
+    /// 启动恢复：只装载未终态任务与待对账任务，历史终态任务按需从 SQLite 读取，
+    /// 避免历史规模直接变成常驻内存。重启时仍未终态的任务降为 `interrupted`。
     fn load_persisted_state(&self) -> Result<(), AgentError> {
-        let (sessions, tasks) = self.inner.store.load()?;
+        let (sessions, tasks) = self.inner.store.load_unfinished()?;
         let mut state = self.inner.state.lock().unwrap();
-        for session in sessions {
+        state.sessions_from_store = true;
+        // 恢复只加载未终态任务；历史终态任务必须由 SQLite 按需合并到列表/查询。
+        state.evicted_tasks = true;
+        for mut session in sessions {
+            trim_session_memory(&mut session);
             state.sessions.insert(
                 session.session_id.clone(),
                 Session {
@@ -457,31 +730,68 @@ impl AgentService {
             state.tasks.insert(task.task_id.clone(), task);
         }
         // R1 恢复：未决审批过期、待执行控制输入失效、旧实例 Lease 标记 orphaned。
+        // 只保留仍需在内存中处理的记录，历史记录由数据库按需查询。
         for mut approval in self.inner.store.approvals().unwrap_or_default() {
             if approval.status.is_pending() {
                 approval.status = ApprovalStatus::Expired;
                 approval.decided_at = Some(now());
                 let _ = self.inner.store.save_approval(&approval);
+                state
+                    .approvals
+                    .insert(approval.approval_id.clone(), approval);
             }
-            state
-                .approvals
-                .insert(approval.approval_id.clone(), approval);
         }
-        for mut control in self.inner.store.controls().unwrap_or_default() {
+        for mut control in self.inner.store.active_controls().unwrap_or_default() {
             if matches!(control.status.as_str(), "queued" | "accepted") {
                 control.status = "expired".into();
                 control.updated_at = now();
                 let _ = self.inner.store.save_control(&control);
             }
-            state.controls.insert(control.control_id.clone(), control);
         }
-        for mut lease in self.inner.store.leases().unwrap_or_default() {
+        for mut lease in self.inner.store.active_leases().unwrap_or_default() {
             if lease.state == "active" {
                 lease.state = "orphaned".into();
                 let _ = self.inner.store.save_lease(&lease);
             }
+            // A crash after creating a lease but before the task row was
+            // committed leaves a lease whose owner cannot exist; release it
+            // instead of keeping it orphaned forever.
+            let owner_known = state.tasks.contains_key(&lease.owner_task_id)
+                || self
+                    .inner
+                    .store
+                    .task(&lease.owner_task_id)
+                    .ok()
+                    .flatten()
+                    .is_some();
+            if !owner_known {
+                lease.state = "released".into();
+                let _ = self.inner.store.save_lease(&lease);
+                continue;
+            }
             state.leases.insert(lease.lease_id.clone(), lease);
         }
+        // R-05 crash window: a SIGKILL between worktree creation and the
+        // transaction that inserts the task leaves a Gateway-managed worktree
+        // with no owning task. Only task-* directories inside data_dir/worktrees
+        // that are absent from every persisted/in-memory task are discarded.
+        if let Ok(history) = self.inner.store.worktree_tasks() {
+            let mut known: HashSet<PathBuf> = history
+                .iter()
+                .filter_map(|task| task.worktree_path.as_deref())
+                .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)))
+                .collect();
+            for task in state.tasks.values() {
+                if let Some(path) = task.worktree_path.as_deref() {
+                    known.insert(
+                        std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path)),
+                    );
+                }
+            }
+            cleanup_orphan_worktrees(&self.inner.data_dir, &known);
+        }
+        // Keep the memory index bounded after recovery.
+        prune_memory_caches(&mut state);
         bump(&self.inner);
         Ok(())
     }
@@ -578,8 +888,24 @@ impl AgentService {
                             .unwrap_or_else(|| error(ErrorCode::Adapter, "turn failed")),
                     ),
                 ),
-                TurnOutcome::Cancelled => (TaskState::Cancelled, recovered.error),
-                TurnOutcome::Interrupted => (TaskState::Interrupted, recovered.error),
+                TurnOutcome::Cancelled => (
+                    TaskState::Cancelled,
+                    recovered
+                        .error
+                        .filter(|error| error.code != ErrorCode::TaskCancelled),
+                ),
+                TurnOutcome::Interrupted => {
+                    if task.cancel_requested {
+                        (TaskState::Cancelled, None)
+                    } else {
+                        (
+                            TaskState::Interrupted,
+                            recovered
+                                .error
+                                .filter(|error| error.code != ErrorCode::TaskCancelled),
+                        )
+                    }
+                }
                 TurnOutcome::Unknown => (
                     TaskState::Interrupted,
                     Some(error(
@@ -927,6 +1253,7 @@ impl AgentService {
             (a, None) => a,
         };
         // ---- 工作区：当前目录或隔离 Git Worktree ----
+        let mut worktree_cleanup: Option<(PathBuf, PathBuf, String)> = None;
         let (cwd, workspace_mode, worktree_path, worktree_branch, base_commit, base_tree) =
             match request.workspace_mode {
                 WorkspaceMode::IsolatedWorktree => {
@@ -940,6 +1267,7 @@ impl AgentService {
                     let worktrees_dir = self.inner.data_dir.join("worktrees");
                     let (wt_path, branch, base) =
                         workspace::create_worktree(&repo, &worktrees_dir, &task_id)?;
+                    worktree_cleanup = Some((repo.clone(), wt_path.clone(), branch.clone()));
                     let base_tree = workspace::git_stdout(&wt_path, &["rev-parse", "HEAD^{tree}"])
                         .ok()
                         .map(|s| s.trim().to_string());
@@ -973,7 +1301,7 @@ impl AgentService {
         } else {
             "exclusive_write"
         };
-        let lease = self.acquire_lease(
+        let lease = match self.acquire_lease(
             &workspace_id,
             &cwd,
             lease_mode,
@@ -981,10 +1309,21 @@ impl AgentService {
             root_task_id.as_deref(),
             worktree_path.clone(),
             worktree_branch.clone(),
-        )?;
+        ) {
+            Ok(lease) => lease,
+            Err(error) => {
+                if let Some((repo, wt, branch)) = &worktree_cleanup {
+                    cleanup_failed_worktree(repo, wt, branch);
+                }
+                return Err(error);
+            }
+        };
         let session_id = id();
         if self.inner.state.lock().unwrap().rejects_work() {
             let _ = self.release_lease_by_id(&lease.lease_id);
+            if let Some((repo, wt, branch)) = &worktree_cleanup {
+                cleanup_failed_worktree(repo, wt, branch);
+            }
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         // 先落库再改内存：持久化失败时不能返回一个只在内存里存在的 Session。
@@ -1006,12 +1345,18 @@ impl AgentService {
         };
         if let Err(e) = self.inner.store.upsert_session(&session_record) {
             let _ = self.release_lease_by_id(&lease.lease_id);
+            if let Some((repo, wt, branch)) = &worktree_cleanup {
+                cleanup_failed_worktree(repo, wt, branch);
+            }
             return Err(e);
         }
         let mut state = self.inner.state.lock().unwrap();
         if state.rejects_work() {
             drop(state);
             let _ = self.release_lease_by_id(&lease.lease_id);
+            if let Some((repo, wt, branch)) = &worktree_cleanup {
+                cleanup_failed_worktree(repo, wt, branch);
+            }
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
         state.sessions.insert(
@@ -1033,7 +1378,7 @@ impl AgentService {
             reasoning_effort.as_deref(),
         );
         let caller_token = uuid::Uuid::new_v4().simple().to_string();
-        let submission = self.submit(
+        let submission = match self.submit(
             &mut state,
             session_id.clone(),
             request.prompt,
@@ -1064,7 +1409,21 @@ impl AgentService {
                 caller_token: Some(caller_token),
                 lease_id: Some(lease.lease_id.clone()),
             },
-        )?;
+        ) {
+            Ok(submission) => submission,
+            Err(error) => {
+                if let Some(lease) = state.leases.get_mut(&lease.lease_id) {
+                    lease.state = "released".into();
+                    let _ = self.inner.store.save_lease(lease);
+                }
+                state.sessions.remove(&session_id);
+                drop(state);
+                if let Some((repo, wt, branch)) = &worktree_cleanup {
+                    cleanup_failed_worktree(repo, wt, branch);
+                }
+                return Err(error);
+            }
+        };
         let created_task = state.tasks[&submission.task_id].clone();
         let _ = append_event_locked(
             &self.inner,
@@ -1148,10 +1507,44 @@ impl AgentService {
         if state.rejects_work() {
             return Err(error(ErrorCode::Closed, "service is shut down"));
         }
+        if !state.sessions.contains_key(&request.session_id) {
+            // 会话索引已被有界淘汰：按需从 SQLite 读回并重新放入内存。
+            let mut loaded = self
+                .inner
+                .store
+                .session(&request.session_id)?
+                .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))?;
+            trim_session_memory(&mut loaded);
+            state.sessions.insert(
+                loaded.session_id.clone(),
+                Session {
+                    record: loaded,
+                    adapter: None,
+                    cleanup_error: None,
+                },
+            );
+        }
         let session = state
             .sessions
             .get(&request.session_id)
             .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))?;
+        if let Some(caller) = &caller {
+            // 调用方 token 只能继续自己所属或自己子树任务拥有的 Session。
+            let ids = subtree_ids(&state, &caller.task_id);
+            let allowed = caller.session_id == request.session_id
+                || state.tasks.values().any(|task| {
+                    ids.contains(&task.task_id) && task.session_id == request.session_id
+                });
+            if !allowed {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    format!(
+                        "caller task {} can only continue sessions of its own task subtree",
+                        caller.task_id
+                    ),
+                ));
+            }
+        }
         if let Some(err) = &session.cleanup_error {
             return Err(err.clone());
         }
@@ -1454,28 +1847,60 @@ impl AgentService {
         if let Some(error) = state.persistence_errors.get(task_id) {
             return Err(error.clone());
         }
-        state
-            .tasks
-            .get(task_id)
-            .cloned()
+        if let Some(task) = state.tasks.get(task_id) {
+            return Ok(task.clone());
+        }
+        drop(state);
+        self.inner
+            .store
+            .task(task_id)?
             .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))
     }
     /// 任务列表。落库失败的任务仍按库里确认过的状态列出，错误换成落库错误。
+    /// 历史任务被移出内存后，从 SQLite 精简摘要合并，保持完整列表与统计。
     pub fn tasks(&self, query: &TaskQuery) -> TaskPage {
         let state = self.inner.state.lock().unwrap();
-        let summaries = state.tasks.values().map(|task| {
-            let agent = state
-                .sessions
-                .get(&task.session_id)
-                .map(|session| session.record.agent.as_str())
-                .unwrap_or_default();
-            let mut summary = TaskSummary::new(task, agent);
-            if let Some(error) = state.persistence_errors.get(&task.task_id) {
-                summary.error = Some(error.clone());
+        let memory_summaries: Vec<TaskSummary> = state
+            .tasks
+            .values()
+            .map(|task| {
+                let agent = state
+                    .sessions
+                    .get(&task.session_id)
+                    .map(|session| session.record.agent.as_str())
+                    .unwrap_or_default();
+                let mut summary = TaskSummary::new(task, agent);
+                if let Some(error) = state.persistence_errors.get(&task.task_id) {
+                    summary.error = Some(error.clone());
+                }
+                summary
+            })
+            .collect();
+        if !state.evicted_tasks {
+            return page_tasks(memory_summaries.into_iter(), query);
+        }
+        let memory_ids: HashSet<String> = memory_summaries
+            .iter()
+            .map(|summary| summary.task_id.clone())
+            .collect();
+        drop(state);
+        let mut merged: HashMap<String, TaskSummary> = HashMap::new();
+        match self.inner.store.task_summaries() {
+            Ok(stored) => {
+                for summary in stored {
+                    if !memory_ids.contains(&summary.task_id) {
+                        merged.insert(summary.task_id.clone(), summary);
+                    }
+                }
             }
-            summary
-        });
-        page_tasks(summaries, query)
+            Err(stored_error) => {
+                tracing::warn!(error = %stored_error.message, "could not read task history for list");
+            }
+        }
+        for summary in memory_summaries {
+            merged.insert(summary.task_id.clone(), summary);
+        }
+        page_tasks(merged.into_values(), query)
     }
     /// 当前未终态的任务 ID（服务生命周期决策用，不对外定义新状态）。
     pub fn running_task_ids(&self) -> Result<Vec<String>, AgentError> {
@@ -1486,23 +1911,50 @@ impl AgentService {
     /// 会话列表（按创建时间倒序，供 CLI `agent sessions list` 与 Desktop 使用）。
     pub fn sessions(&self) -> Vec<SessionRecord> {
         let state = self.inner.state.lock().unwrap();
+        let from_store = state.sessions_from_store;
         let mut sessions: Vec<SessionRecord> = state
             .sessions
             .values()
             .map(|session| session.record.clone())
             .collect();
+        drop(state);
+        if from_store {
+            let memory_ids: HashSet<String> = sessions
+                .iter()
+                .map(|session| session.session_id.clone())
+                .collect();
+            match self.inner.store.all_sessions() {
+                Ok(stored) => {
+                    for session in stored {
+                        if !memory_ids.contains(&session.session_id) {
+                            sessions.push(session);
+                        }
+                    }
+                }
+                Err(stored_error) => {
+                    tracing::warn!(error = %stored_error.message, "could not read session history");
+                }
+            }
+        }
         sessions.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         sessions
     }
 
     pub fn session(&self, session_id: &str) -> Result<SessionRecord, AgentError> {
-        self.inner
+        if let Some(session) = self
+            .inner
             .state
             .lock()
             .unwrap()
             .sessions
             .get(session_id)
             .map(|s| s.record.clone())
+        {
+            return Ok(session);
+        }
+        self.inner
+            .store
+            .session(session_id)?
             .ok_or_else(|| error(ErrorCode::SessionNotFound, "session not found"))
     }
 
@@ -1512,15 +1964,26 @@ impl AgentService {
         let mut rx = self.inner.changes.subscribe();
         let (initial_rev, initial_state, initial_seq) = {
             let state = self.inner.state.lock().unwrap();
-            if !state.tasks.contains_key(&request.task_id) {
-                return Err(error(ErrorCode::TaskNotFound, "task not found"));
+            if let Some(task) = state.tasks.get(&request.task_id) {
+                (
+                    *rx.borrow(),
+                    task.state,
+                    *state.event_seq.get(&request.task_id).unwrap_or(&0),
+                )
+            } else {
+                drop(state);
+                let record = self
+                    .inner
+                    .store
+                    .task(&request.task_id)?
+                    .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+                let seq = self
+                    .inner
+                    .store
+                    .max_event_seq(&request.task_id)
+                    .unwrap_or(0);
+                (*rx.borrow(), record.state, seq)
             }
-            let task = state.tasks[&request.task_id].clone();
-            (
-                *rx.borrow(),
-                task.state,
-                *state.event_seq.get(&request.task_id).unwrap_or(&0),
-            )
         };
         let mut last_seq = initial_seq;
         let mut changed = false;
@@ -1540,16 +2003,26 @@ impl AgentService {
         loop {
             let (state_now, task_now, seq_now) = {
                 let state = self.inner.state.lock().unwrap();
-                let task = state
-                    .tasks
-                    .get(&request.task_id)
-                    .cloned()
-                    .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
-                (
-                    task.state,
-                    task,
-                    *state.event_seq.get(&request.task_id).unwrap_or(&0),
-                )
+                if let Some(task) = state.tasks.get(&request.task_id) {
+                    (
+                        task.state,
+                        task.clone(),
+                        *state.event_seq.get(&request.task_id).unwrap_or(&0),
+                    )
+                } else {
+                    drop(state);
+                    let record = self
+                        .inner
+                        .store
+                        .task(&request.task_id)?
+                        .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+                    let seq = self
+                        .inner
+                        .store
+                        .max_event_seq(&request.task_id)
+                        .unwrap_or(0);
+                    (record.state, record, seq)
+                }
             };
             let rev_now = *rx.borrow();
             if rev_now != initial_rev {
@@ -1611,13 +2084,24 @@ impl AgentService {
             .clamp(1, MAX_EVENT_PAGE) as usize;
         let wait_ms = query.wait_ms.unwrap_or(0).min(MAX_EVENTS_WAIT_MS);
         let mut rx = self.inner.changes.subscribe();
-        let (terminal, _) = {
-            let state = self.inner.state.lock().unwrap();
-            let task = state
-                .tasks
-                .get(&query.task_id)
-                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
-            (task.state.is_terminal(), ())
+        let terminal = {
+            let in_memory = {
+                let state = self.inner.state.lock().unwrap();
+                state
+                    .tasks
+                    .get(&query.task_id)
+                    .map(|task| task.state.is_terminal())
+            };
+            match in_memory {
+                Some(terminal) => terminal,
+                None => self
+                    .inner
+                    .store
+                    .task(&query.task_id)?
+                    .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?
+                    .state
+                    .is_terminal(),
+            }
         };
         let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
         loop {
@@ -1633,10 +2117,11 @@ impl AgentService {
             let next_seq = events.last().map(|e| e.seq).unwrap_or(query.after_seq);
             let terminal_now = {
                 let state = self.inner.state.lock().unwrap();
-                state
-                    .tasks
-                    .get(&query.task_id)
-                    .is_some_and(|task| task.state.is_terminal())
+                match state.tasks.get(&query.task_id) {
+                    Some(task) => task.state.is_terminal(),
+                    // 已移出内存的只能是终态任务，事件流不会再增长。
+                    None => terminal,
+                }
             };
             if !events.is_empty() || terminal || terminal_now || wait_ms == 0 {
                 return Ok(EventsPage {
@@ -1698,11 +2183,18 @@ impl AgentService {
         }
         let interrupts = {
             let mut state = self.inner.state.lock().unwrap();
-            let root_task = state
-                .tasks
-                .get(task_id)
-                .cloned()
-                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+            let Some(root_task) = state.tasks.get(task_id).cloned() else {
+                drop(state);
+                let stored = self
+                    .inner
+                    .store
+                    .task(task_id)?
+                    .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+                if stored.state.is_terminal() {
+                    return Ok(stored);
+                }
+                return Err(error(ErrorCode::TaskNotFound, "task not found"));
+            };
             if root_task.state.is_terminal() {
                 return Ok(root_task);
             }
@@ -1896,15 +2388,28 @@ impl AgentService {
     }
 
     fn release_lease_by_id(&self, lease_id: &str) -> Result<(), AgentError> {
-        let snapshot = {
-            let mut state = self.inner.state.lock().unwrap();
-            let Some(lease) = state.leases.get_mut(lease_id) else {
+        let (previous, snapshot) = {
+            let state = self.inner.state.lock().unwrap();
+            let Some(lease) = state.leases.get(lease_id) else {
                 return Ok(());
             };
-            lease.state = "released".into();
-            lease.clone()
+            let mut next = lease.clone();
+            next.state = "released".into();
+            (lease.clone(), next)
         };
-        self.inner.store.save_lease(&snapshot)
+        if let Err(error) = self.inner.store.save_lease(&snapshot) {
+            // 持久化失败不能从内存消失，否则 DB 中 active/orphaned Lease 会
+            // 在重启后重新阻塞工作区，而当前服务却看不到它。
+            let mut state = self.inner.state.lock().unwrap();
+            if state.leases.contains_key(lease_id) {
+                state.leases.insert(lease_id.to_string(), previous);
+            }
+            return Err(error);
+        }
+        // Released leases stay in SQLite for history; only active/orphaned leases
+        // need to remain in the bounded memory index.
+        self.inner.state.lock().unwrap().leases.remove(lease_id);
+        Ok(())
     }
 
     // ------------------------------------------------------------ R1 运行中控制
@@ -2123,6 +2628,15 @@ impl AgentService {
     // ------------------------------------------------------------ R1 审批
 
     pub fn approvals(&self, query: &ApprovalListQuery) -> Vec<ApprovalRequestRecord> {
+        let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+        if let Ok(records) =
+            self.inner
+                .store
+                .approvals_filtered(query.task_id.as_deref(), query.status, limit)
+        {
+            return records;
+        }
+        // 存储不可用时退回内存中的近期记录。
         let state = self.inner.state.lock().unwrap();
         let mut records: Vec<ApprovalRequestRecord> = state
             .approvals
@@ -2137,11 +2651,14 @@ impl AgentService {
             .cloned()
             .collect();
         records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        records.truncate(query.limit.unwrap_or(100).clamp(1, 500) as usize);
+        records.truncate(limit);
         records
     }
 
     pub fn approval(&self, approval_id: &str) -> Result<ApprovalRequestRecord, AgentError> {
+        if let Ok(Some(record)) = self.inner.store.approval_by_id(approval_id) {
+            return Ok(record);
+        }
         self.inner
             .state
             .lock()
@@ -2264,20 +2781,135 @@ impl AgentService {
     // ------------------------------------------------------------ R1 Task Tree / Workspaces
 
     pub fn task_tree(&self, root_task_id: &str) -> Result<TaskTreeResponse, AgentError> {
+        self.task_tree_scoped(root_task_id, None)
+    }
+
+    pub fn task_tree_scoped(
+        &self,
+        root_task_id: &str,
+        auth: Option<&CallerAuth>,
+    ) -> Result<TaskTreeResponse, AgentError> {
+        let caller_scope = if let Some(auth) = auth {
+            let state = self.inner.state.lock().unwrap();
+            let caller = resolve_caller_state(&state, Some(auth))?
+                .expect("caller auth resolves to a context");
+            if !state.tasks.contains_key(root_task_id) {
+                return Err(error(ErrorCode::TaskNotFound, "task not found"));
+            }
+            if !caller_can_control(&state, &caller, root_task_id) {
+                return Err(error(
+                    ErrorCode::PermissionDenied,
+                    format!(
+                        "caller task {} can only read its own task or descendants",
+                        caller.task_id
+                    ),
+                ));
+            }
+            Some(subtree_ids(&state, root_task_id))
+        } else {
+            None
+        };
         let state = self.inner.state.lock().unwrap();
-        let task = state
-            .tasks
-            .get(root_task_id)
-            .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
-        let root = task
-            .root_task_id
-            .clone()
-            .unwrap_or_else(|| task.task_id.clone());
-        let root_task = state.tasks.get(&root).cloned();
+        let Some(root_task) = state.tasks.get(root_task_id).cloned() else {
+            drop(state);
+            // 历史根任务已被移出内存：从 SQLite 摘要重建树。
+            let root_record = self
+                .inner
+                .store
+                .task(root_task_id)?
+                .ok_or_else(|| error(ErrorCode::TaskNotFound, "task not found"))?;
+            let summaries = self.inner.store.task_summaries().unwrap_or_default();
+            let scoped_ids = caller_scope.as_ref().map(|_| {
+                let mut ids: HashSet<String> = HashSet::new();
+                ids.insert(root_task_id.to_string());
+                loop {
+                    let mut added = false;
+                    for summary in &summaries {
+                        if !ids.contains(&summary.task_id)
+                            && summary
+                                .parent_task_id
+                                .as_ref()
+                                .is_some_and(|parent| ids.contains(parent))
+                        {
+                            ids.insert(summary.task_id.clone());
+                            added = true;
+                        }
+                    }
+                    if !added {
+                        break;
+                    }
+                }
+                ids
+            });
+            let root = if scoped_ids.is_some() {
+                root_task_id.to_string()
+            } else {
+                root_record
+                    .root_task_id
+                    .clone()
+                    .unwrap_or_else(|| root_record.task_id.clone())
+            };
+            let mut tasks: Vec<TaskTreeNode> = summaries
+                .into_iter()
+                .filter(|summary| {
+                    scoped_ids.as_ref().map_or_else(
+                        || {
+                            summary.task_id == root
+                                || summary.root_task_id.as_deref() == Some(root.as_str())
+                        },
+                        |ids| ids.contains(&summary.task_id),
+                    )
+                })
+                .map(|summary| TaskTreeNode {
+                    task_id: summary.task_id,
+                    session_id: summary.session_id,
+                    parent_task_id: summary.parent_task_id,
+                    root_task_id: summary.root_task_id,
+                    delegation_depth: summary.delegation_depth,
+                    agent: summary.agent,
+                    state: summary.state,
+                    permission: summary.permission,
+                    workspace_id: summary.workspace_id,
+                    workspace_mode: summary.workspace_mode,
+                    worktree_path: summary.worktree_path,
+                    model: summary.model,
+                    prompt_preview: summary.prompt_preview,
+                    created_at: summary.created_at,
+                    started_at: summary.started_at,
+                    finished_at: summary.finished_at,
+                    error: summary.error,
+                })
+                .collect();
+            tasks.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+            let usage = BudgetUsage {
+                total_tasks: tasks.len() as u32,
+                active_tasks: tasks.iter().filter(|t| !t.state.is_terminal()).count() as u32,
+                max_depth_used: tasks.iter().map(|t| t.delegation_depth).max().unwrap_or(0),
+            };
+            return Ok(TaskTreeResponse {
+                root_task_id: root,
+                tasks,
+                budget: root_record.budget.clone(),
+                usage,
+            });
+        };
+        let root = if caller_scope.is_some() {
+            root_task_id.to_string()
+        } else {
+            root_task
+                .root_task_id
+                .clone()
+                .unwrap_or_else(|| root_task.task_id.clone())
+        };
         let mut tasks: Vec<TaskTreeNode> = state
             .tasks
             .values()
-            .filter(|t| t.task_id == root || t.root_task_id.as_deref() == Some(root.as_str()))
+            .filter(|t| {
+                caller_scope.as_ref().map_or_else(
+                    || t.task_id == root || t.root_task_id.as_deref() == Some(root.as_str()),
+                    |ids| ids.contains(&t.task_id),
+                )
+            })
             .map(|task| {
                 let agent = state
                     .sessions
@@ -2315,21 +2947,38 @@ impl AgentService {
         Ok(TaskTreeResponse {
             root_task_id: root,
             tasks,
-            budget: root_task.and_then(|t| t.budget.clone()),
+            budget: root_task.budget.clone(),
             usage,
         })
     }
 
     pub fn workspaces(&self) -> Value {
-        let state = self.inner.state.lock().unwrap();
-        let leases: Vec<WorkspaceLeaseRecord> = state
-            .leases
-            .values()
-            .filter(|lease| lease.state == "active" || lease.state == "orphaned")
-            .cloned()
-            .collect();
+        let (leases, mut tasks): (Vec<WorkspaceLeaseRecord>, Vec<TaskRecord>) = {
+            let state = self.inner.state.lock().unwrap();
+            let leases: Vec<WorkspaceLeaseRecord> = state
+                .leases
+                .values()
+                .filter(|lease| lease.state == "active" || lease.state == "orphaned")
+                .cloned()
+                .collect();
+            let tasks: Vec<TaskRecord> = state
+                .tasks
+                .values()
+                .filter(|task| task.worktree_path.is_some() && task.worktree_branch.is_some())
+                .cloned()
+                .collect();
+            (leases, tasks)
+        };
+        let memory_ids: HashSet<String> = tasks.iter().map(|task| task.task_id.clone()).collect();
+        if let Ok(stored) = self.inner.store.worktree_tasks() {
+            for task in stored {
+                if !memory_ids.contains(&task.task_id) {
+                    tasks.push(task);
+                }
+            }
+        }
         let mut worktrees = Vec::new();
-        for task in state.tasks.values() {
+        for task in tasks {
             if let (Some(path), Some(branch)) = (&task.worktree_path, &task.worktree_branch) {
                 let wt_path = PathBuf::from(path);
                 let exists = wt_path.is_dir();
@@ -2362,19 +3011,28 @@ impl AgentService {
     }
 
     pub async fn remove_worktree(&self, path: &str, discard: bool) -> Result<Value, AgentError> {
-        let task = {
+        let in_memory = {
             let state = self.inner.state.lock().unwrap();
             state
                 .tasks
                 .values()
                 .find(|t| t.worktree_path.as_deref() == Some(path))
                 .cloned()
+        };
+        let task = match in_memory {
+            Some(task) => task,
+            None => self
+                .inner
+                .store
+                .worktree_tasks()?
+                .into_iter()
+                .find(|task| task.worktree_path.as_deref() == Some(path))
                 .ok_or_else(|| {
                     error(
                         ErrorCode::NotFound,
                         "worktree path does not belong to a Gateway task",
                     )
-                })?
+                })?,
         };
         if !task.state.is_terminal() {
             return Err(error(
@@ -2515,6 +3173,19 @@ struct SubmitMeta {
     lease_id: Option<String>,
 }
 
+/// 创建 worktree 之后、任务真正落库之前的失败回滚：不留下无任务归属的
+/// worktree/分支（R-05）。清理失败只记录日志，原始错误仍如实返回。
+fn cleanup_failed_worktree(repo: &Path, worktree: &Path, branch: &str) {
+    if let Err(error) = workspace::remove_worktree(repo, worktree, branch, true) {
+        tracing::warn!(
+            worktree = %worktree.display(),
+            branch,
+            error = %error.message,
+            "failed to roll back worktree after task submission failure"
+        );
+    }
+}
+
 fn submit_internal(
     inner: &Arc<Inner>,
     state: &mut State,
@@ -2570,6 +3241,7 @@ fn submit_internal(
     let mut updated_session = session.record.clone();
     updated_session.active_task_id = Some(task_id.clone());
     updated_session.task_ids.push(task_id.clone());
+    trim_session_memory(&mut updated_session);
     inner.store.submit_task(&record, &updated_session)?;
     if let (Some(request_id), Some(fingerprint)) =
         (meta.request_id.as_deref(), meta.fingerprint.clone())
@@ -2582,16 +3254,34 @@ fn submit_internal(
             created_at: now(),
         };
         if let Err(error) = inner.store.save_request(&request) {
+            // Roll back both halves of the aborted submission: the session
+            // pointer and the task row inserted by submit_task. Otherwise a
+            // failed idempotency write leaves an orphan queued task pointing at
+            // an already-cleaned worktree (R-05).
+            if let Err(cleanup_error) = inner.store.delete_task(&task_id) {
+                tracing::warn!(
+                    task_id = %task_id,
+                    error = %cleanup_error.message,
+                    "failed to remove rolled-back task row after idempotency write failure"
+                );
+            }
             let mut rollback = updated_session.clone();
             rollback.active_task_id = session.record.active_task_id.clone();
             rollback.task_ids = session.record.task_ids.clone();
-            let _ = inner.store.upsert_session(&rollback);
+            if let Err(cleanup_error) = inner.store.upsert_session(&rollback) {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %cleanup_error.message,
+                    "failed to roll back session after idempotency write failure"
+                );
+            }
             return Err(error);
         }
     }
     let session = state.sessions.get_mut(&session_id).unwrap();
     session.record.active_task_id = Some(task_id.clone());
     session.record.task_ids.push(task_id.clone());
+    trim_session_memory(&mut session.record);
     state.tasks.insert(task_id.clone(), record);
     state.event_seq.insert(task_id.clone(), 0);
     state.event_count.insert(task_id.clone(), 0);
@@ -3223,6 +3913,249 @@ impl AgentProvider for StaticProvider {
     }
 }
 
+fn trim_session_memory(session: &mut SessionRecord) {
+    if session.task_ids.len() > MAX_SESSION_TASK_IDS_IN_MEMORY {
+        let start = session.task_ids.len() - MAX_SESSION_TASK_IDS_IN_MEMORY;
+        session.task_ids = session.task_ids[start..].to_vec();
+    }
+}
+
+fn task_recency(task: &TaskRecord) -> String {
+    task.finished_at
+        .clone()
+        .or_else(|| task.started_at.clone())
+        .unwrap_or_else(|| task.created_at.clone())
+}
+
+fn remove_task_from_memory(state: &mut State, task_id: &str) {
+    state.tasks.remove(task_id);
+    state.event_seq.remove(task_id);
+    state.event_count.remove(task_id);
+    state.events_truncated.remove(task_id);
+    state.caller_tokens.remove(task_id);
+    state.baselines.remove(task_id);
+    state.task_grants.remove(task_id);
+    state.adapter_turns.remove(task_id);
+    state.initializing.remove(task_id);
+    state.persistence_errors.remove(task_id);
+    state
+        .approvals
+        .retain(|_, approval| approval.task_id != task_id);
+    state
+        .controls
+        .retain(|_, control| control.task_id != task_id);
+    state
+        .leases
+        .retain(|_, lease| lease.owner_task_id != task_id || lease.state == "active");
+}
+
+/// 有界内存缓存：保留活跃任务及其祖先/同树任务与近期终态任务组，淘汰最老的
+/// 已终态任务组、无任务引用的旧会话、已释放 Lease 与已决审批。历史数据仍在
+/// SQLite 中，按需读取接口保持完整。
+/// 清理 Gateway 管理目录内没有任务归属的孤立 worktree/分支（崩溃恢复）。
+/// 返回清理数量。仅处理 `data_dir/worktrees/task-*` 下的真实目录；任何
+/// 无法确认仓库、分支或路径边界的条目都保留并记录日志。
+fn cleanup_orphan_worktrees(data_dir: &Path, known: &HashSet<PathBuf>) -> usize {
+    let worktrees_dir = data_dir.join("worktrees");
+    let Ok(entries) = std::fs::read_dir(&worktrees_dir) else {
+        return 0;
+    };
+    let Ok(root_canon) = std::fs::canonicalize(&worktrees_dir) else {
+        return 0;
+    };
+    let mut cleaned = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("task-") {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let Ok(path_canon) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if !path_canon.starts_with(&root_canon) || known.contains(&path_canon) {
+            continue;
+        }
+        // Locate the owning repository from the worktree's git common dir
+        // instead of guessing from directory names.
+        let Ok(common) = workspace::git_stdout(&path_canon, &["rev-parse", "--git-common-dir"])
+        else {
+            continue;
+        };
+        let common = common.trim();
+        if common.is_empty() {
+            continue;
+        }
+        let common_path = if Path::new(common).is_absolute() {
+            PathBuf::from(common)
+        } else {
+            path_canon.join(common)
+        };
+        let Ok(common_canon) = std::fs::canonicalize(&common_path) else {
+            continue;
+        };
+        let Some(repo) = common_canon.parent() else {
+            continue;
+        };
+        let branch = workspace::git_stdout(&path_canon, &["symbolic-ref", "--short", "HEAD"])
+            .map(|value| value.trim().to_string())
+            .unwrap_or_default();
+        match workspace::remove_worktree(repo, &path_canon, &branch, true) {
+            Ok(()) => {
+                cleaned += 1;
+                tracing::warn!(
+                    worktree = %path_canon.display(),
+                    branch = %branch,
+                    "removed orphan Gateway worktree left by an interrupted submission"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    worktree = %path_canon.display(),
+                    branch = %branch,
+                    error = %error.message,
+                    "failed to remove orphan Gateway worktree"
+                );
+            }
+        }
+    }
+    cleaned
+}
+
+fn prune_memory_caches(state: &mut State) {
+    let mut active_roots: HashSet<String> = HashSet::new();
+    let mut protected: HashSet<String> = state.pending_reconcile.iter().cloned().collect();
+    // A terminal root with a queued follow-up control still needs its task
+    // metadata in memory so maybe_schedule_followup can launch the next run.
+    for control in state
+        .controls
+        .values()
+        .filter(|control| matches!(control.status.as_str(), "queued" | "accepted"))
+    {
+        if let Some(task) = state.tasks.get(&control.task_id) {
+            protected.insert(task.task_id.clone());
+            let root = task
+                .root_task_id
+                .clone()
+                .unwrap_or_else(|| task.task_id.clone());
+            active_roots.insert(root);
+        }
+    }
+    for task in state.tasks.values() {
+        if task.state.is_terminal() {
+            continue;
+        }
+        protected.insert(task.task_id.clone());
+        let root = task
+            .root_task_id
+            .clone()
+            .unwrap_or_else(|| task.task_id.clone());
+        active_roots.insert(root);
+        let mut cursor = task.parent_task_id.clone();
+        let mut guard = 0usize;
+        while let Some(parent) = cursor {
+            guard += 1;
+            if guard > 64 || !protected.insert(parent.clone()) {
+                break;
+            }
+            cursor = state
+                .tasks
+                .get(&parent)
+                .and_then(|parent| parent.parent_task_id.clone());
+        }
+    }
+    let mut groups: HashMap<String, Vec<String>> = HashMap::new();
+    let mut group_time: HashMap<String, String> = HashMap::new();
+    for task in state.tasks.values() {
+        if !task.state.is_terminal() || protected.contains(&task.task_id) {
+            continue;
+        }
+        let root = task
+            .root_task_id
+            .clone()
+            .unwrap_or_else(|| task.task_id.clone());
+        if active_roots.contains(&root) {
+            continue;
+        }
+        groups
+            .entry(root.clone())
+            .or_default()
+            .push(task.task_id.clone());
+        let time = task_recency(task);
+        group_time
+            .entry(root)
+            .and_modify(|latest| {
+                if time > *latest {
+                    *latest = time.clone();
+                }
+            })
+            .or_insert(time);
+    }
+    let mut ordered: Vec<(String, String)> = group_time.into_iter().collect();
+    ordered.sort_by(|a, b| a.1.cmp(&b.1));
+    let mut terminal_count = state
+        .tasks
+        .values()
+        .filter(|task| task.state.is_terminal())
+        .count();
+    for (root, _) in ordered {
+        if terminal_count <= MAX_TERMINAL_TASKS_IN_MEMORY {
+            break;
+        }
+        if let Some(ids) = groups.remove(&root) {
+            let removed = ids.len();
+            for id in ids {
+                remove_task_from_memory(state, &id);
+            }
+            terminal_count = terminal_count.saturating_sub(removed);
+            state.evicted_tasks = true;
+        }
+    }
+    // 旧会话：没有内存任务引用且没有活跃任务时按创建时间淘汰。
+    let referenced: HashSet<String> = state
+        .tasks
+        .values()
+        .map(|task| task.session_id.clone())
+        .collect();
+    if state.sessions.len() > MAX_SESSIONS_IN_MEMORY {
+        let mut evictable: Vec<(String, String)> = state
+            .sessions
+            .iter()
+            .filter(|(id, session)| {
+                !referenced.contains(*id) && session.record.active_task_id.is_none()
+            })
+            .map(|(id, session)| (session.record.created_at.clone(), id.clone()))
+            .collect();
+        evictable.sort();
+        let mut total = state.sessions.len();
+        let mut index = 0usize;
+        while total > MAX_SESSIONS_IN_MEMORY && index < evictable.len() {
+            let (_, session_id) = &evictable[index];
+            index += 1;
+            if state.sessions.remove(session_id).is_some() {
+                total -= 1;
+                state.sessions_from_store = true;
+            }
+        }
+    }
+    // 已终态任务的审批归属任务仍在时保留近期已决审批；任务被淘汰时已一并移除。
+    state
+        .approvals
+        .retain(|_, approval| state.tasks.contains_key(&approval.task_id));
+    state.controls.retain(|_, control| {
+        state.tasks.contains_key(&control.task_id)
+            || matches!(control.status.as_str(), "queued" | "accepted")
+    });
+    state.leases.retain(|_, lease| lease.state != "released");
+}
+
 fn unfinished(state: &State) -> Vec<String> {
     state
         .tasks
@@ -3360,6 +4293,9 @@ fn finish(
                 let baseline = state.baselines.remove(task_id);
                 let report = match baseline {
                     Some(baseline) => Some(workspace::compute_changes(&baseline, &cwd)),
+                    // 任务从未开始（如排队中被取消）：没有任务产生的修改，不能拿
+                    // base commit 去猜，否则会把工作区原有未提交修改算成该任务产出。
+                    None if record.started_at.is_none() => None,
                     None => {
                         // 重启后基线哈希不可用：以 base commit 为基准差分，并明确标注。
                         record.base_commit.as_ref().map(|base| {
@@ -3368,6 +4304,7 @@ fn finish(
                                 identity,
                                 git_dirty: Default::default(),
                                 git_untracked: Default::default(),
+                                untracked_baseline: Default::default(),
                                 file_snapshot: Default::default(),
                                 snapshot_note: None,
                             };
@@ -3512,6 +4449,7 @@ fn finish(
         terminal_event_kind(final_state),
         payload,
     );
+    prune_memory_caches(state);
     bump(inner);
     Ok(())
 }
@@ -3753,12 +4691,31 @@ async fn worker(weak: Weak<Inner>, task_id: String) {
             }
         }
         with_state(&weak, |inner, state| {
-            let status = if err.code == ErrorCode::ProcessExited {
+            let requested = state
+                .tasks
+                .get(&task_id)
+                .is_some_and(|task| task.cancel_requested);
+            let status = if err.code == ErrorCode::TaskCancelled
+                || (err.code == ErrorCode::ProcessExited && requested)
+            {
+                TaskState::Cancelled
+            } else if err.code == ErrorCode::ProcessExited {
                 TaskState::Interrupted
             } else {
                 TaskState::Failed
             };
-            if let Err(e) = finish(inner, state, &task_id, status, None, Some(err)) {
+            // 取消请求导致的进程退出/终止是预期清理，不覆盖取消本身；
+            // 其他错误即使发生在取消请求之后也保留为真实失败。
+            let err = if status == TaskState::Cancelled
+                && matches!(
+                    err.code,
+                    ErrorCode::ProcessExited | ErrorCode::TaskCancelled
+                ) {
+                None
+            } else {
+                Some(err)
+            };
+            if let Err(e) = finish(inner, state, &task_id, status, None, err) {
                 tracing::error!(task = %task_id, error = %e, "agent task terminal state could not be persisted");
             }
         });
@@ -4007,19 +4964,25 @@ async fn execute(
                                 .unwrap_or_else(|| error(ErrorCode::Adapter, "turn failed")),
                         ),
                     ),
-                    TurnOutcome::Cancelled => (TaskState::Cancelled, adapter_error),
+                    TurnOutcome::Cancelled => (
+                        TaskState::Cancelled,
+                        adapter_error.filter(|error| error.code != ErrorCode::TaskCancelled),
+                    ),
                     TurnOutcome::Interrupted => {
                         let requested =
                             with_state(weak, |_, state| state.tasks[task_id].cancel_requested)
                                 .unwrap_or(false);
-                        (
-                            if requested {
-                                TaskState::Cancelled
-                            } else {
-                                TaskState::Interrupted
-                            },
-                            adapter_error,
-                        )
+                        if requested {
+                            // 用户/上级取消导致的预期终止不携带误导性的 Adapter 错误；
+                            // 真正的失败走 TurnOutcome::Failed，仍保留错误。
+                            (TaskState::Cancelled, None)
+                        } else {
+                            (
+                                TaskState::Interrupted,
+                                adapter_error
+                                    .filter(|error| error.code != ErrorCode::TaskCancelled),
+                            )
+                        }
                     }
                     TurnOutcome::Unknown => (
                         TaskState::Failed,
@@ -4096,13 +5059,21 @@ mod tests {
             })
         }
         fn finish(&self, outcome: TurnOutcome, answer: Option<&str>) {
+            self.finish_with(outcome, answer, None);
+        }
+        fn finish_with(
+            &self,
+            outcome: TurnOutcome,
+            answer: Option<&str>,
+            error: Option<AgentError>,
+        ) {
             self.tx
                 .send(AdapterEvent::TurnFinished {
                     thread_id: "thread".into(),
                     turn_id: "turn".into(),
                     outcome,
                     final_answer: answer.map(str::to_owned),
-                    error: None,
+                    error,
                 })
                 .unwrap();
         }
@@ -4441,6 +5412,85 @@ mod tests {
         );
         s.shutdown().await.unwrap();
     }
+
+    #[tokio::test]
+    async fn cancelled_task_hides_adapter_shutdown_error_but_keeps_real_failures() {
+        // 预期取消终止：即使适配器报告了 interrupted + adapter 错误（进程被取消
+        // 请求终止），终态是 cancelled 且不携带误导性错误。
+        let (s, f) = setup();
+        let a = s.run(request()).unwrap();
+        running(&s, &a.task_id).await;
+        s.cancel(&a.task_id).await.unwrap();
+        f.adapters.lock().unwrap()[0].finish_with(
+            TurnOutcome::Interrupted,
+            None,
+            Some(error(ErrorCode::Adapter, "process terminated by cancel")),
+        );
+        let done = terminal(&s, &a.task_id).await;
+        assert_eq!(done.state, TaskState::Cancelled);
+        assert!(
+            done.error.is_none(),
+            "cancel must not surface an adapter error"
+        );
+        s.shutdown().await.unwrap();
+
+        // 取消请求后适配器仍报告真实失败：错误必须保留，不能被取消掩盖。
+        let (s, f) = setup();
+        let a = s.run(request()).unwrap();
+        running(&s, &a.task_id).await;
+        s.cancel(&a.task_id).await.unwrap();
+        f.adapters.lock().unwrap()[0].finish_with(
+            TurnOutcome::Failed,
+            None,
+            Some(error(ErrorCode::AuthRequired, "login expired")),
+        );
+        let done = terminal(&s, &a.task_id).await;
+        assert_eq!(done.state, TaskState::Failed);
+        assert_eq!(done.error.unwrap().code, ErrorCode::AuthRequired);
+        s.shutdown().await.unwrap();
+
+        // 取消请求后进程退出（预期清理）：终态 cancelled，无错误。
+        let (s, f) = setup();
+        let a = s.run(request()).unwrap();
+        running(&s, &a.task_id).await;
+        s.cancel(&a.task_id).await.unwrap();
+        *f.adapters.lock().unwrap()[0].next_error.lock().unwrap() =
+            Some(error(ErrorCode::ProcessExited, "killed by cancel"));
+        f.adapters.lock().unwrap()[0]
+            .tx
+            .send(AdapterEvent::Progress {
+                thread_id: "thread".into(),
+                turn_id: "turn".into(),
+                kind: "ping".into(),
+                message: "wake".into(),
+            })
+            .unwrap();
+        let done = terminal(&s, &a.task_id).await;
+        assert_eq!(done.state, TaskState::Cancelled);
+        assert!(done.error.is_none());
+        s.shutdown().await.unwrap();
+
+        // 取消请求后出现真实适配器错误（非进程退出）：保留 failed + 原始错误。
+        let (s, f) = setup();
+        let a = s.run(request()).unwrap();
+        running(&s, &a.task_id).await;
+        s.cancel(&a.task_id).await.unwrap();
+        *f.adapters.lock().unwrap()[0].next_error.lock().unwrap() =
+            Some(error(ErrorCode::OutputInvalid, "output overflow"));
+        f.adapters.lock().unwrap()[0]
+            .tx
+            .send(AdapterEvent::Progress {
+                thread_id: "thread".into(),
+                turn_id: "turn".into(),
+                kind: "ping".into(),
+                message: "wake".into(),
+            })
+            .unwrap();
+        let done = terminal(&s, &a.task_id).await;
+        assert_eq!(done.state, TaskState::Failed);
+        assert_eq!(done.error.unwrap().code, ErrorCode::OutputInvalid);
+        s.shutdown().await.unwrap();
+    }
     #[tokio::test]
     async fn queued_cancel_does_not_start_process() {
         let (s, f) = setup();
@@ -4449,6 +5499,58 @@ mod tests {
             s.cancel(&a.task_id).await.unwrap().state,
             TaskState::Cancelled
         );
+        tokio::task::yield_now().await;
+        assert!(f.adapters.lock().unwrap().is_empty());
+        s.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn queued_cancel_does_not_attribute_preexisting_workspace_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "user.email", "test@example.invalid"]);
+        std::fs::write(dir.path().join("base.txt"), "base\n").unwrap();
+        run_git(&["add", "base.txt"]);
+        run_git(&["commit", "-qm", "init"]);
+        // 任务开始前工作区已有未提交修改；排队取消不得把它算成任务产出。
+        std::fs::write(dir.path().join("dirty.txt"), "pre-existing\n").unwrap();
+        let (s, f) = setup();
+        let a = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "audit".into(),
+                permission: PermissionMode::WorkspaceWrite,
+                timeout_secs: None,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            s.cancel(&a.task_id).await.unwrap().state,
+            TaskState::Cancelled
+        );
+        let done = terminal(&s, &a.task_id).await;
+        assert_eq!(done.state, TaskState::Cancelled);
+        let files = done
+            .changes
+            .as_ref()
+            .map(|report| report.files.clone())
+            .unwrap_or_default();
+        assert!(files.is_empty(), "unexpected changes: {files:?}");
+        assert!(done
+            .changes
+            .as_ref()
+            .and_then(|report| report.note.as_deref())
+            .is_none_or(|note| !note.contains("service restart")));
         tokio::task::yield_now().await;
         assert!(f.adapters.lock().unwrap().is_empty());
         s.shutdown().await.unwrap();
@@ -4853,6 +5955,66 @@ mod tests {
         assert_eq!(task.final_answer.as_deref(), Some(answer.as_str()));
         assert!(!task.thread_id.unwrap().is_empty());
         assert!(reopened.status(&task_id).unwrap().finished_at.is_some());
+        // Restarted service loads only unfinished tasks into memory, but the
+        // historical terminal task must still appear in task lists and wait.
+        let direct = reopened.inner.store.task_summaries();
+        assert!(direct.is_ok(), "task_summaries failed: {:?}", direct.err());
+        assert!(
+            direct
+                .unwrap()
+                .iter()
+                .any(|summary| summary.task_id == task_id),
+            "task_summaries missing historical task"
+        );
+        let page = reopened.tasks(&TaskQuery::default());
+        assert!(
+            page.tasks.iter().any(|summary| summary.task_id == task_id),
+            "historical task missing after restart: {page:?}"
+        );
+        let waited = reopened
+            .wait(WaitRequest {
+                task_id: task_id.clone(),
+                wait_secs: Some(0),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(waited.state, TaskState::Completed);
+        assert!(waited.terminal);
+    }
+
+    #[tokio::test]
+    async fn legacy_null_permission_and_workspace_mode_rows_stay_queryable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = sqlite_store(dir.path());
+        let session = persisted_session("s-null");
+        store.upsert_session(&session).unwrap();
+        store
+            .insert_task(&persisted_task("t-null", "s-null", TaskState::Completed))
+            .unwrap();
+        drop(store);
+        let conn = rusqlite::Connection::open(dir.path().join("agentgate.db")).unwrap();
+        conn.execute(
+            "UPDATE agent_tasks SET permission = NULL, workspace_mode = NULL WHERE task_id = 't-null'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let reopened = AgentService::with_store(
+            vec![Arc::new(Factory {
+                adapters: Mutex::new(vec![]),
+            })],
+            sqlite_store(dir.path()),
+        )
+        .unwrap();
+        let page = reopened.tasks(&TaskQuery::default());
+        let row = page
+            .tasks
+            .iter()
+            .find(|summary| summary.task_id == "t-null")
+            .expect("legacy NULL row must remain queryable");
+        assert_eq!(row.permission, PermissionMode::ReadOnly);
+        assert_eq!(row.workspace_mode, WorkspaceMode::Current);
     }
 
     #[tokio::test]
@@ -5082,6 +6244,7 @@ mod tests {
     async fn reconciliation_write_failure_does_not_report_completed() {
         let store = Arc::new(FailingStore {
             inner: MemoryStore::default(),
+            fail_submit: false.into(),
         });
         store.upsert_session(&persisted_session("s1")).unwrap();
         store
@@ -5204,6 +6367,7 @@ mod tests {
 
     struct FailingStore {
         inner: MemoryStore,
+        fail_submit: std::sync::atomic::AtomicBool,
     }
     impl TaskStore for FailingStore {
         fn upsert_session(&self, s: &SessionRecord) -> Result<(), AgentError> {
@@ -5213,6 +6377,9 @@ mod tests {
             self.inner.insert_task(t)
         }
         fn submit_task(&self, t: &TaskRecord, s: &SessionRecord) -> Result<(), AgentError> {
+            if self.fail_submit.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(error(ErrorCode::Storage, "disk full on submit"));
+            }
             self.inner.submit_task(t, s)
         }
         fn update_task(&self, t: &TaskRecord) -> Result<(), AgentError> {
@@ -5236,12 +6403,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn failed_submit_rolls_back_created_worktree_and_branch() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).success());
+        assert!(git(&["config", "user.email", "t@example.com"]).success());
+        assert!(git(&["config", "user.name", "t"]).success());
+        std::fs::write(repo.path().join("a.txt"), "one\n").unwrap();
+        assert!(git(&["add", "."]).success());
+        assert!(git(&["commit", "-qm", "init"]).success());
+
+        let factory = Arc::new(Factory {
+            adapters: Mutex::new(vec![]),
+        });
+        let store: Arc<dyn TaskStore> = Arc::new(FailingStore {
+            inner: MemoryStore::default(),
+            fail_submit: true.into(),
+        });
+        let service = AgentService::with_store(vec![factory], store).unwrap();
+        let err = service
+            .run(RunRequest {
+                workspace_mode: WorkspaceMode::IsolatedWorktree,
+                ..write_request(repo.path())
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Storage, "{}", err.message);
+
+        // 失败提交不能留下无任务归属的 worktree 或分支。
+        let list = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&list.stdout);
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("worktree "))
+                .count(),
+            1,
+            "orphan worktree left behind: {text}"
+        );
+        let branches = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["branch", "--list"])
+            .output()
+            .unwrap();
+        let branches = String::from_utf8_lossy(&branches.stdout);
+        assert!(!branches.contains("muxlayer/r1-"), "{branches}");
+        // Lease 也被释放，不会阻塞同工作区的后续写任务。
+        let running = service.workspaces();
+        assert!(running["leases"].as_array().unwrap().is_empty());
+        service.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn terminal_history_is_evicted_from_memory_but_stays_queryable() {
+        let (s, factory) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let mut first_task = String::new();
+        let mut first_session = String::new();
+        for index in 0..230 {
+            let submission = s
+                .run(RunRequest {
+                    cwd: dir.path().to_path_buf(),
+                    ..request()
+                })
+                .unwrap();
+            if index == 0 {
+                first_task = submission.task_id.clone();
+                first_session = submission.session_id.clone();
+            }
+            running(&s, &submission.task_id).await;
+            let fake = factory.adapters.lock().unwrap().last().cloned().unwrap();
+            fake.finish(TurnOutcome::Completed, Some("done"));
+            let done = terminal(&s, &submission.task_id).await;
+            assert_eq!(done.state, TaskState::Completed);
+        }
+        {
+            let state = s.inner.state.lock().unwrap();
+            assert!(state.evicted_tasks, "old terminal tasks should be evicted");
+            assert!(
+                state.tasks.len() <= MAX_TERMINAL_TASKS_IN_MEMORY + 16,
+                "in-memory tasks must stay bounded, got {}",
+                state.tasks.len()
+            );
+            assert!(
+                state.sessions.len() <= MAX_TERMINAL_TASKS_IN_MEMORY + 16,
+                "in-memory sessions must stay bounded, got {}",
+                state.sessions.len()
+            );
+            assert!(state.event_seq.len() <= MAX_TERMINAL_TASKS_IN_MEMORY + 16);
+            assert!(state.leases.is_empty());
+            assert!(state.controls.is_empty());
+        }
+        // History remains available from the durable store.
+        let page = s.tasks(&TaskQuery {
+            limit: Some(200),
+            ..Default::default()
+        });
+        assert_eq!(page.total, 230);
+        let old = s.status(&first_task).unwrap();
+        assert_eq!(old.state, TaskState::Completed);
+        assert!(s.session(&first_session).is_ok());
+        assert!(!s.sessions().is_empty());
+        let tree = s.task_tree(&first_task).unwrap();
+        assert_eq!(tree.tasks.len(), 1);
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_result_that_cannot_be_persisted_is_never_reported_completed() {
         let factory = Arc::new(Factory {
             adapters: Mutex::new(vec![]),
         });
         let store: Arc<dyn TaskStore> = Arc::new(FailingStore {
             inner: MemoryStore::default(),
+            fail_submit: false.into(),
         });
         let s = AgentService::with_store(vec![factory.clone()], store.clone()).unwrap();
         let a = s.run(request()).unwrap();
@@ -5438,6 +6724,154 @@ mod tests {
         let _ = terminal(&s, &child.task_id).await;
         f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("parent done"));
         let _ = terminal(&s, &parent.task_id).await;
+        s.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn caller_token_reads_are_limited_to_its_own_subtree() {
+        let (s, f) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let parent = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "coordinate".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &parent.task_id).await;
+        let parent_token = "parent-token".to_string();
+        s.inner
+            .state
+            .lock()
+            .unwrap()
+            .caller_tokens
+            .insert(parent.task_id.clone(), parent_token.clone());
+        let child = s
+            .run_with_caller(
+                RunRequest {
+                    agent: "test".into(),
+                    cwd: dir.path().to_path_buf(),
+                    prompt: "child".into(),
+                    ..Default::default()
+                },
+                Some(CallerAuth {
+                    task_id: parent.task_id.clone(),
+                    token: parent_token,
+                }),
+            )
+            .unwrap();
+        running(&s, &child.task_id).await;
+        let unrelated = s
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_path_buf(),
+                prompt: "other".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        running(&s, &unrelated.task_id).await;
+
+        let child_token = s
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .caller_tokens
+            .get(&child.task_id)
+            .cloned()
+            .expect("child task should have a scoped token");
+        let auth = CallerAuth {
+            task_id: child.task_id.clone(),
+            token: child_token,
+        };
+        // Own task is readable; parent and unrelated tasks are not.
+        s.authorize_task_read(Some(&auth), &child.task_id).unwrap();
+        assert_eq!(
+            s.authorize_task_read(Some(&auth), &parent.task_id)
+                .unwrap_err()
+                .code,
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            s.authorize_task_read(Some(&auth), &unrelated.task_id)
+                .unwrap_err()
+                .code,
+            ErrorCode::PermissionDenied
+        );
+        // Task list, events, results and sessions stay within the subtree.
+        let page = s.tasks_scoped(&TaskQuery::default(), Some(&auth)).unwrap();
+        assert_eq!(page.tasks.len(), 1);
+        assert_eq!(page.tasks[0].task_id, child.task_id);
+        let approvals = s
+            .approvals_scoped(&ApprovalListQuery::default(), Some(&auth))
+            .unwrap();
+        assert!(approvals.is_empty());
+        s.authorize_session_read(Some(&auth), &child.session_id)
+            .unwrap();
+        assert_eq!(
+            s.authorize_session_read(Some(&auth), &parent.session_id)
+                .unwrap_err()
+                .code,
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            s.continue_with_caller(
+                ContinueRequest {
+                    session_id: parent.session_id.clone(),
+                    prompt: "hijack".into(),
+                    ..Default::default()
+                },
+                Some(auth.clone()),
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::PermissionDenied
+        );
+        let sessions = s.sessions_scoped(Some(&auth)).unwrap();
+        assert_eq!(
+            sessions
+                .iter()
+                .map(|session| session.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![child.session_id.as_str()]
+        );
+        // Task tree must not expand from the caller's task to the parent root
+        // or siblings; the caller only sees its own subtree.
+        let tree = s.task_tree_scoped(&child.task_id, Some(&auth)).unwrap();
+        assert_eq!(
+            tree.tasks
+                .iter()
+                .map(|node| node.task_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![child.task_id.as_str()]
+        );
+        assert!(tree
+            .tasks
+            .iter()
+            .all(|node| node.task_id != parent.task_id && node.task_id != unrelated.task_id));
+        assert_eq!(
+            s.task_tree_scoped(&parent.task_id, Some(&auth))
+                .unwrap_err()
+                .code,
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(
+            s.task_tree_scoped(&child.task_id, None)
+                .unwrap()
+                .tasks
+                .iter()
+                .map(|node| node.task_id.clone())
+                .collect::<HashSet<_>>(),
+            HashSet::from([parent.task_id.clone(), child.task_id.clone()])
+        );
+
+        f.adapters.lock().unwrap()[0].finish(TurnOutcome::Completed, Some("parent done"));
+        let _ = terminal(&s, &parent.task_id).await;
+        f.adapters.lock().unwrap()[1].finish(TurnOutcome::Completed, Some("child done"));
+        let _ = terminal(&s, &child.task_id).await;
+        f.adapters.lock().unwrap()[2].finish(TurnOutcome::Completed, Some("other done"));
+        let _ = terminal(&s, &unrelated.task_id).await;
         s.shutdown().await.unwrap();
     }
 
@@ -5668,5 +7102,181 @@ mod tests {
         );
         s.cancel(&same.task_id).await.unwrap();
         s.shutdown().await.unwrap();
+    }
+
+    struct FailingRequestStore {
+        inner: Arc<MemoryStore>,
+    }
+    impl TaskStore for FailingRequestStore {
+        fn upsert_session(&self, s: &SessionRecord) -> Result<(), AgentError> {
+            self.inner.upsert_session(s)
+        }
+        fn insert_task(&self, t: &TaskRecord) -> Result<(), AgentError> {
+            self.inner.insert_task(t)
+        }
+        fn submit_task(&self, t: &TaskRecord, s: &SessionRecord) -> Result<(), AgentError> {
+            self.inner.submit_task(t, s)
+        }
+        fn delete_task(&self, task_id: &str) -> Result<(), AgentError> {
+            self.inner.delete_task(task_id)
+        }
+        fn update_task(&self, t: &TaskRecord) -> Result<(), AgentError> {
+            self.inner.update_task(t)
+        }
+        fn finish_task(&self, t: &TaskRecord, s: &SessionRecord) -> Result<(), AgentError> {
+            self.inner.finish_task(t, s)
+        }
+        fn task(&self, id: &str) -> Result<Option<TaskRecord>, AgentError> {
+            self.inner.task(id)
+        }
+        fn session(&self, id: &str) -> Result<Option<SessionRecord>, AgentError> {
+            self.inner.session(id)
+        }
+        fn load(&self) -> Result<(Vec<SessionRecord>, Vec<TaskRecord>), AgentError> {
+            self.inner.load()
+        }
+        fn save_request(&self, _record: &RequestRecord) -> Result<(), AgentError> {
+            Err(error(ErrorCode::Storage, "disk full on idempotency write"))
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_idempotency_write_rolls_back_the_task_and_session_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = MemoryStore::new();
+        let store: Arc<dyn TaskStore> = Arc::new(FailingRequestStore {
+            inner: inner.clone(),
+        });
+        let factory = Arc::new(Factory {
+            adapters: Mutex::new(vec![]),
+        });
+        let service = AgentService::with_store(vec![factory], store).unwrap();
+        let err = service
+            .run(RunRequest {
+                request_id: Some("req-fail-rollback".into()),
+                ..request_with_cwd(dir.path())
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Storage, "{}", err.message);
+        let (sessions, tasks) = inner.load().unwrap();
+        assert!(
+            tasks.is_empty(),
+            "aborted submission left task rows: {tasks:?}"
+        );
+        let session = sessions
+            .iter()
+            .find(|session| session.task_ids.is_empty())
+            .expect("session should exist without task links");
+        assert!(session.active_task_id.is_none());
+        service.shutdown().await.unwrap();
+    }
+
+    fn request_with_cwd(cwd: &Path) -> RunRequest {
+        RunRequest {
+            agent: "test".into(),
+            cwd: cwd.to_path_buf(),
+            prompt: "audit".into(),
+            permission: PermissionMode::ReadOnly,
+            timeout_secs: None,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_followup_protects_its_root_group_from_memory_eviction() {
+        let (s, factory) = setup();
+        let dir = tempfile::tempdir().unwrap();
+        let mut first_task = String::new();
+        let mut first_session = String::new();
+        for index in 0..215 {
+            let submission = s
+                .run(RunRequest {
+                    cwd: dir.path().to_path_buf(),
+                    ..request()
+                })
+                .unwrap();
+            if index == 0 {
+                first_task = submission.task_id.clone();
+                first_session = submission.session_id.clone();
+            }
+            running(&s, &submission.task_id).await;
+            if index == 1 {
+                let now = now();
+                s.inner.state.lock().unwrap().controls.insert(
+                    "ctrl-followup-1".into(),
+                    ControlRecord {
+                        control_id: "ctrl-followup-1".into(),
+                        task_id: first_task.clone(),
+                        session_id: first_session.clone(),
+                        mode: "follow_up".into(),
+                        status: "queued".into(),
+                        prompt: "run the follow-up".into(),
+                        created_at: now.clone(),
+                        updated_at: now,
+                    },
+                );
+            }
+            let fake = factory.adapters.lock().unwrap().last().cloned().unwrap();
+            fake.finish(TurnOutcome::Completed, Some("done"));
+            let done = terminal(&s, &submission.task_id).await;
+            assert_eq!(done.state, TaskState::Completed);
+        }
+        {
+            let state = s.inner.state.lock().unwrap();
+            assert!(
+                state.evicted_tasks,
+                "older terminal groups should be evicted"
+            );
+            assert!(
+                state.tasks.contains_key(&first_task),
+                "root task with a queued follow-up must remain in memory"
+            );
+            assert!(
+                state.controls.values().any(
+                    |control| control.control_id == "ctrl-followup-1" && control.status == "queued"
+                ),
+                "queued follow-up control must not be lost"
+            );
+        }
+        s.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn orphan_gateway_worktrees_are_removed_but_known_ones_survive() {
+        let repo = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .status()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).success());
+        assert!(git(&["config", "user.email", "t@example.com"]).success());
+        assert!(git(&["config", "user.name", "t"]).success());
+        std::fs::write(repo.path().join("seed.txt"), "seed\n").unwrap();
+        assert!(git(&["add", "."]).success());
+        assert!(git(&["commit", "-qm", "init"]).success());
+        let data_dir = tempfile::tempdir().unwrap();
+        let worktrees_dir = data_dir.path().join("worktrees");
+        let (orphan, orphan_branch, _) =
+            workspace::create_worktree(repo.path(), &worktrees_dir, "orphan-task-1").unwrap();
+        let (known, known_branch, _) =
+            workspace::create_worktree(repo.path(), &worktrees_dir, "known-task-2").unwrap();
+        let mut keep = HashSet::new();
+        keep.insert(std::fs::canonicalize(&known).unwrap());
+        assert_eq!(cleanup_orphan_worktrees(data_dir.path(), &keep), 1);
+        assert!(!orphan.exists(), "orphan worktree should be removed");
+        assert!(known.exists(), "known task worktree must be preserved");
+        let branches = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["branch", "--list"])
+            .output()
+            .unwrap();
+        let branches = String::from_utf8_lossy(&branches.stdout);
+        assert!(!branches.contains(&orphan_branch), "{branches}");
+        assert!(branches.contains(&known_branch), "{branches}");
     }
 }

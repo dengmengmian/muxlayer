@@ -28,6 +28,7 @@ args = [
   "--deny-network",
   "--max-model-steps", "60",
   "--task-file", "{{prompt_file}}",
+  "--control-channel", "jsonl",
 ]
 input = "arg"
 timeout_secs = 900
@@ -51,18 +52,23 @@ args = [
   "--confirm-recovery",
   "--max-model-steps", "60",
   "--task-file", "{{prompt_file}}",
+  "--control-channel", "jsonl",
 ]
 input = "arg"
 timeout_secs = 900
 cancel_signal = "sigint"
 
 [resume.args_by_permission]
-read_only = ["--permission", "request-approval"]
+read_only = ["--permission", "request-approval", "--approval-channel", "jsonl"]
 workspace_write = ["--approval-channel", "jsonl"]
 
 [approvals]
 request_event = "approval_request"
 response_event = "approval_response"
+
+[control]
+channel = "stdin_jsonl"
+steer_event = "steer"
 
 [output]
 format = "jsonl"
@@ -85,6 +91,9 @@ progress_events = [
   "session_failed",
   "model_retrying",
   "session_interrupted",
+  "steer_queued",
+  "steer_delivered",
+  "cancel_accepted",
 ]
 
 [exit_codes]
@@ -138,3 +147,4 @@ max_events = 100000
 permission_enforcement = "agent_native"
 workspace_write = true
 permission_request = true
+steer = true

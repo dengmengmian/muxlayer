@@ -186,12 +186,20 @@ int agentgate_process_owner(int argc, char **argv) {
         char allow;
         if (read(gate[0], &allow, 1) != 1) _exit(125);
         close(gate[0]);
-        // Preserve previous adapter stderr policy; owner diagnostics remain visible.
-        int null = open("/dev/null", O_WRONLY);
-        if (null == -1 || dup2(null, 2) == -1) _exit(125);
-        if (null != 2) close(null);
+        // Adapters may request a private stderr capture file in their session
+        // directory; otherwise keep the previous /dev/null policy. The variable
+        // itself is never exposed to the provider.
+        const char *stderr_file = getenv("MUXLAYER_PROVIDER_STDERR_FILE");
+        int errfd = -1;
+        if (stderr_file && stderr_file[0]) {
+            errfd = open(stderr_file, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        }
+        if (errfd < 0) errfd = open("/dev/null", O_WRONLY);
+        if (errfd == -1 || dup2(errfd, 2) == -1) _exit(125);
+        if (errfd != 2) close(errfd);
         // The exit-status report path is for the owner only; never expose it to the provider.
         unsetenv("MUXLAYER_EXIT_STATUS_FILE");
+        unsetenv("MUXLAYER_PROVIDER_STDERR_FILE");
         execvp(argv[0], argv);
         perror("agentgate owner: exec"); _exit(127);
     }

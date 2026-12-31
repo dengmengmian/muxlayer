@@ -74,7 +74,13 @@ impl Gateway {
     }
 
     async fn connect(&mut self) -> Result<(), super::protocol::AgentError> {
-        let client = super::ipc::ensure_service(&self.db_dir, &self.executable).await?;
+        let client = if let Some(token) = &self.caller_token {
+            // Agents use their scoped caller token for connection-level auth;
+            // the service token file never needs to be readable by the task.
+            super::ipc::connect_caller(&self.db_dir, token).await?
+        } else {
+            super::ipc::ensure_service(&self.db_dir, &self.executable).await?
+        };
         self.client = Some(client);
         Ok(())
     }

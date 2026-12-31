@@ -12,6 +12,11 @@ use std::{
 };
 
 pub const MAX_DIFF_BYTES: usize = 256 * 1024;
+/// 单个未跟踪文件的真实内容 Diff 上限；超过时展示前 N 字节并标注截断。
+pub const MAX_UNTRACKED_DIFF_BYTES: usize = 64 * 1024;
+const MAX_UNTRACKED_TOTAL_DIFF_BYTES: usize = 256 * 1024;
+const MAX_UNTRACKED_BASELINE_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_UNTRACKED_BASELINE_FILES: usize = 512;
 const MAX_SNAPSHOT_FILES: usize = 2000;
 const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const SKIP_DIRS: &[&str] = &[
@@ -33,6 +38,58 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// 文件内容的 SHA-256（十六进制）。优先使用系统自带 hasher（性能稳定），
+/// 不可用时退回内置实现。
+pub fn sha256_file(path: &Path) -> std::io::Result<String> {
+    #[cfg(target_os = "macos")]
+    if Path::new("/usr/bin/shasum").exists() {
+        let output = Command::new("/usr/bin/shasum")
+            .args(["-a", "256"])
+            .arg(path)
+            .env("LC_ALL", "C")
+            .output()?;
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(hash) = text.split_whitespace().next() {
+                if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Ok(hash.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if Path::new("/usr/bin/sha256sum").exists() {
+        let output = Command::new("/usr/bin/sha256sum")
+            .arg(path)
+            .env("LC_ALL", "C")
+            .output()?;
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Some(hash) = text.split_whitespace().next() {
+                if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Ok(hash.to_ascii_lowercase());
+                }
+            }
+        }
+    }
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn short_id(text: &str, len: usize) -> String {
@@ -96,29 +153,128 @@ pub fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, AgentError> {
 }
 
 fn read_limited(path: &Path, limit: usize) -> Option<Vec<u8>> {
-    let meta = std::fs::metadata(path).ok()?;
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > limit as u64 {
         return None;
     }
-    std::fs::read(path).ok()
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(limit as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 fn file_hash(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        // 符号链接本身不可跟随读取，但目标变化必须改变哈希，否则 tracked /
+        // 既有 untracked 符号链接被改指他处时 diff 完全看不到变化。
+        let target = std::fs::read_link(path).ok()?;
+        return Some(sha256_hex(
+            format!("symlink:{}", target.to_string_lossy()).as_bytes(),
+        ));
+    }
     if !meta.is_file() {
         return None;
     }
     if meta.len() > 64 * 1024 * 1024 {
         return Some(format!("large:{}", meta.len()));
     }
-    std::fs::read(path).ok().map(|bytes| sha256_hex(&bytes))
+    read_limited(path, 64 * 1024 * 1024).map(|bytes| sha256_hex(&bytes))
 }
 
 fn is_binary(bytes: &[u8]) -> bool {
     bytes[..bytes.len().min(8000)].contains(&0)
 }
 
+fn binary_kind(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "image/gif"
+    } else if bytes.starts_with(b"%PDF-") {
+        "application/pdf"
+    } else if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
+        "application/zip"
+    } else if bytes.starts_with(b"\x1f\x8b") {
+        "application/gzip"
+    } else if bytes.starts_with(b"\x7fELF") {
+        "application/x-elf"
+    } else if bytes[..bytes.len().min(4)]
+        .iter()
+        .enumerate()
+        .any(|(i, b)| matches!((i, b), (0, 0xfe) | (0, 0xcf) | (0, 0xca) | (0, 0xce)))
+    {
+        "application/x-macho"
+    } else {
+        "binary"
+    }
+}
+
+/// 受控读取工作区内的普通文件：拒绝绝对路径/`..`、拒绝符号链接（不跟随到
+/// 工作区外），并再次校验规范化路径仍位于工作区内。
+fn safe_workspace_file(cwd: &Path, rel: &str) -> Result<(PathBuf, u64), &'static str> {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("path escapes workspace");
+    }
+    let full = cwd.join(rel_path);
+    let meta = std::fs::symlink_metadata(&full).map_err(|_| "unreadable")?;
+    if meta.file_type().is_symlink() {
+        return Err("symlink is not followed");
+    }
+    if !meta.is_file() {
+        return Err("not a regular file");
+    }
+    let canon_root = std::fs::canonicalize(cwd).map_err(|_| "workspace unreadable")?;
+    let canon = std::fs::canonicalize(&full).map_err(|_| "unreadable")?;
+    if !canon.starts_with(&canon_root) {
+        return Err("outside workspace");
+    }
+    Ok((full, meta.len()))
+}
+
+/// 读取最多 `limit + 1` 字节，返回 (前 limit 字节, 文件总大小)。
+fn read_bounded(path: &Path, limit: usize) -> Result<(Vec<u8>, u64), &'static str> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(|_| "unreadable")?;
+    let meta = file.metadata().map_err(|_| "unreadable")?;
+    if !meta.is_file() {
+        return Err("not a regular file");
+    }
+    let size = meta.len();
+    let mut bytes = Vec::with_capacity(limit.min(size as usize));
+    file.take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| "unreadable")?;
+    Ok((bytes, size))
+}
+
 fn line_stats(path: &Path) -> Option<(u64, bool)> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
     let bytes = read_limited(path, 8 * 1024 * 1024)?;
     if is_binary(&bytes) {
         return Some((0, true));
@@ -222,6 +378,9 @@ pub struct WorkspaceBaseline {
     /// git: 执行前所有 dirty/untracked 文件路径 → 内容哈希（None 表示已被删除）。
     pub git_dirty: BTreeMap<String, Option<String>>,
     pub git_untracked: BTreeSet<String>,
+    /// 执行前已存在的未跟踪文件内容快照（仅普通文件且不超过上限）；用于区分
+    /// Agent 新建文件与用户原有未跟踪文件被修改，并生成真实差异。
+    pub untracked_baseline: BTreeMap<String, Vec<u8>>,
     /// 非 git：受限递归文件快照 path → "size:sha256"。
     pub file_snapshot: BTreeMap<String, String>,
     pub snapshot_note: Option<String>,
@@ -327,11 +486,26 @@ pub fn capture_baseline(cwd: &Path) -> Result<WorkspaceBaseline, AgentError> {
         let status = git_status_map(cwd)?;
         let mut git_dirty = BTreeMap::new();
         let mut git_untracked = BTreeSet::new();
+        let mut untracked_baseline = BTreeMap::new();
+        let mut baseline_bytes = 0usize;
         for (code, path, old) in &status {
             if code == "??" {
                 git_untracked.insert(path.clone());
                 let full = cwd.join(path);
                 git_dirty.insert(path.clone(), file_hash(&full));
+                if untracked_baseline.len() < MAX_UNTRACKED_BASELINE_FILES {
+                    if let Ok((safe, size)) = safe_workspace_file(cwd, path) {
+                        if size <= MAX_UNTRACKED_DIFF_BYTES as u64
+                            && baseline_bytes.saturating_add(size as usize)
+                                <= MAX_UNTRACKED_BASELINE_TOTAL_BYTES
+                        {
+                            if let Ok((bytes, _)) = read_bounded(&safe, MAX_UNTRACKED_DIFF_BYTES) {
+                                baseline_bytes += bytes.len();
+                                untracked_baseline.insert(path.clone(), bytes);
+                            }
+                        }
+                    }
+                }
             } else {
                 let full = cwd.join(path);
                 git_dirty.insert(path.clone(), file_hash(&full));
@@ -347,6 +521,7 @@ pub fn capture_baseline(cwd: &Path) -> Result<WorkspaceBaseline, AgentError> {
             identity,
             git_dirty,
             git_untracked,
+            untracked_baseline,
             file_snapshot: BTreeMap::new(),
             snapshot_note: None,
         })
@@ -356,6 +531,7 @@ pub fn capture_baseline(cwd: &Path) -> Result<WorkspaceBaseline, AgentError> {
             identity,
             git_dirty: BTreeMap::new(),
             git_untracked: BTreeSet::new(),
+            untracked_baseline: BTreeMap::new(),
             file_snapshot: snapshot,
             snapshot_note: note,
         })
@@ -457,6 +633,11 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
                         additions: lines,
                         deletions: 0,
                         binary,
+                        size_bytes: if binary {
+                            std::fs::metadata(cwd.join(path)).ok().map(|m| m.len())
+                        } else {
+                            None
+                        },
                     });
                 }
                 Some(old) if old != sha => {
@@ -469,6 +650,11 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
                         additions: lines,
                         deletions: 0,
                         binary,
+                        size_bytes: if binary {
+                            std::fs::metadata(cwd.join(path)).ok().map(|m| m.len())
+                        } else {
+                            None
+                        },
                     });
                 }
                 _ => {}
@@ -483,6 +669,7 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
                     additions: 0,
                     deletions: 0,
                     binary: false,
+                    size_bytes: None,
                 });
             }
         }
@@ -554,6 +741,55 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
         .filter(|(code, _, _)| code == "??")
         .map(|(_, path, _)| path.clone())
         .collect();
+    // Unstaged renames/moves (`mv` without `git add`) appear as a tracked
+    // deletion plus an untracked file. Pair exact-content pairs without
+    // touching the index so the report shows renamed/moved instead of
+    // deleted+untracked.
+    let mut paired_new: BTreeSet<String> = BTreeSet::new();
+    let mut renamed_old: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut rename_diffs = String::new();
+    {
+        let mut new_by_hash: BTreeMap<String, std::collections::VecDeque<String>> = BTreeMap::new();
+        for path in &untracked_now {
+            if baseline.git_untracked.contains(path) {
+                continue;
+            }
+            if let Ok((full, _)) = safe_workspace_file(cwd, path) {
+                if let Some(hash) = file_hash(&full) {
+                    new_by_hash.entry(hash).or_default().push_back(path.clone());
+                }
+            }
+        }
+        for (code, path, _) in &name_status {
+            if code != "D" {
+                continue;
+            }
+            let spec = format!("{base}:{path}");
+            let Ok(output) = hardened_git(cwd, &["show", &spec]).output() else {
+                continue;
+            };
+            if !output.status.success() || output.stdout.len() > 8 * 1024 * 1024 {
+                continue;
+            }
+            let hash = sha256_hex(&output.stdout);
+            let Some(queue) = new_by_hash.get_mut(&hash) else {
+                continue;
+            };
+            let Some(new_path) = queue.pop_front() else {
+                continue;
+            };
+            let moved = Path::new(path).parent() != Path::new(&new_path).parent();
+            let status_name = if moved { "moved" } else { "renamed" };
+            renamed_old.insert(path.clone(), (new_path.clone(), status_name.to_string()));
+            paired_new.insert(new_path.clone());
+            push_diff_line(
+                &mut rename_diffs,
+                &format!(
+                    "diff --git a/{path} b/{new_path}\nsimilarity index 100%\nrename from {path}\nrename to {new_path}\n"
+                ),
+            );
+        }
+    }
     let mut files: Vec<ChangedFile> = Vec::new();
     let mut untracked: Vec<String> = Vec::new();
     let mut additions = 0u64;
@@ -561,6 +797,18 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
     let mut include_for_diff: Vec<String> = Vec::new();
 
     for (status_code, path, old) in name_status {
+        if let Some((new_path, status_name)) = renamed_old.get(&path) {
+            files.push(ChangedFile {
+                path: new_path.clone(),
+                old_path: Some(path.clone()),
+                status: status_name.clone(),
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                size_bytes: None,
+            });
+            continue;
+        }
         let current_hash = file_hash(&cwd.join(&path));
         if let Some(before) = baseline.git_dirty.get(&path) {
             if *before == current_hash {
@@ -572,7 +820,12 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
         let (status_name, old_path) = match status_code.as_str() {
             "A" => ("added", None),
             "D" => ("deleted", None),
-            "R" => ("renamed", old),
+            "R" => {
+                let moved = old
+                    .as_deref()
+                    .is_some_and(|old| Path::new(old).parent() != Path::new(&path).parent());
+                (if moved { "moved" } else { "renamed" }, old)
+            }
             "C" => ("added", old),
             _ => ("modified", None),
         };
@@ -586,27 +839,228 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
             additions: add,
             deletions: del,
             binary,
+            size_bytes: if binary {
+                std::fs::metadata(cwd.join(&path)).ok().map(|m| m.len())
+            } else {
+                None
+            },
         });
         include_for_diff.push(path);
     }
+    let mut untracked_diff = rename_diffs;
+    let mut content_truncated = false;
     for path in &untracked_now {
-        if baseline.git_untracked.contains(path) {
+        if paired_new.contains(path) {
+            continue;
+        }
+        let preexisting = baseline.git_untracked.contains(path);
+        if preexisting {
             let before = baseline.git_dirty.get(path).cloned().flatten();
             if before == file_hash(&cwd.join(path)) {
                 continue;
             }
         }
-        let (lines, binary) = line_stats(&cwd.join(path)).unwrap_or((0, false));
-        additions += lines;
-        untracked.push(path.clone());
+        match safe_workspace_file(cwd, path) {
+            Err(reason) => {
+                if !preexisting {
+                    untracked.push(path.clone());
+                }
+                files.push(ChangedFile {
+                    path: path.clone(),
+                    old_path: None,
+                    status: if preexisting {
+                        "modified"
+                    } else {
+                        "unavailable"
+                    }
+                    .into(),
+                    additions: 0,
+                    deletions: 0,
+                    binary: false,
+                    size_bytes: None,
+                });
+                if untracked_diff.len() < MAX_UNTRACKED_TOTAL_DIFF_BYTES {
+                    push_diff_line(
+                        &mut untracked_diff,
+                        &format!(
+                            "diff --git a/{path} b/{path}\n# unavailable: {path} ({reason})\n"
+                        ),
+                    );
+                } else {
+                    content_truncated = true;
+                }
+            }
+            Ok((full, size)) => {
+                let (bytes, total) = read_bounded(&full, MAX_UNTRACKED_DIFF_BYTES)
+                    .unwrap_or_else(|_| (Vec::new(), size));
+                let truncated = total > MAX_UNTRACKED_DIFF_BYTES as u64;
+                if truncated {
+                    content_truncated = true;
+                }
+                let binary =
+                    is_binary(&bytes) || (!truncated && std::str::from_utf8(&bytes).is_err());
+                if binary {
+                    let kind = binary_kind(&bytes);
+                    let status = if preexisting { "modified" } else { "untracked" };
+                    if !preexisting {
+                        untracked.push(path.clone());
+                    }
+                    files.push(ChangedFile {
+                        path: path.clone(),
+                        old_path: None,
+                        status: status.into(),
+                        additions: 0,
+                        deletions: 0,
+                        binary: true,
+                        size_bytes: Some(total),
+                    });
+                    if untracked_diff.len() < MAX_UNTRACKED_TOTAL_DIFF_BYTES {
+                        push_diff_line(
+                            &mut untracked_diff,
+                            &format!(
+                                "diff --git a/{path} b/{path}\n{}# binary: {kind}, {total} bytes\nBinary files {} and b/{path} differ\n",
+                                if preexisting { "" } else { "new file mode 100644\n" },
+                                if preexisting { format!("a/{path}") } else { "/dev/null".into() },
+                            ),
+                        );
+                    } else {
+                        content_truncated = true;
+                    }
+                    continue;
+                }
+                let mut text = String::from_utf8_lossy(&bytes).to_string();
+                if truncated {
+                    // 截断时保留完整行边界（若无换行则保留合法 UTF-8 边界）。
+                    if let Some(cut) = text.rfind('\n') {
+                        text.truncate(cut + 1);
+                    } else if text.len() > 4096 {
+                        let mut cut = text.len().min(4096);
+                        while cut > 0 && !text.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        text.truncate(cut);
+                    }
+                }
+                let new_lines = text_lines(&text);
+                let new_line_count = if truncated {
+                    count_file_lines_streaming(&full).unwrap_or(new_lines.len() as u64)
+                } else {
+                    new_lines.len() as u64
+                };
+                let emit_diff = untracked_diff.len() < MAX_UNTRACKED_TOTAL_DIFF_BYTES;
+                if !emit_diff {
+                    content_truncated = true;
+                }
+                if preexisting {
+                    let old = baseline.untracked_baseline.get(path);
+                    let old_text = old.map(|bytes| String::from_utf8_lossy(bytes).to_string());
+                    let old_lines = old_text
+                        .as_deref()
+                        .map(text_lines)
+                        .map(|lines| lines.len() as u64)
+                        .unwrap_or(0);
+                    additions += new_line_count;
+                    deletions += old_lines;
+                    files.push(ChangedFile {
+                        path: path.clone(),
+                        old_path: None,
+                        status: "modified".into(),
+                        additions: new_line_count,
+                        deletions: old_lines,
+                        binary: false,
+                        size_bytes: None,
+                    });
+                    if emit_diff {
+                        push_modified_text_diff(
+                            &mut untracked_diff,
+                            path,
+                            old_text.as_deref(),
+                            &text,
+                        );
+                    }
+                } else {
+                    untracked.push(path.clone());
+                    additions += new_line_count;
+                    files.push(ChangedFile {
+                        path: path.clone(),
+                        old_path: None,
+                        status: "untracked".into(),
+                        additions: new_line_count,
+                        deletions: 0,
+                        binary: false,
+                        size_bytes: None,
+                    });
+                    if emit_diff {
+                        push_new_text_diff(&mut untracked_diff, path, &text);
+                    }
+                }
+                if truncated {
+                    if emit_diff {
+                        push_diff_line(
+                            &mut untracked_diff,
+                            &format!(
+                                "# truncated: {path} is {total} bytes; showing first {} bytes\n",
+                                bytes.len()
+                            ),
+                        );
+                    } else {
+                        push_diff_line(
+                            &mut untracked_diff,
+                            &format!("# truncated: {path} omitted from diff (untracked diff limit reached)\n"),
+                        );
+                    }
+                } else if !emit_diff {
+                    push_diff_line(
+                        &mut untracked_diff,
+                        &format!("# truncated: {path} omitted from diff (untracked diff limit reached)\n"),
+                    );
+                }
+            }
+        }
+    }
+    // 用户原有的未跟踪文件在任务期间被删除（且未被加入索引）。
+    for path in &baseline.git_untracked {
+        if untracked_now.contains(path) {
+            continue;
+        }
+        let tracked_now = status
+            .iter()
+            .any(|(code, status_path, _)| status_path == path && code != "??");
+        if tracked_now {
+            continue;
+        }
+        let old = baseline.untracked_baseline.get(path);
+        let old_text = old.map(|bytes| String::from_utf8_lossy(bytes).to_string());
+        let old_lines = old_text
+            .as_deref()
+            .map(text_lines)
+            .map(|lines| lines.len() as u64)
+            .unwrap_or(0);
+        let binary =
+            old.is_some_and(|bytes| is_binary(bytes) || std::str::from_utf8(bytes).is_err());
+        deletions += old_lines;
         files.push(ChangedFile {
             path: path.clone(),
             old_path: None,
-            status: "untracked".into(),
-            additions: lines,
-            deletions: 0,
+            status: "deleted".into(),
+            additions: 0,
+            deletions: old_lines,
             binary,
+            size_bytes: if binary {
+                std::fs::metadata(cwd.join(path)).ok().map(|m| m.len())
+            } else {
+                None
+            },
         });
+        match old_text.as_deref() {
+            Some(text) => push_deleted_text_diff(&mut untracked_diff, path, text),
+            None => push_diff_line(
+                &mut untracked_diff,
+                &format!(
+                    "diff --git a/{path} b/{path}\ndeleted file mode 100644\n# deleted: {path} (previous content unavailable)\n"
+                ),
+            ),
+        }
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     untracked.sort();
@@ -622,18 +1076,14 @@ pub fn compute_changes(baseline: &WorkspaceBaseline, cwd: &Path) -> ChangesRepor
             diff.push_str(&chunk);
         }
     }
-    if !untracked.is_empty() {
+    if !untracked_diff.is_empty() {
         if !diff.is_empty() && !diff.ends_with('\n') {
             diff.push('\n');
         }
-        diff.push_str(
-            "# untracked files are listed in `files`/`untracked` but not included in the unified diff\n",
-        );
-        for path in &untracked {
-            diff.push_str(&format!("# untracked: {path}\n"));
-        }
+        diff.push_str(&untracked_diff);
     }
     let (diff, diff_truncated) = truncate_diff(&diff);
+    let diff_truncated = diff_truncated || content_truncated;
     let mut note = None;
     if baseline.snapshot_note.is_some() || !baseline.git_dirty.is_empty() {
         note = Some(
@@ -663,6 +1113,118 @@ fn file_binary_hint(path: &Path) -> bool {
     read_limited(path, 8000)
         .map(|bytes| is_binary(&bytes))
         .unwrap_or(false)
+}
+
+fn push_diff_line(diff: &mut String, chunk: &str) {
+    diff.push_str(chunk);
+    if !diff.ends_with('\n') {
+        diff.push('\n');
+    }
+}
+
+fn count_file_lines_streaming(path: &Path) -> Option<u64> {
+    use std::io::Read;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut newlines = 0u64;
+    let mut total = 0u64;
+    let mut last = 0u8;
+    loop {
+        let n = file.read(&mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        newlines += buf[..n].iter().filter(|b| **b == b'\n').count() as u64;
+        total += n as u64;
+        last = buf[n - 1];
+    }
+    if total == 0 {
+        Some(0)
+    } else if last == b'\n' {
+        Some(newlines)
+    } else {
+        Some(newlines + 1)
+    }
+}
+
+fn text_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') {
+        lines.pop();
+    }
+    lines
+}
+
+fn push_text_lines(diff: &mut String, prefix: char, text: &str) {
+    for line in text_lines(text) {
+        diff.push(prefix);
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    if !text.is_empty() && !text.ends_with('\n') {
+        diff.push_str("\\ No newline at end of file\n");
+    }
+}
+
+fn push_new_text_diff(diff: &mut String, path: &str, text: &str) {
+    let count = text_lines(text).len();
+    push_diff_line(
+        diff,
+        &format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        ),
+    );
+    if count == 0 {
+        push_diff_line(diff, &format!("# empty file (0 bytes): {path}"));
+        return;
+    }
+    push_diff_line(diff, &format!("@@ -0,0 +1,{count} @@"));
+    push_text_lines(diff, '+', text);
+}
+
+fn push_modified_text_diff(diff: &mut String, path: &str, old: Option<&str>, new: &str) {
+    let new_count = text_lines(new).len();
+    push_diff_line(diff, &format!("diff --git a/{path} b/{path}"));
+    match old {
+        Some(old) => {
+            let old_count = text_lines(old).len();
+            push_diff_line(diff, &format!("--- a/{path}\n+++ b/{path}"));
+            push_diff_line(diff, &format!("@@ -1,{old_count} +1,{new_count} @@"));
+            push_text_lines(diff, '-', old);
+            push_text_lines(diff, '+', new);
+        }
+        None => {
+            push_diff_line(diff, &format!("--- a/{path}\n+++ b/{path}"));
+            push_diff_line(
+                diff,
+                &format!("# previous content unavailable; showing current content ({new_count} lines)\n@@ -0,0 +1,{new_count} @@"),
+            );
+            push_text_lines(diff, '+', new);
+        }
+    }
+}
+
+fn push_deleted_text_diff(diff: &mut String, path: &str, old: &str) {
+    let old_count = text_lines(old).len();
+    push_diff_line(
+        diff,
+        &format!(
+            "diff --git a/{path} b/{path}\ndeleted file mode 100644\n--- a/{path}\n+++ /dev/null"
+        ),
+    );
+    if old_count == 0 {
+        push_diff_line(diff, &format!("# empty file deleted: {path}"));
+        return;
+    }
+    push_diff_line(diff, &format!("@@ -1,{old_count} +0,0 @@"));
+    push_text_lines(diff, '-', old);
 }
 
 // ---------------------------------------------------------------- worktree
@@ -845,6 +1407,18 @@ pub fn write_macos_sandbox_profile(
     dir: &Path,
     allowed_writable: &[PathBuf],
 ) -> Result<PathBuf, AgentError> {
+    write_macos_sandbox_profile_with(dir, allowed_writable, &[], &[])
+}
+
+/// 与 `write_macos_sandbox_profile` 相同，并允许调用方追加精确的读取边界：
+/// 先拒绝 `deny_read_subpaths` 下的读取，再放行 `allow_read_literals` 中的单个文件
+/// （用于只读挂载用户的 Agent 配置，而不暴露同目录下的会话历史）。
+pub fn write_macos_sandbox_profile_with(
+    dir: &Path,
+    allowed_writable: &[PathBuf],
+    deny_read_subpaths: &[PathBuf],
+    allow_read_literals: &[PathBuf],
+) -> Result<PathBuf, AgentError> {
     if !sandbox_supported() {
         return Err(AgentError::new(
             ErrorCode::UnsupportedPlatform,
@@ -859,7 +1433,7 @@ pub fn write_macos_sandbox_profile(
     })?;
     let mut roots: Vec<PathBuf> = Vec::new();
     for path in allowed_writable {
-        if let Some(canon) = std::fs::canonicalize(path).ok() {
+        if let Ok(canon) = std::fs::canonicalize(path) {
             roots.push(canon);
         } else if path.is_absolute() {
             roots.push(path.clone());
@@ -905,6 +1479,26 @@ pub fn write_macos_sandbox_profile(
                     sb_quote(&text)
                 ));
             }
+        }
+    }
+    for path in deny_read_subpaths {
+        let path = canonical_or_self(path);
+        let text = path.to_string_lossy();
+        if text != "/" {
+            profile.push_str(&format!(
+                "(deny file-read* (subpath \"{}\"))\n",
+                sb_quote(&text)
+            ));
+        }
+    }
+    for path in allow_read_literals {
+        let path = canonical_or_self(path);
+        let text = path.to_string_lossy();
+        if text != "/" {
+            profile.push_str(&format!(
+                "(allow file-read* (literal \"{}\"))\n",
+                sb_quote(&text)
+            ));
         }
     }
     let path = dir.join(format!("sandbox-{}.sb", uuid::Uuid::new_v4().simple()));
@@ -972,14 +1566,9 @@ pub fn default_agent_state_roots(agent_id: &str) -> Vec<PathBuf> {
                 );
             }
             "pi" => {
-                // Pi creates lock entries next to its credential/model config
-                // files, so its agent config directory must stay writable
-                // (disclosed limitation: workspace_write Pi can modify ~/.pi/agent).
-                roots.push(
-                    std::env::var("PI_CODING_AGENT_DIR")
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|_| home.join(".pi")),
-                );
+                // Pi 只写通过 PI_CODING_AGENT_DIR 传入的隔离运行目录（内含指向
+                // 用户配置的只读链接与独立锁文件）；用户真实的 ~/.pi/agent 不再
+                // 可写，会话历史目录也不会暴露给任务。
             }
             "codeleveler" => {
                 roots.push(
@@ -993,6 +1582,25 @@ pub fn default_agent_state_roots(agent_id: &str) -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+/// Gateway 服务 token/锁文件路径：由 session_dir（data_dir/agent-sessions/<agent>/<session>）
+/// 反推 data_dir。沙箱中的 Agent 不需要读取这些文件——MCP/CLI 使用自身 scoped
+/// caller token 建立 caller-bound IPC 连接。
+pub fn gateway_token_files(session_dir: &Path) -> Vec<PathBuf> {
+    let mut data_dir = session_dir;
+    for _ in 0..3 {
+        match data_dir.parent() {
+            Some(parent) => data_dir = parent,
+            None => break,
+        }
+    }
+    let service = data_dir.join("agent-service");
+    vec![
+        service.join("token"),
+        service.join("service.lock"),
+        service.join("service.log"),
+    ]
 }
 
 /// 注入给子 Agent 的 scoped caller 环境变量名（MCP/CLI 读取并回传给 Gateway）。
@@ -1129,5 +1737,163 @@ mod tests {
         let (wt, _branch, _base) = create_worktree(path, data.path(), "task-dirty").unwrap();
         assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "one\n");
         assert!(!wt.join("dirty-new.txt").exists());
+    }
+
+    #[test]
+    fn untracked_files_render_real_content_diff_without_touching_the_index() {
+        let repo = init_repo();
+        let path = repo.path();
+        let baseline = capture_baseline(path).unwrap();
+        std::fs::create_dir_all(path.join("nested dir")).unwrap();
+        std::fs::write(
+            path.join("nested dir/新增 文件.txt"),
+            "中文第一行\nsecond line\n",
+        )
+        .unwrap();
+        std::fs::write(path.join("multi.txt"), "alpha\nbeta\n").unwrap();
+        std::fs::write(path.join("empty.txt"), "").unwrap();
+        std::fs::write(path.join("blob.bin"), b"\x89PNG\r\n\x1a\n\x00\x01\x02").unwrap();
+        let report = compute_changes(&baseline, path);
+        let by_path: BTreeMap<&str, &ChangedFile> =
+            report.files.iter().map(|f| (f.path.as_str(), f)).collect();
+        assert_eq!(by_path["multi.txt"].status, "untracked");
+        assert_eq!(by_path["multi.txt"].additions, 2);
+        assert_eq!(by_path["empty.txt"].additions, 0);
+        assert!(by_path["blob.bin"].binary);
+        assert_eq!(by_path["nested dir/新增 文件.txt"].additions, 2);
+        assert!(report.diff.contains("+alpha\n+beta\n"));
+        assert!(report.diff.contains("+中文第一行\n+second line\n"));
+        assert!(report.diff.contains("diff --git a/multi.txt b/multi.txt"));
+        assert!(report.diff.contains("new file mode 100644"));
+        assert!(report.diff.contains("image/png, 11 bytes"));
+        assert!(report
+            .diff
+            .contains("Binary files /dev/null and b/blob.bin differ"));
+        assert!(report.diff.contains("empty file (0 bytes): empty.txt"));
+        assert!(report.diff.contains("nested dir/新增 文件.txt"));
+        assert!(!report.diff_truncated);
+        // 不执行 git add：索引与暂存区保持不变。
+        let staged = git_stdout(path, &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged.trim().is_empty(), "index must stay clean: {staged}");
+        let status = git_stdout(path, &["status", "--porcelain=v1"]).unwrap();
+        assert!(
+            status.lines().all(|line| line.starts_with("?? ")),
+            "{status}"
+        );
+    }
+
+    #[test]
+    fn large_untracked_file_is_truncated_with_explanation() {
+        let repo = init_repo();
+        let path = repo.path();
+        let baseline = capture_baseline(path).unwrap();
+        let big = "line-0123456789\n".repeat(MAX_UNTRACKED_DIFF_BYTES / 8);
+        assert!(big.len() > MAX_UNTRACKED_DIFF_BYTES);
+        std::fs::write(path.join("big.txt"), &big).unwrap();
+        let report = compute_changes(&baseline, path);
+        assert!(report.diff_truncated);
+        assert!(report.diff.contains("# truncated: big.txt is"));
+        assert!(report.diff.contains("+line-0123456789"));
+        assert!(report
+            .files
+            .iter()
+            .any(|f| f.path == "big.txt" && f.status == "untracked"));
+    }
+
+    #[test]
+    fn untracked_symlink_is_not_followed_outside_the_workspace() {
+        let repo = init_repo();
+        let path = repo.path();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "TOP-SECRET-OUTSIDE\n").unwrap();
+        let baseline = capture_baseline(path).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret, path.join("link.txt")).unwrap();
+        let report = compute_changes(&baseline, path);
+        assert!(!report.diff.contains("TOP-SECRET-OUTSIDE"));
+        let entry = report
+            .files
+            .iter()
+            .find(|f| f.path == "link.txt")
+            .expect("symlink should be listed as unavailable");
+        assert_eq!(entry.status, "unavailable");
+        assert!(report.diff.contains("symlink is not followed"));
+        assert!(report.diff.contains("unavailable: link.txt"));
+    }
+
+    #[test]
+    fn preexisting_untracked_modification_is_not_mislabeled_as_agent_new_file() {
+        let repo = init_repo();
+        let path = repo.path();
+        std::fs::write(path.join("user.txt"), "user line one\n").unwrap();
+        let baseline = capture_baseline(path).unwrap();
+        std::fs::write(path.join("user.txt"), "user line one\nagent appended\n").unwrap();
+        let report = compute_changes(&baseline, path);
+        let entry = report
+            .files
+            .iter()
+            .find(|f| f.path == "user.txt")
+            .expect("changed pre-existing untracked file is reported");
+        assert_eq!(entry.status, "modified");
+        assert!(!report.untracked.contains(&"user.txt".to_string()));
+        assert!(report.diff.contains("-user line one"));
+        assert!(report.diff.contains("+user line one"));
+        assert!(report.diff.contains("+agent appended"));
+        assert!(report.base_dirty);
+    }
+
+    #[test]
+    fn deleted_preexisting_untracked_file_is_reported_with_old_content() {
+        let repo = init_repo();
+        let path = repo.path();
+        std::fs::write(path.join("user.txt"), "keep me\nsecond\n").unwrap();
+        let baseline = capture_baseline(path).unwrap();
+        std::fs::remove_file(path.join("user.txt")).unwrap();
+        let report = compute_changes(&baseline, path);
+        let entry = report
+            .files
+            .iter()
+            .find(|f| f.path == "user.txt")
+            .expect("deleted pre-existing untracked file is reported");
+        assert_eq!(entry.status, "deleted");
+        assert_eq!(entry.deletions, 2);
+        assert!(report.diff.contains("-keep me"));
+        assert!(report.diff.contains("-second"));
+    }
+
+    #[test]
+    fn unstaged_rename_and_move_are_paired_without_touching_the_index() {
+        let repo = init_repo();
+        let path = repo.path();
+        let baseline = capture_baseline(path).unwrap();
+        std::fs::create_dir_all(path.join("sub")).unwrap();
+        std::fs::rename(path.join("a.txt"), path.join("sub/a.txt")).unwrap();
+        let report = compute_changes(&baseline, path);
+        let entry = report.files.iter().find(|f| f.path == "sub/a.txt").unwrap();
+        assert_eq!(entry.status, "moved");
+        assert_eq!(entry.old_path.as_deref(), Some("a.txt"));
+        assert!(!report.files.iter().any(|f| f.path == "a.txt"));
+        assert!(report.untracked.is_empty(), "{:?}", report.untracked);
+        assert!(report.diff.contains("rename from a.txt"));
+        let cached = git_stdout(path, &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(
+            cached.trim().is_empty(),
+            "test/acceptance must not stage: {cached}"
+        );
+    }
+
+    #[test]
+    fn moved_file_uses_moved_status_when_directory_changes() {
+        let repo = init_repo();
+        let path = repo.path();
+        let baseline = capture_baseline(path).unwrap();
+        std::fs::create_dir_all(path.join("sub")).unwrap();
+        std::fs::rename(path.join("a.txt"), path.join("sub/a.txt")).unwrap();
+        git(path, &["add", "-A"]);
+        let report = compute_changes(&baseline, path);
+        let entry = report.files.iter().find(|f| f.path == "sub/a.txt").unwrap();
+        assert_eq!(entry.status, "moved");
+        assert_eq!(entry.old_path.as_deref(), Some("a.txt"));
     }
 }

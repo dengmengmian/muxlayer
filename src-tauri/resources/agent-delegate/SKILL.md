@@ -70,16 +70,41 @@ codeleveler) against the real registry; if ambiguous, ask.
 - `read_only`: no file edits/creates/deletes/renames, no write commands.
 - `workspace_write`: authorized edits inside the workspace plus build/test/
   command execution. It is **not** full access. Enforcement differs by adapter:
-  - Claude Code: `Edit/Write/Bash` allowlist + acceptEdits + macOS OS write
-    sandbox confined to the workspace/session/agent state dirs.
+  - Claude Code (macOS): `Edit/Write/Bash` allowlist + acceptEdits + OS write
+    sandbox (workspace_write: workspace/session/Claude runtime state dirs,
+    TMPDIR and `~/.claude.json` runtime metadata; read_only: session/runtime
+    dirs only) that also denies the Gateway service token file and common
+    credential dirs; `~/.claude/settings.json`, skills and plugins are not
+    writable.
   - Codex: native `workspace-write` sandbox (`on-request` approvals for sandbox
-    escapes/network).
-  - Pi: write tools (`read,bash,edit,write,grep,find,ls`) + OS write sandbox.
+    escapes/network). Its sandbox does not deny reading the Gateway token file;
+    user-level IPC using that token is still rejected for processes inside a
+    running task tree (see below).
+  - Pi (macOS): write tools (`read,bash,edit,write,grep,find,ls`) + OS sandbox
+    for both modes; per-session isolated config dir rebuilt fresh on each
+    connect with read-only links to user auth/models/settings; user
+    `~/.pi/agent` is not writable and its sessions/other config are not
+    readable by the task. On non-macOS only the tool allowlist applies
+    (workspace_write is refused; read_only has no OS read/write sandbox).
   - CodeLeveler: Chat collaboration + `request-approval` workspace write fence
-    (external writes denied unless approved) + JSONL approval bridge.
+    (external writes denied unless approved) + JSONL approval bridge +
+    `--deny-network`.
+- Network boundary is adapter-specific and not uniform: Claude Code and Pi run
+  their command tools in the same process as the model API, so their OS sandbox
+  does **not** block network access from commands. Do not describe
+  `read_only`/`workspace_write` as file+network confinement for them; use Codex
+  (`networkAccess: false`, approvals on escape) or CodeLeveler (`--deny-network`)
+  when network denial is required, and state the limitation otherwise.
 - `write_enforcement` in `agent_list` states how the boundary is enforced; do
   not claim stronger isolation than it reports. Git worktrees isolate the code
   working directory, not the OS/process/network.
+- MCP/CLI calls made by an executing task use a scoped caller token that binds
+  the IPC connection to that task subtree. Sandboxed Claude/Pi tasks on macOS
+  cannot read the service token file; Codex/CodeLeveler can read it, so the
+  Gateway additionally rejects user-role IPC from processes whose ancestor
+  chain is inside the running service task tree. A detached same-user daemon
+  that escapes the process tree remains an OS-level residual risk; approval
+  responses still reject all caller-scoped connections.
 - Some operations need user approval. The Gateway creates an ApprovalRequest
   (shown in Desktop/CLI `agent approvals`). An executing agent/task subtree
   cannot approve its own requests (`agent_approval` respond is rejected for

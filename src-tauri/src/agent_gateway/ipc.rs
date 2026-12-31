@@ -221,6 +221,54 @@ mod transport {
             .map_err(|e| AgentError::new(ErrorCode::Adapter, format!("accept failed: {e}")))
     }
 
+    pub fn peer_pid(stream: &Stream) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        let fd = stream.as_raw_fd();
+        #[cfg(target_os = "macos")]
+        {
+            let mut pid: libc::pid_t = 0;
+            let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_LOCAL,
+                    libc::LOCAL_PEERPID,
+                    &mut pid as *mut _ as *mut libc::c_void,
+                    &mut len,
+                )
+            };
+            if rc == 0 && pid > 0 {
+                Some(pid)
+            } else {
+                None
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_PEERCRED,
+                    &mut cred as *mut _ as *mut libc::c_void,
+                    &mut len,
+                )
+            };
+            if rc == 0 && cred.pid > 0 {
+                Some(cred.pid)
+            } else {
+                None
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = fd;
+            None
+        }
+    }
+
     pub async fn connect(path: &Path) -> Result<Stream, AgentError> {
         tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path))
             .await
@@ -265,6 +313,10 @@ mod transport {
 
     fn pipe_name(path: &Path) -> String {
         path.to_string_lossy().to_string()
+    }
+
+    pub fn peer_pid(_stream: &Stream) -> Option<i32> {
+        None
     }
 
     pub async fn accept(listener: &mut Listener) -> Result<Stream, AgentError> {
@@ -472,6 +524,24 @@ const SERVICE_FEATURES: [&str; 12] = [
 ];
 
 /// 从 IPC 参数解析调用方凭据（MCP/CLI 从被 Gateway 启动的 Agent 环境读取后回传）。
+fn request_caller(
+    params: &Value,
+    connection: Option<&super::service::CallerAuth>,
+) -> Result<Option<super::service::CallerAuth>, AgentError> {
+    let supplied = caller_auth(params)?;
+    match (connection, supplied) {
+        (Some(conn), Some(sup)) if conn.task_id == sup.task_id && conn.token == sup.token => {
+            Ok(Some(conn.clone()))
+        }
+        (Some(_), Some(_)) => Err(AgentError::new(
+            ErrorCode::PermissionDenied,
+            "request caller credentials do not match the authenticated caller connection",
+        )),
+        (Some(conn), None) => Ok(Some(conn.clone())),
+        (None, supplied) => Ok(supplied),
+    }
+}
+
 fn caller_auth(params: &Value) -> Result<Option<super::service::CallerAuth>, AgentError> {
     let task_id = params["caller_task_id"]
         .as_str()
@@ -509,30 +579,152 @@ pub fn method_timeout(method: &str, params: &Value) -> Duration {
     }
 }
 
+/// 读取进程父 PID（macOS sysctl / Linux /proc）。
+fn process_ppid(pid: i32) -> Option<i32> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("/bin/ps")
+            .args(["-o", "ppid=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let ppid = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse::<i32>()
+            .ok()?;
+        if ppid > 0 && ppid != pid {
+            Some(ppid)
+        } else {
+            None
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let raw = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let tail = raw.rsplit_once(')')?.1;
+        let mut fields = tail.split_whitespace();
+        fields.next()?;
+        let ppid = fields.next()?.parse::<i32>().ok()?;
+        if ppid > 0 && ppid != pid {
+            Some(ppid)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// 由网关服务启动的 Agent/子进程树不能使用磁盘服务 token 获取用户级 IPC
+/// 权限；它们必须携带 scoped caller token。判断依据是 peer 进程的祖先链
+/// 包含当前服务进程。脱离进程树的同用户守护进程属于已知 OS 同级残余风险。
+fn is_internal_task_peer(peer_pid: i32) -> bool {
+    let service_pid = std::process::id() as i32;
+    if peer_pid == service_pid {
+        // Same-process test client is the user entry itself, not a task child.
+        return false;
+    }
+    let mut current = peer_pid;
+    for _ in 0..64 {
+        if current == service_pid {
+            return true;
+        }
+        if current <= 1 {
+            return false;
+        }
+        match process_ppid(current) {
+            Some(parent) if parent > 1 && parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 async fn dispatch(
     service: &AgentService,
     authenticated: bool,
+    connection_caller: Option<&super::service::CallerAuth>,
     expected_token: &str,
     request: &IpcRequest,
+    peer_pid: Option<i32>,
 ) -> Result<Value, AgentError> {
     if request.method == "hello" {
         let provided = request.params["token"].as_str().unwrap_or("");
-        if !token_matches(expected_token, provided) {
-            return Err(AgentError::new(
-                ErrorCode::Unauthorized,
-                "invalid service token",
-            ));
+        if token_matches(expected_token, provided) {
+            // On Unix a missing peer PID must fail closed: without the
+            // process-tree check we cannot distinguish a running task's
+            // descendant from the user's own entry process.
+            let internal_service_token = match peer_pid {
+                Some(pid) => is_internal_task_peer(pid),
+                None => cfg!(unix),
+            };
+            if internal_service_token {
+                return Err(AgentError::new(
+                    ErrorCode::PermissionDenied,
+                    "service token cannot be used from a process inside a running gateway task; caller credentials are required",
+                ));
+            }
+            return Ok(json!({
+                "service": SERVICE_NAME,
+                "version": SERVICE_VERSION,
+                "agents": service.list(),
+                "role": "user",
+            }));
         }
-        return Ok(json!({
-            "service": SERVICE_NAME,
-            "version": SERVICE_VERSION,
-            "agents": service.list(),
-        }));
+        // A scoped caller token authenticates a caller-bound connection that
+        // can only act within that task subtree; it never unlocks user-level
+        // management methods and does not require reading the service token.
+        if let Some(caller) = service.caller_auth_for_token(provided) {
+            return Ok(json!({
+                "service": SERVICE_NAME,
+                "version": SERVICE_VERSION,
+                "agents": service.list(),
+                "role": "caller",
+                "caller_task_id": caller.task_id,
+            }));
+        }
+        return Err(AgentError::new(
+            ErrorCode::Unauthorized,
+            "invalid service token",
+        ));
     }
     if !authenticated {
         return Err(AgentError::new(
             ErrorCode::Unauthorized,
             "authentication required: call `hello` with the service token first",
+        ));
+    }
+    if connection_caller.is_some()
+        && matches!(
+            request.method.as_str(),
+            "service_shutdown"
+                | "agent_manifest_validate"
+                | "agent_manifest_import"
+                | "agent_manifest_remove"
+                | "agent_enable"
+                | "agent_disable"
+                | "agent_catalog_import"
+                | "agent_catalog_refresh"
+                | "agent_catalog_rollback"
+                | "agent_catalog_status"
+                | "agent_registry_refresh"
+                | "agent_worktree_remove"
+                | "service_status"
+                | "agent_inspect"
+                | "agent_profiles"
+        )
+    {
+        return Err(AgentError::new(
+            ErrorCode::PermissionDenied,
+            format!(
+                "caller-scoped connection cannot call user-level method `{}`",
+                request.method
+            ),
         ));
     }
     match request.method.as_str() {
@@ -541,7 +733,7 @@ async fn dispatch(
             let run: RunRequest = serde_json::from_value(request.params.clone()).map_err(|e| {
                 AgentError::new(ErrorCode::InvalidRequest, format!("agent_run: {e}"))
             })?;
-            let caller = caller_auth(&request.params)?;
+            let caller = request_caller(&request.params, connection_caller)?;
             Ok(serde_json::to_value(service.run_with_caller(run, caller)?)
                 .expect("Submission is serializable"))
         }
@@ -550,7 +742,7 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_continue: {e}"))
                 })?;
-            let caller = caller_auth(&request.params)?;
+            let caller = request_caller(&request.params, connection_caller)?;
             Ok(
                 serde_json::to_value(service.continue_with_caller(body, caller)?)
                     .expect("Submission is serializable"),
@@ -561,7 +753,7 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_steer: {e}"))
                 })?;
-            let caller = caller_auth(&request.params)?;
+            let caller = request_caller(&request.params, connection_caller)?;
             Ok(serde_json::to_value(service.steer(body, caller).await?)
                 .expect("SteerResponse is serializable"))
         }
@@ -570,14 +762,18 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_approvals: {e}"))
                 })?;
-            Ok(json!({ "approvals": service.approvals(&query) }))
+            let caller = request_caller(&request.params, connection_caller)?;
+            Ok(json!({ "approvals": service.approvals_scoped(&query, caller.as_ref())? }))
         }
         "agent_approval" => {
             let approval_id = request.params["approval_id"].as_str().ok_or_else(|| {
                 AgentError::new(ErrorCode::InvalidRequest, "approval_id is required")
             })?;
-            Ok(serde_json::to_value(service.approval(approval_id)?)
-                .expect("ApprovalRequestRecord is serializable"))
+            let caller = request_caller(&request.params, connection_caller)?;
+            Ok(
+                serde_json::to_value(service.approval_scoped(approval_id, caller.as_ref())?)
+                    .expect("ApprovalRequestRecord is serializable"),
+            )
         }
         "agent_approval_respond" => {
             let request_body: ApprovalRespondRequest =
@@ -587,7 +783,7 @@ async fn dispatch(
                         format!("agent_approval_respond: {e}"),
                     )
                 })?;
-            let caller = caller_auth(&request.params)?;
+            let caller = request_caller(&request.params, connection_caller)?;
             Ok(
                 serde_json::to_value(service.respond_approval(&request_body, caller).await?)
                     .expect("ApprovalRequestRecord is serializable"),
@@ -600,11 +796,23 @@ async fn dispatch(
                 .ok_or_else(|| {
                     AgentError::new(ErrorCode::InvalidRequest, "root_task_id is required")
                 })?;
-            Ok(serde_json::to_value(service.task_tree(root_task_id)?)
-                .expect("TaskTreeResponse is serializable"))
+            let caller = request_caller(&request.params, connection_caller)?;
+            Ok(
+                serde_json::to_value(service.task_tree_scoped(root_task_id, caller.as_ref())?)
+                    .expect("TaskTreeResponse is serializable"),
+            )
         }
-        "agent_workspaces" => Ok(service.workspaces()),
+        "agent_workspaces" => {
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.workspaces_scoped(caller.as_ref())
+        }
         "agent_worktree_remove" => {
+            if request_caller(&request.params, connection_caller)?.is_some() {
+                return Err(AgentError::new(
+                    ErrorCode::PermissionDenied,
+                    "caller-scoped task tokens cannot remove worktrees; a user-level decision is required",
+                ));
+            }
             let path = request.params["path"]
                 .as_str()
                 .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "path is required"))?;
@@ -615,6 +823,8 @@ async fn dispatch(
             let task_id = request.params["task_id"]
                 .as_str()
                 .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_task_read(caller.as_ref(), task_id)?;
             let task = service.status(task_id)?;
             let agent = service
                 .session(&task.session_id)
@@ -680,6 +890,8 @@ async fn dispatch(
             let task_id = request.params["task_id"]
                 .as_str()
                 .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_task_read(caller.as_ref(), task_id)?;
             let task = service.status(task_id)?;
             let include_diff = request.params["include_diff"].as_bool().unwrap_or(true);
             let mut changes = task.changes;
@@ -706,6 +918,8 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_status: {e}"))
                 })?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_task_read(caller.as_ref(), &query.task_id)?;
             let task = service.status(&query.task_id)?;
             Ok(project_status(&task, &query))
         }
@@ -713,6 +927,8 @@ async fn dispatch(
             let session_id = request.params["session_id"].as_str().ok_or_else(|| {
                 AgentError::new(ErrorCode::InvalidRequest, "session_id is required")
             })?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_session_read(caller.as_ref(), session_id)?;
             Ok(serde_json::to_value(service.session(session_id)?)
                 .expect("SessionRecord is serializable"))
         }
@@ -720,7 +936,7 @@ async fn dispatch(
             let task_id = request.params["task_id"]
                 .as_str()
                 .ok_or_else(|| AgentError::new(ErrorCode::InvalidRequest, "task_id is required"))?;
-            let caller = caller_auth(&request.params)?;
+            let caller = request_caller(&request.params, connection_caller)?;
             let task = service.cancel_with_caller(task_id, caller).await?;
             Ok(serde_json::to_value(task).expect("TaskRecord is serializable"))
         }
@@ -728,7 +944,11 @@ async fn dispatch(
             let query: TaskQuery = serde_json::from_value(request.params.clone()).map_err(|e| {
                 AgentError::new(ErrorCode::InvalidRequest, format!("agent_tasks: {e}"))
             })?;
-            Ok(serde_json::to_value(service.tasks(&query)).expect("TaskPage is serializable"))
+            let caller = request_caller(&request.params, connection_caller)?;
+            Ok(
+                serde_json::to_value(service.tasks_scoped(&query, caller.as_ref())?)
+                    .expect("TaskPage is serializable"),
+            )
         }
         // 不带参数就是强制停止，和旧版本一致。
         "service_shutdown" if request.params["only_if_idle"] == true => {
@@ -741,6 +961,8 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_wait: {e}"))
                 })?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_task_read(caller.as_ref(), &query.task_id)?;
             Ok(serde_json::to_value(service.wait(query).await?)
                 .expect("WaitResponse is serializable"))
         }
@@ -749,13 +971,16 @@ async fn dispatch(
                 serde_json::from_value(request.params.clone()).map_err(|e| {
                     AgentError::new(ErrorCode::InvalidRequest, format!("agent_events: {e}"))
                 })?;
+            let caller = request_caller(&request.params, connection_caller)?;
+            service.authorize_task_read(caller.as_ref(), &query.task_id)?;
             Ok(serde_json::to_value(service.events(query).await?)
                 .expect("EventsPage is serializable"))
         }
         "agent_sessions_list" => {
             let agent = request.params["agent"].as_str();
+            let caller = request_caller(&request.params, connection_caller)?;
             let sessions: Vec<SessionRecord> = service
-                .sessions()
+                .sessions_scoped(caller.as_ref())?
                 .into_iter()
                 .filter(|s| agent.is_none_or(|a| a == s.agent))
                 .collect();
@@ -1080,6 +1305,7 @@ pub async fn serve_owned(
                 continue;
             }
         };
+        let peer_pid = transport::peer_pid(&stream);
         let (reader, writer) = tokio::io::split(stream);
         let service = service.clone();
         let token = token.clone();
@@ -1091,6 +1317,7 @@ pub async fn serve_owned(
                 writer,
                 token,
                 shutdown,
+                peer_pid,
             )
             .await
             {
@@ -1118,6 +1345,7 @@ async fn handle_connection<R, W>(
     writer: W,
     token: String,
     shutdown: watch::Sender<bool>,
+    peer_pid: Option<i32>,
 ) -> Result<(), AgentError>
 where
     R: tokio::io::AsyncBufRead + Unpin + Send,
@@ -1126,6 +1354,7 @@ where
     let writer = Arc::new(tokio::sync::Mutex::new(writer));
     let semaphore = Arc::new(tokio::sync::Semaphore::new(64));
     let mut authenticated = false;
+    let mut connection_caller: Option<super::service::CallerAuth> = None;
     let mut inflight: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     loop {
         let request: IpcRequest = match read_message(&mut reader).await? {
@@ -1140,7 +1369,14 @@ where
         if !authenticated || method == "hello" || method == "service_shutdown" {
             let outcome = match tokio::time::timeout(
                 method_timeout(&method, &params),
-                dispatch(&service, authenticated, &token, &request),
+                dispatch(
+                    &service,
+                    authenticated,
+                    connection_caller.as_ref(),
+                    &token,
+                    &request,
+                    peer_pid,
+                ),
             )
             .await
             {
@@ -1150,8 +1386,18 @@ where
                     "agent service did not answer in time",
                 )),
             };
-            if method == "hello" && outcome.is_ok() {
-                authenticated = true;
+            if method == "hello" {
+                if let Ok(value) = &outcome {
+                    authenticated = true;
+                    if value["role"].as_str() == Some("caller") {
+                        if let Some(task_id) = value["caller_task_id"].as_str() {
+                            connection_caller = Some(super::service::CallerAuth {
+                                task_id: task_id.to_string(),
+                                token: params["token"].as_str().unwrap_or("").to_string(),
+                            });
+                        }
+                    }
+                }
             }
             let wants_shutdown = method == "service_shutdown"
                 && outcome
@@ -1185,18 +1431,21 @@ where
         let token = token.clone();
         let writer = writer.clone();
         let shutdown = shutdown.clone();
+        let spawned_caller = connection_caller.clone();
         inflight.push(tokio::spawn(async move {
             let outcome = match tokio::time::timeout(
                 method_timeout(&method, &params),
                 dispatch(
                     &service,
                     true,
+                    spawned_caller.as_ref(),
                     &token,
                     &IpcRequest {
                         id: id.clone(),
                         method: method.clone(),
                         params,
                     },
+                    peer_pid,
                 ),
             )
             .await
@@ -1279,9 +1528,15 @@ pub struct IpcClient {
 }
 
 impl IpcClient {
-    /// 连接服务并完成 token 握手。
+    /// 连接服务并完成 token 握手（读取服务 token 文件的用户入口）。
     pub async fn connect(paths: &ServicePaths) -> Result<Self, AgentError> {
         let token = paths.read_token()?;
+        Self::connect_with_token(paths, &token).await
+    }
+
+    /// 以指定 token 连接：可以是服务 token，也可以是 scoped caller token
+    /// （服务端把后者绑定为 caller 连接，不开放用户级管理方法）。
+    pub async fn connect_with_token(paths: &ServicePaths, token: &str) -> Result<Self, AgentError> {
         let stream = transport::connect(&paths.socket).await?;
         let (reader, writer) = tokio::io::split(stream);
         let mut client = Self {
@@ -1404,6 +1659,12 @@ pub fn spawn_detached_service(db_dir: &Path, executable: &Path) -> Result<(), Ag
     // 子进程已脱离：MCP 客户端退出只会让它变成孤儿进程，不会结束服务。
     tracing::info!(pid = child.id(), "spawned agent service");
     Ok(())
+}
+
+/// 以 scoped caller token 连接已经运行的服务（不读取服务 token 文件，也不拉起新服务）。
+pub async fn connect_caller(db_dir: &Path, caller_token: &str) -> Result<IpcClient, AgentError> {
+    let paths = ServicePaths::new(db_dir);
+    IpcClient::connect_with_token(&paths, caller_token).await
 }
 
 /// 连接服务；不在线则拉起一个并等待其就绪。
@@ -1624,6 +1885,230 @@ mod phase_three_tests {
                 ..
             })
         ));
+    }
+
+    struct CaptureFactory {
+        options: std::sync::Mutex<Option<RunOptions>>,
+    }
+    impl AdapterFactory for CaptureFactory {
+        fn descriptor(&self) -> AgentDescriptor {
+            AgentDescriptor {
+                id: "test".into(),
+                name: "test".into(),
+                permissions: vec![PermissionMode::ReadOnly],
+                supports_continuation: true,
+                supports_cancel: true,
+                capabilities: AgentCapabilities {
+                    read_only: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        }
+        fn connect(&self) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
+            Box::pin(async { Ok(Arc::new(CaptureAdapter) as Arc<dyn AgentAdapter>) })
+        }
+        fn connect_with(
+            &self,
+            options: &RunOptions,
+        ) -> BoxFuture<'_, Result<Arc<dyn AgentAdapter>, AgentError>> {
+            *self.options.lock().unwrap() = Some(options.clone());
+            self.connect()
+        }
+    }
+    struct CaptureAdapter;
+    impl AgentAdapter for CaptureAdapter {
+        fn start_thread<'a>(&'a self, _: &'a Path) -> BoxFuture<'a, Result<String, AgentError>> {
+            Box::pin(async { Ok("thread".into()) })
+        }
+        fn resume_thread<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn start_turn<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<String, AgentError>> {
+            Box::pin(async { Ok("turn".into()) })
+        }
+        fn next_event(&self) -> BoxFuture<'_, Result<AdapterEvent, AgentError>> {
+            Box::pin(std::future::pending())
+        }
+        fn interrupt<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn shutdown(&self) -> BoxFuture<'_, Result<(), AgentError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn caller_token_connection_is_bound_to_its_subtree_and_denied_admin_methods() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ServicePaths::new(dir.path());
+        let factory = Arc::new(CaptureFactory {
+            options: std::sync::Mutex::new(None),
+        });
+        let service = Arc::new(AgentService::new(vec![factory.clone()]).unwrap());
+        let own = service
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_owned(),
+                prompt: "own task".into(),
+                permission: PermissionMode::ReadOnly,
+                ..Default::default()
+            })
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while factory.options.lock().unwrap().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let caller_token = factory
+            .options
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|options| options.caller_token.clone())
+            .expect("task must receive a scoped caller token");
+        let other = service
+            .run(RunRequest {
+                agent: "test".into(),
+                cwd: dir.path().to_owned(),
+                prompt: "other task".into(),
+                permission: PermissionMode::ReadOnly,
+                ..Default::default()
+            })
+            .unwrap();
+        let host = tokio::spawn(serve(
+            service.clone(),
+            ServiceHostConfig {
+                paths: paths.clone(),
+                idle_timeout: None,
+            },
+        ));
+        let mut user = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(client) = IpcClient::connect(&paths).await {
+                    break client;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(user.call("agent_list", json!({})).await.unwrap().is_ok());
+
+        // Caller-bound connection: no service token file read required.
+        let mut bound = IpcClient::connect_with_token(&paths, &caller_token)
+            .await
+            .unwrap();
+        // Own task is readable without per-request caller params (bound identity).
+        let own_status = bound
+            .call("agent_status", json!({"task_id": own.task_id}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(own_status["task_id"], own.task_id);
+        // Other tasks remain out of scope.
+        let other_status = bound
+            .call("agent_status", json!({"task_id": other.task_id}))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(other_status.code, ErrorCode::PermissionDenied);
+        let page = bound.call("agent_tasks", json!({})).await.unwrap().unwrap();
+        assert_eq!(page["total"], 1);
+        // User-level management methods are rejected on a caller-bound connection.
+        for method in [
+            "agent_manifest_validate",
+            "agent_enable",
+            "agent_registry_refresh",
+            "service_shutdown",
+            "agent_approval_respond",
+            "service_status",
+            "agent_inspect",
+            "agent_profiles",
+        ] {
+            let result = bound
+                .call(
+                    method,
+                    json!({"raw": "schema = 1", "agent": "test", "approval_id": "missing", "decision": "allow_once"}),
+                )
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(
+                result.code,
+                ErrorCode::PermissionDenied,
+                "{method}: {}",
+                result.message
+            );
+        }
+        // Forged per-request caller identity cannot escape the connection binding.
+        let forged = bound
+            .call(
+                "agent_status",
+                json!({
+                    "task_id": own.task_id,
+                    "caller_task_id": other.task_id,
+                    "caller_token": "forged"
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(forged.code, ErrorCode::PermissionDenied);
+        let _ = user.call("service_shutdown", json!({})).await;
+        let _ = host.await;
+    }
+
+    #[tokio::test]
+    async fn service_token_hello_is_rejected_from_a_descendant_process() {
+        let service = Arc::new(AgentService::new(vec![]).unwrap());
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 10"])
+            .spawn()
+            .unwrap();
+        let request = IpcRequest {
+            id: "1".into(),
+            method: "hello".into(),
+            params: json!({"token": "service-token"}),
+        };
+        let denied = dispatch(
+            &service,
+            false,
+            None,
+            "service-token",
+            &request,
+            Some(child.id() as i32),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(denied.code, ErrorCode::PermissionDenied);
+        let own = dispatch(
+            &service,
+            false,
+            None,
+            "service-token",
+            &request,
+            Some(std::process::id() as i32),
+        )
+        .await
+        .unwrap();
+        assert_eq!(own["role"], "user");
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[tokio::test]

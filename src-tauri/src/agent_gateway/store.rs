@@ -21,6 +21,13 @@ pub trait TaskStore: Send + Sync {
     fn insert_task(&self, task: &TaskRecord) -> Result<(), AgentError>;
     /// 原子提交任务与 Session 占位，失败时两者都不改变。
     fn submit_task(&self, task: &TaskRecord, session: &SessionRecord) -> Result<(), AgentError>;
+    /// 回滚一次尚未真正入队的任务占位（如 request_id 幂等记录写入失败时）。
+    fn delete_task(&self, task_id: &str) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            ErrorCode::Storage,
+            format!("store does not support deleting task {task_id}"),
+        ))
+    }
     fn update_task(&self, task: &TaskRecord) -> Result<(), AgentError>;
     /// 原子完成：终态结果与 Session 占位清空在同一事务里提交。
     /// 不允许先写半个结果再宣布 Completed。
@@ -29,6 +36,101 @@ pub trait TaskStore: Send + Sync {
     fn session(&self, session_id: &str) -> Result<Option<SessionRecord>, AgentError>;
     /// 全量装载（服务启动恢复用），按创建顺序返回。
     fn load(&self) -> Result<(Vec<SessionRecord>, Vec<TaskRecord>), AgentError>;
+
+    // ---- 内存有界化：按需读取，避免全量历史驻留（默认实现供测试 double 使用）----
+    /// 仅装载未终态任务与需要重启对账的 interrupted 任务，以及它们引用的 Session。
+    fn load_unfinished(&self) -> Result<(Vec<SessionRecord>, Vec<TaskRecord>), AgentError> {
+        let (sessions, tasks) = self.load()?;
+        let wanted: Vec<TaskRecord> = tasks
+            .into_iter()
+            .filter(|task| {
+                !task.state.is_terminal()
+                    || (task.state == TaskState::Interrupted
+                        && task.error.as_ref().is_some_and(|e| {
+                            e.code == ErrorCode::ProcessExited
+                                && e.message == "service restarted before the task reached a terminal state; provider execution state is unknown until reconciled"
+                        }))
+            })
+            .collect();
+        let sessions: Vec<SessionRecord> = sessions
+            .into_iter()
+            .filter(|session| {
+                wanted
+                    .iter()
+                    .any(|task| task.session_id == session.session_id)
+            })
+            .collect();
+        Ok((sessions, wanted))
+    }
+    /// 精简任务摘要，用于在内存淘汰历史任务后重建任务列表。
+    fn task_summaries(&self) -> Result<Vec<TaskSummary>, AgentError> {
+        let (sessions, tasks) = self.load()?;
+        let agents: HashMap<String, String> = sessions
+            .into_iter()
+            .map(|session| (session.session_id, session.agent))
+            .collect();
+        Ok(tasks
+            .iter()
+            .map(|task| {
+                let agent = agents
+                    .get(&task.session_id)
+                    .map(String::as_str)
+                    .unwrap_or_default();
+                TaskSummary::new(task, agent)
+            })
+            .collect())
+    }
+    /// 带 Gateway 管理 worktree 的历史任务（服务重启后内存中可能已没有）。
+    fn worktree_tasks(&self) -> Result<Vec<TaskRecord>, AgentError> {
+        Ok(self
+            .load()?
+            .1
+            .into_iter()
+            .filter(|task| task.worktree_path.is_some())
+            .collect())
+    }
+    fn all_sessions(&self) -> Result<Vec<SessionRecord>, AgentError> {
+        Ok(self.load()?.0)
+    }
+    fn approvals_filtered(
+        &self,
+        task_id: Option<&str>,
+        status: Option<ApprovalStatus>,
+        limit: usize,
+    ) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        let mut records: Vec<ApprovalRequestRecord> = self
+            .approvals()?
+            .into_iter()
+            .filter(|record| task_id.is_none_or(|task_id| task_id == record.task_id))
+            .filter(|record| status.is_none_or(|status| status == record.status))
+            .collect();
+        records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        records.truncate(limit.clamp(1, 500));
+        Ok(records)
+    }
+    fn approval_by_id(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<ApprovalRequestRecord>, AgentError> {
+        Ok(self
+            .approvals()?
+            .into_iter()
+            .find(|record| record.approval_id == approval_id))
+    }
+    fn active_controls(&self) -> Result<Vec<ControlRecord>, AgentError> {
+        Ok(self
+            .controls()?
+            .into_iter()
+            .filter(|control| matches!(control.status.as_str(), "queued" | "accepted"))
+            .collect())
+    }
+    fn active_leases(&self) -> Result<Vec<WorkspaceLeaseRecord>, AgentError> {
+        Ok(self
+            .leases()?
+            .into_iter()
+            .filter(|lease| matches!(lease.state.as_str(), "active" | "orphaned"))
+            .collect())
+    }
 
     // ---- R0 追加能力：默认实现让旧测试 double 无需改动 ----
     /// 追加一条持久化事件；`seq == 0` 时由存储分配下一个 task 内单调序号。
@@ -607,6 +709,16 @@ impl TaskStore for SqliteStore {
         tx.commit().map_err(|e| store_error("commit submit tx", e))
     }
 
+    fn delete_task(&self, task_id: &str) -> Result<(), AgentError> {
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM agent_tasks WHERE task_id = ?1",
+            params![task_id],
+        )
+        .map_err(|e| store_error("delete rolled back task", e))?;
+        Ok(())
+    }
+
     fn update_task(&self, task: &TaskRecord) -> Result<(), AgentError> {
         let conn = self.conn()?;
         write_task(&conn, task, false)
@@ -709,6 +821,259 @@ impl TaskStore for SqliteStore {
             }
         }
         Ok((sessions, tasks))
+    }
+
+    fn load_unfinished(&self) -> Result<(Vec<SessionRecord>, Vec<TaskRecord>), AgentError> {
+        let conn = self.conn()?;
+        let mut tasks = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT t.*, s.provider_session_id AS thread_id FROM agent_tasks t
+                       JOIN agent_sessions s ON s.session_id = t.session_id
+                      WHERE t.status NOT IN ('completed','failed','cancelled','interrupted')
+                         OR (t.status = 'interrupted' AND t.error_json LIKE '%service restarted before the task reached a terminal state; provider execution state is unknown until reconciled%')
+                      ORDER BY t.rowid",
+                )
+                .map_err(|e| store_error("prepare unfinished tasks", e))?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let thread: Option<String> = row.get("thread_id")?;
+                    read_task(row, thread)
+                })
+                .map_err(|e| store_error("query unfinished tasks", e))?;
+            for row in rows {
+                tasks.push(row.map_err(|e| store_error("read unfinished task row", e))?);
+            }
+        }
+        let mut session_ids: Vec<String> =
+            tasks.iter().map(|task| task.session_id.clone()).collect();
+        session_ids.sort();
+        session_ids.dedup();
+        let mut sessions = Vec::new();
+        for session_id in session_ids {
+            if let Some(session) = self.session(&session_id)? {
+                sessions.push(session);
+            }
+        }
+        Ok((sessions, tasks))
+    }
+
+    fn task_summaries(&self) -> Result<Vec<TaskSummary>, AgentError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.task_id, t.session_id, t.status, substr(t.prompt, 1, 4096) AS prompt,
+                        CASE WHEN t.final_answer IS NOT NULL AND trim(t.final_answer) <> '' THEN 1 ELSE 0 END AS has_answer,
+                        t.error_json, t.cancel_requested, t.created_at, t.started_at, t.completed_at AS finished_at,
+                        t.timeout_secs, t.permission, t.root_task_id, t.parent_task_id,
+                        t.delegation_depth, t.workspace_id, t.workspace_mode, t.worktree_path,
+                        t.model, t.changes_json, s.agent
+                   FROM agent_tasks t JOIN agent_sessions s ON s.session_id = t.session_id
+                  ORDER BY t.rowid",
+            )
+            .map_err(|e| store_error("prepare task summaries", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let status: String = row.get("status")?;
+                Ok((
+                    row.get::<_, String>("task_id")?,
+                    row.get::<_, String>("session_id")?,
+                    status,
+                    row.get::<_, String>("prompt")?,
+                    row.get::<_, i64>("has_answer")? != 0,
+                    row.get::<_, Option<String>>("error_json")?,
+                    row.get::<_, i64>("cancel_requested")? != 0,
+                    row.get::<_, String>("created_at")?,
+                    row.get::<_, Option<String>>("started_at")?,
+                    row.get::<_, Option<String>>("finished_at")?,
+                    row.get::<_, Option<i64>>("timeout_secs")?,
+                    row.get::<_, Option<String>>("permission")?
+                        .unwrap_or_else(|| "read_only".into()),
+                    row.get::<_, Option<String>>("root_task_id")?,
+                    row.get::<_, Option<String>>("parent_task_id")?,
+                    row.get::<_, Option<i64>>("delegation_depth")?,
+                    row.get::<_, Option<String>>("workspace_id")?,
+                    row.get::<_, Option<String>>("workspace_mode")?
+                        .unwrap_or_else(|| "current".into()),
+                    row.get::<_, Option<String>>("worktree_path")?,
+                    row.get::<_, Option<String>>("model")?,
+                    row.get::<_, Option<String>>("changes_json")?,
+                    row.get::<_, Option<String>>("agent")?.unwrap_or_default(),
+                ))
+            })
+            .map_err(|e| store_error("query task summaries", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (
+                task_id,
+                session_id,
+                status,
+                prompt,
+                has_answer,
+                error_json,
+                cancel_requested,
+                created_at,
+                started_at,
+                finished_at,
+                timeout_secs,
+                permission,
+                root_task_id,
+                parent_task_id,
+                delegation_depth,
+                workspace_id,
+                workspace_mode,
+                worktree_path,
+                model,
+                changes_json,
+                agent,
+            ) = row.map_err(|e| store_error("read task summary", e))?;
+            let has_changes = changes_json
+                .as_deref()
+                .is_some_and(|raw| !raw.is_empty() && !raw.contains("\"files\":[]"));
+            out.push(TaskSummary {
+                task_id,
+                session_id,
+                agent,
+                state: parse_state(&status)?,
+                prompt_preview: super::protocol::prompt_preview(&prompt),
+                cancel_requested,
+                created_at,
+                started_at,
+                finished_at,
+                timeout_secs: timeout_secs.map(|secs| secs as u32),
+                has_final_answer: has_answer,
+                error: decode_error(error_json)?,
+                permission: parse_mode(&permission)?,
+                root_task_id,
+                parent_task_id,
+                delegation_depth: delegation_depth.unwrap_or(0) as u32,
+                workspace_id,
+                workspace_mode: WorkspaceMode::parse(&workspace_mode).ok_or_else(|| {
+                    store_error("workspace mode", format!("unknown {workspace_mode}"))
+                })?,
+                worktree_path,
+                model,
+                has_changes,
+            });
+        }
+        Ok(out)
+    }
+
+    fn worktree_tasks(&self) -> Result<Vec<TaskRecord>, AgentError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT t.*, s.provider_session_id AS thread_id FROM agent_tasks t
+                   JOIN agent_sessions s ON s.session_id = t.session_id
+                  WHERE t.worktree_path IS NOT NULL AND t.worktree_path <> ''
+                  ORDER BY t.rowid",
+            )
+            .map_err(|e| store_error("prepare worktree tasks", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let thread: Option<String> = row.get("thread_id")?;
+                read_task(row, thread)
+            })
+            .map_err(|e| store_error("query worktree tasks", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| store_error("read worktree task row", e))?);
+        }
+        Ok(out)
+    }
+
+    fn all_sessions(&self) -> Result<Vec<SessionRecord>, AgentError> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare("SELECT * FROM agent_sessions ORDER BY created_at, rowid")
+            .map_err(|e| store_error("prepare all sessions", e))?;
+        let rows = stmt
+            .query_map([], read_session)
+            .map_err(|e| store_error("query all sessions", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read all sessions", e))
+    }
+
+    fn approvals_filtered(
+        &self,
+        task_id: Option<&str>,
+        status: Option<ApprovalStatus>,
+        limit: usize,
+    ) -> Result<Vec<ApprovalRequestRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_approvals'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect approvals", e))?
+            .is_some();
+        if !has_table {
+            return Ok(Vec::new());
+        }
+        let status_text = status.map(approval_status_str);
+        let mut stmt = conn
+            .prepare(
+                "SELECT * FROM agent_approvals
+                  WHERE (?1 IS NULL OR task_id = ?1)
+                    AND (?2 IS NULL OR status = ?2)
+                  ORDER BY created_at DESC, rowid DESC
+                  LIMIT ?3",
+            )
+            .map_err(|e| store_error("prepare approvals query", e))?;
+        let rows = stmt
+            .query_map(
+                params![task_id, status_text, limit.clamp(1, 500) as i64],
+                read_approval,
+            )
+            .map_err(|e| store_error("query approvals", e))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(|e| store_error("read approvals", e))
+    }
+
+    fn approval_by_id(
+        &self,
+        approval_id: &str,
+    ) -> Result<Option<ApprovalRequestRecord>, AgentError> {
+        let conn = self.conn()?;
+        let has_table = conn
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_approvals'",
+                [],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| store_error("inspect approvals", e))?
+            .is_some();
+        if !has_table {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT * FROM agent_approvals WHERE approval_id = ?1",
+            params![approval_id],
+            read_approval,
+        )
+        .optional()
+        .map_err(|e| store_error("read approval", e))
+    }
+
+    fn active_controls(&self) -> Result<Vec<ControlRecord>, AgentError> {
+        Ok(self
+            .controls()?
+            .into_iter()
+            .filter(|control| matches!(control.status.as_str(), "queued" | "accepted"))
+            .collect())
+    }
+
+    fn active_leases(&self) -> Result<Vec<WorkspaceLeaseRecord>, AgentError> {
+        Ok(self
+            .leases()?
+            .into_iter()
+            .filter(|lease| matches!(lease.state.as_str(), "active" | "orphaned"))
+            .collect())
     }
 
     fn append_event(&self, event: &AgentEventRecord) -> Result<AgentEventRecord, AgentError> {
@@ -893,7 +1258,7 @@ impl TaskStore for SqliteStore {
         }
         let mut stmt = conn
             .prepare(
-                "SELECT agent_id, status, path, realpath, version, source, error, probed_at
+                "SELECT agent_id, status, path, realpath, version, source, error, probed_at, executable_sha256
                    FROM agent_discovery_cache ORDER BY agent_id",
             )
             .map_err(|e| store_error("prepare discovery cache", e))?;
@@ -908,6 +1273,7 @@ impl TaskStore for SqliteStore {
                     source: row.get(5)?,
                     error: row.get(6)?,
                     probed_at: row.get(7)?,
+                    executable_sha256: row.get(8)?,
                 })
             })
             .map_err(|e| store_error("query discovery cache", e))?;
@@ -923,8 +1289,8 @@ impl TaskStore for SqliteStore {
         for record in records {
             tx.execute(
                 "INSERT OR REPLACE INTO agent_discovery_cache
-                    (agent_id, status, path, realpath, version, source, error, probed_at)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                    (agent_id, status, path, realpath, version, source, error, probed_at, executable_sha256)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
                 params![
                     record.agent_id,
                     record.status,
@@ -933,7 +1299,8 @@ impl TaskStore for SqliteStore {
                     record.version,
                     record.source,
                     record.error,
-                    record.probed_at
+                    record.probed_at,
+                    record.executable_sha256
                 ],
             )
             .map_err(|e| store_error("save discovery cache", e))?;
@@ -1241,6 +1608,18 @@ impl TaskStore for MemoryStore {
         let mut tasks = self.tasks.lock().unwrap();
         sessions.insert(session.session_id.clone(), session.clone());
         tasks.insert(task.task_id.clone(), task.clone());
+        Ok(())
+    }
+    fn delete_task(&self, task_id: &str) -> Result<(), AgentError> {
+        self.tasks.lock().unwrap().remove(task_id);
+        self.events
+            .lock()
+            .unwrap()
+            .retain(|event| event.task_id != task_id);
+        self.requests
+            .lock()
+            .unwrap()
+            .retain(|_, request| request.task_id != task_id);
         Ok(())
     }
     fn update_task(&self, task: &TaskRecord) -> Result<(), AgentError> {

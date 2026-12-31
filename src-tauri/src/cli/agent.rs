@@ -332,7 +332,15 @@ impl Client {
                 format!("cannot resolve executable: {e}"),
             )
         })?;
-        let inner = ipc::ensure_service(db_dir, &executable).await?;
+        let (_, caller_token) = agentgate_lib::agent_gateway::workspace::current_caller_env();
+        let inner = if let Some(token) = caller_token {
+            // A CLI invoked inside a delegated agent uses the scoped caller
+            // token for connection-level auth instead of reading the service
+            // token file (which is not exposed to sandboxed agents).
+            ipc::connect_caller(db_dir, &token).await?
+        } else {
+            ipc::ensure_service(db_dir, &executable).await?
+        };
         Ok(Self { inner })
     }
     async fn call(&mut self, method: &str, mut params: Value) -> Result<Value, AgentError> {

@@ -167,6 +167,7 @@ const TASK_ERRORS = new Set([
   "budget_exceeded",
   "recursion_detected",
   "approval_expired",
+  "task_cancelled",
 ]);
 
 export function taskErrorKey(error: NonNullable<TaskSummary["error"]>): string {

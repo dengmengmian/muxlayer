@@ -36,6 +36,12 @@ const SECOND = 1000;
 const FIELD =
   "w-full rounded-md border border-border bg-input px-2.5 py-1.5 text-sm";
 
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 /// 一个任务的全部：交代了什么、答了什么、为什么没完成、改了什么、
 /// 子任务/审批/事件，以及运行中 Steer 与继续原 Session。
 export function TaskInspector({
@@ -235,12 +241,13 @@ export function TaskInspector({
         </InspectorSection>
       )}
 
-      {task.error && (
-        <InspectorSection title={t("agents.task.error")}>
-          <p>{t(taskErrorKey(task.error))}</p>
-          <Technical lines={[task.error.message]} />
-        </InspectorSection>
-      )}
+      {task.error &&
+        !(task.state === "cancelled" && task.error.code === "task_cancelled") && (
+          <InspectorSection title={t("agents.task.error")}>
+            <p>{t(taskErrorKey(task.error))}</p>
+            <Technical lines={[task.error.message]} />
+          </InspectorSection>
+        )}
 
       {(task.final_answer || isRunning) && (
         <InspectorSection title={t("agents.task.answer")}>
@@ -263,18 +270,32 @@ export function TaskInspector({
                 ? ` · base ${changes.base_commit.slice(0, 12)}`
                 : ""}
             </p>
+            {changes?.diff_truncated && (
+              <p className="text-xs text-warn">
+                {t("agents.task.diff_truncated")}
+              </p>
+            )}
             <ul className="flex flex-col gap-1 text-xs">
               {files.map((file) => (
                 <li key={file.path} className="flex min-w-0 items-center gap-2">
-                  <span className="w-16 flex-none text-text-muted">
-                    {file.status}
+                  <span className="w-20 flex-none text-text-muted">
+                    {t(`agents.changes.status.${file.status}`)}
                   </span>
-                  <code className="min-w-0 truncate font-mono">
+                  <code
+                    className="min-w-0 truncate font-mono"
+                    title={file.old_path ? `${file.path} ← ${file.old_path}` : file.path}
+                  >
                     {file.path}
                     {file.old_path ? ` ← ${file.old_path}` : ""}
                   </code>
                   <span className="ml-auto flex-none tabular-nums text-text-secondary">
-                    +{file.additions} −{file.deletions}
+                    {file.binary
+                      ? `${t("agents.changes.binary")}${
+                          file.size_bytes != null
+                            ? ` · ${formatBytes(file.size_bytes)}`
+                            : ""
+                        }`
+                      : `+${file.additions} −${file.deletions}`}
                   </span>
                 </li>
               ))}
@@ -374,10 +395,14 @@ export function TaskInspector({
                   className="link text-left font-mono"
                   onClick={() => onSelectTask?.(node.task_id)}
                 >
-                  {node.agent} · {node.state} · {node.task_id.slice(0, 8)}
+                  {node.agent} · {t(`agents.task.${node.state}`)} ·{" "}
+                  {node.task_id.slice(0, 8)}
                 </button>
                 {node.worktree_path && (
-                  <span className="text-text-muted"> · {node.worktree_path}</span>
+                  <span className="break-all text-text-muted">
+                    {" "}
+                    · {node.worktree_path}
+                  </span>
                 )}
               </li>
             ))}

@@ -11,7 +11,7 @@ calling it.
 | `workspace_write` | Target can enforce authorized workspace edits + build/test commands (see `write_enforcement`) |
 | `resume` / `continue` | Native session can be loaded and continued (same session, no replacement) |
 | `cancel` / `interrupt` | A running turn can be stopped |
-| `steer` | Native in-turn steer is really supported (e.g. Codex, Pi) |
+| `steer` | Native in-turn steer is really supported (Codex, Pi, CodeLeveler via its structured headless control channel) |
 | `follow_up` | Gateway queues a follow-up for the next turn in the same native session |
 | `stream_events` / `structured_output` | Progress/result can be read incrementally / parsed |
 | `native_session` | A real provider session id is persisted and reusable |
@@ -24,7 +24,7 @@ Capability sources are reported separately (`declared`, `negotiated`, `verified`
 permission to run or to claim a capability.
 
 `write_enforcement` states how workspace_write is really enforced:
-`cli_flags+os_sandbox` (Claude Code/Pi on macOS), `native_sandbox` (Codex),
+`cli_flags+os_sandbox` (Claude Code/Pi on macOS; Pi additionally isolates config per session), `native_sandbox` (Codex),
 `agent_permission` (CodeLeveler), `protocol_permission` (ACP). Never claim a
 stronger boundary than reported.
 

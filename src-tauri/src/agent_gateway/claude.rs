@@ -331,8 +331,8 @@ fn validate_cli_init(
     let unexpected: Vec<&String> = tools
         .iter()
         .filter(|t| {
-            !WORKSPACE_WRITE_TOOLS.contains(&t.as_str())
-                && !(allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
+            !(WORKSPACE_WRITE_TOOLS.contains(&t.as_str())
+                || allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
         })
         .collect();
     if !unexpected.is_empty() {
@@ -398,8 +398,8 @@ fn validate_read_only_init(init: &Value, allow_gateway_mcp: bool) -> Result<(), 
     let unexpected: Vec<&String> = tools
         .iter()
         .filter(|t| {
-            !READ_ONLY_TOOLS.contains(&t.as_str())
-                && !(allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
+            !(READ_ONLY_TOOLS.contains(&t.as_str())
+                || allow_gateway_mcp && t.starts_with("mcp__muxlayer__"))
         })
         .collect();
     if !unexpected.is_empty() {
@@ -584,25 +584,31 @@ impl ClaudeAdapter {
             // 允许 Skill 加载，使被委派 Agent 能遵循通用 agent-delegate Skill。
             cli_args.retain(|arg| arg != "--disable-slash-commands");
         }
-        let sandbox_profile = if self.permission == PermissionMode::WorkspaceWrite {
-            if !super::workspace::sandbox_supported() {
-                return Err(AgentError::new(
-                    ErrorCode::UnsupportedPermission,
-                    "Claude Code workspace_write requires the OS write sandbox, which is unavailable on this platform",
-                ));
-            }
+        let workspace_write = self.permission == PermissionMode::WorkspaceWrite;
+        let sandbox_profile = if super::workspace::sandbox_supported() {
             let session_dir = if self.session_dir.as_os_str().is_empty() {
                 std::env::temp_dir().join(format!("muxlayer-claude-{}", uuid::Uuid::new_v4()))
             } else {
                 self.session_dir.clone()
             };
             let _ = std::fs::create_dir_all(&session_dir);
-            let mut roots = vec![cwd.to_path_buf(), session_dir.clone()];
+            let mut roots = vec![session_dir.clone()];
+            if workspace_write {
+                roots.push(cwd.to_path_buf());
+            }
             roots.extend(super::workspace::default_agent_state_roots("claude-code"));
-            Some(super::workspace::write_macos_sandbox_profile(
+            let deny_read = super::workspace::gateway_token_files(&session_dir);
+            Some(super::workspace::write_macos_sandbox_profile_with(
                 &session_dir,
                 &roots,
+                &deny_read,
+                &[],
             )?)
+        } else if workspace_write {
+            return Err(AgentError::new(
+                ErrorCode::UnsupportedPermission,
+                "Claude Code workspace_write requires the OS write sandbox, which is unavailable on this platform",
+            ));
         } else {
             None
         };
@@ -856,7 +862,8 @@ impl AgentAdapter for ClaudeAdapter {
                             turn_id,
                             outcome: TurnOutcome::Interrupted,
                             final_answer: None,
-                            error: Some(adapter(
+                            error: Some(AgentError::new(
+                                ErrorCode::TaskCancelled,
                                 "Claude Code process was terminated by the cancel request",
                             )),
                         });

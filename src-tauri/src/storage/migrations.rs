@@ -314,6 +314,7 @@ fn ensure_additive_tables(conn: &Connection) -> Result<(), AppError> {
             probed_at TEXT NOT NULL
          );",
     )?;
+    add_column_if_missing(conn, "agent_discovery_cache", "executable_sha256", "TEXT")?;
     // Agent Gateway R1：权限 / 任务树 / 工作区 / 预算 / Diff（全部 nullable 或默认值，不 bump 版本）。
     add_column_if_missing(conn, "agent_tasks", "permission", "TEXT")?;
     add_column_if_missing(conn, "agent_tasks", "root_task_id", "TEXT")?;

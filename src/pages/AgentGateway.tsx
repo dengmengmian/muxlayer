@@ -43,6 +43,7 @@ export function AgentGateway() {
   const [path, setPath] = useState<PathTarget | null>(null);
   const [manifestOpen, setManifestOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [taskListRefresh, setTaskListRefresh] = useState(0);
 
   useEffect(() => {
     void detect();
@@ -255,6 +256,7 @@ export function AgentGateway() {
           <TaskList
             agentName={agentName}
             selectedId={opened.task}
+            refreshSignal={taskListRefresh}
             onSelect={(task) => open({ task: task.task_id, by: task.agent })}
           />
         </div>
@@ -301,6 +303,7 @@ export function AgentGateway() {
           agents={agents}
           onCreated={(created) => {
             void detect();
+            setTaskListRefresh((value) => value + 1);
             open({ task: created.task_id });
           }}
           onClose={() => setNewTaskOpen(false)}

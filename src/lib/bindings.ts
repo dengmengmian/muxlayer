@@ -4005,9 +4005,13 @@ export type BudgetUsage = { total_tasks: number; active_tasks: number; max_depth
 export type CapabilityState = "declared" | "discovered" | "negotiated" | "verified" | "effective" | "unsupported" | "unknown"
 export type ChangedFile = { path: string; old_path?: string | null; 
 /**
- * added | modified | deleted | renamed | untracked
+ * added | modified | deleted | renamed | moved | untracked | unavailable
  */
-status: string; additions?: number; deletions?: number; binary?: boolean }
+status: string; additions?: number; deletions?: number; binary?: boolean; 
+/**
+ * 二进制文件/不可读文件没有行数时给出文件大小（字节）。
+ */
+size_bytes?: number | null }
 export type ChangesReport = { workspace: string; is_git?: boolean; base_commit?: string | null; base_tree?: string | null; head_commit?: string | null; base_dirty?: boolean; files?: ChangedFile[]; additions?: number; deletions?: number; untracked?: string[]; diff?: string; diff_truncated?: boolean; note?: string | null; captured_at?: string }
 export type CheckItem = { id: string; name: string; status: string; message: string; detail?: string | null; suggestion?: string | null; 
 /**

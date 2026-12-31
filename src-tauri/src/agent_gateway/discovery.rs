@@ -12,6 +12,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+fn file_sha256(path: &Path) -> Option<String> {
+    super::workspace::sha256_file(path).ok()
+}
+
 pub const PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, specta::Type)]
@@ -83,6 +87,9 @@ pub struct DiscoveryResult {
     /// explicit | env | path | common
     pub source: Option<String>,
     pub error: Option<String>,
+    /// 发现时对可执行文件真实内容计算的 SHA-256；执行前再次校验，防止
+    /// 同一路径的二进制/符号链接目标被替换后继续沿用旧授权。
+    pub executable_sha256: Option<String>,
 }
 
 impl DiscoveryResult {
@@ -396,16 +403,18 @@ pub(crate) async fn discover_binary(
                         "agent manifest is not trusted yet; confirm it before probing or running"
                             .into(),
                     ),
+                    executable_sha256: None,
                 };
             }
             if rules.version_args.is_empty() {
                 return DiscoveryResult {
                     status: DiscoveryStatus::Available,
                     executable: Some(candidate),
-                    realpath: Some(realpath),
+                    realpath: Some(realpath.clone()),
                     version: None,
                     source: Some(source.to_string()),
                     error: None,
+                    executable_sha256: file_sha256(&realpath),
                 };
             }
             let timeout = Duration::from_secs(rules.probe_timeout_secs.clamp(1, 15));
@@ -427,10 +436,11 @@ pub(crate) async fn discover_binary(
                                 return DiscoveryResult {
                                     status: DiscoveryStatus::Available,
                                     executable: Some(candidate),
-                                    realpath: Some(realpath),
+                                    realpath: Some(realpath.clone()),
                                     version: Some(version),
                                     source: Some(source.to_string()),
                                     error: None,
+                                    executable_sha256: file_sha256(&realpath),
                                 };
                             }
                             None => {
@@ -467,10 +477,11 @@ pub(crate) async fn discover_binary(
         Some((candidate, realpath, version, source)) => DiscoveryResult {
             status: DiscoveryStatus::UnsupportedVersion,
             executable: Some(candidate),
-            realpath: Some(realpath),
+            realpath: Some(realpath.clone()),
             version,
             source: Some(source.to_string()),
             error: last_version_error,
+            executable_sha256: file_sha256(&realpath),
         },
         None => DiscoveryResult {
             status: DiscoveryStatus::NotInstalled,
@@ -480,6 +491,7 @@ pub(crate) async fn discover_binary(
             source: None,
             error: last_version_error
                 .or_else(|| Some(format!("no executable found for {:?}", rules.bin_names))),
+            executable_sha256: None,
         },
     }
 }

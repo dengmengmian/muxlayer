@@ -535,7 +535,7 @@ pub struct ApprovalRespondRequest {
     pub responder: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApprovalListQuery {
     #[serde(default)]
     pub task_id: Option<String>,
@@ -692,7 +692,7 @@ pub struct ChangedFile {
     pub path: String,
     #[serde(default)]
     pub old_path: Option<String>,
-    /// added | modified | deleted | renamed | untracked
+    /// added | modified | deleted | renamed | moved | untracked | unavailable
     pub status: String,
     #[serde(default)]
     pub additions: u64,
@@ -700,6 +700,9 @@ pub struct ChangedFile {
     pub deletions: u64,
     #[serde(default)]
     pub binary: bool,
+    /// 二进制文件/不可读文件没有行数时给出文件大小（字节）。
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
@@ -1101,22 +1104,24 @@ pub struct TaskPage {
     pub running: u32,
 }
 
+/// 任务列表摘要：折叠换行和连续空白后取前 160 字符，保证多行 prompt 的关键标识
+/// 也能出现在列表/可访问名称中（仅取首行会漏掉第二行的重要标记）。
+pub(crate) fn prompt_preview(prompt: &str) -> String {
+    let collapsed = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    crate::security::redaction::redact_text(&collapsed)
+        .chars()
+        .take(PROMPT_PREVIEW_CHARS)
+        .collect()
+}
+
 impl TaskSummary {
     pub fn new(task: &TaskRecord, agent: &str) -> Self {
-        let first_line = task
-            .prompt
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default();
         Self {
             task_id: task.task_id.clone(),
             session_id: task.session_id.clone(),
             agent: agent.to_string(),
             state: task.state,
-            prompt_preview: crate::security::redaction::redact_text(first_line.trim())
-                .chars()
-                .take(PROMPT_PREVIEW_CHARS)
-                .collect(),
+            prompt_preview: prompt_preview(&task.prompt),
             cancel_requested: task.cancel_requested,
             created_at: task.created_at.clone(),
             started_at: task.started_at.clone(),
@@ -1330,6 +1335,9 @@ pub struct DiscoveryCacheRecord {
     pub source: Option<String>,
     pub error: Option<String>,
     pub probed_at: String,
+    /// SHA-256 of the discovered executable content at probe time.
+    #[serde(default)]
+    pub executable_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, specta::Type)]
@@ -1611,7 +1619,7 @@ mod tests {
             task.task_id = id.into();
             task.created_at = created.into();
             task.state = state;
-            task.prompt = "\naudit with sk-abcdefghijklmnopqrstuvwxyz012345 now\nsecond".into();
+            task.prompt = "\naudit\nsecond  line\nthird".into();
             TaskSummary::new(&task, agent)
         };
         let all = vec![
@@ -1634,10 +1642,24 @@ mod tests {
             (page.total, page.next_offset, page.running),
             (3, Some(2), 1)
         );
-        assert!(!page.tasks[0]
-            .prompt_preview
-            .contains("abcdefghijklmnopqrstuvwxyz"));
-        assert!(!page.tasks[0].prompt_preview.contains("second"));
+        assert_eq!(page.tasks[0].prompt_preview, "audit second line third");
+        let long = TaskSummary::new(
+            &TaskRecord {
+                prompt: format!("{}\nsecond {}", "x".repeat(300), "y".repeat(300)),
+                ..task(None, 0)
+            },
+            "codex-native",
+        );
+        assert!(long.prompt_preview.starts_with("xxx"));
+        assert_eq!(long.prompt_preview.chars().count(), PROMPT_PREVIEW_CHARS);
+        let marker = TaskSummary::new(
+            &TaskRecord {
+                prompt: "按顺序执行：\nS12-WORK-abc".into(),
+                ..task(None, 0)
+            },
+            "codex-native",
+        );
+        assert!(marker.prompt_preview.contains("S12-WORK-abc"));
         let codex = page_tasks(
             all.into_iter(),
             &TaskQuery {

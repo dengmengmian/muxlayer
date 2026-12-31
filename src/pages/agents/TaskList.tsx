@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Button,
   Dot,
@@ -24,15 +24,21 @@ export function TaskList({
   agentName,
   selectedId,
   onSelect,
+  refreshSignal = 0,
 }: {
   agentName: (id: string) => string;
   selectedId: string | null;
   onSelect: (task: TaskSummary) => void;
+  /// 新建任务后递增，立即刷新列表并回到第一页。
+  refreshSignal?: number;
 }) {
   const { t } = useI18n();
   const [filter, setFilter] = useState<TaskFilter>("all");
   const [offset, setOffset] = useState(0);
-  const { list, error, refresh } = useTasks(filter, offset);
+  useEffect(() => {
+    setOffset(0);
+  }, [refreshSignal]);
+  const { list, error, refresh } = useTasks(filter, offset, refreshSignal);
   const page = list?.page;
   const filters = Object.keys(TASK_FILTERS) as TaskFilter[];
 
@@ -140,6 +146,8 @@ function TaskRow({
     <button
       type="button"
       aria-current={isSelected || undefined}
+      aria-label={`${t(status.key)} ${task.prompt_preview} ${agentName} ${task.task_id.slice(0, 8)}`}
+      title={task.prompt_preview}
       onClick={onSelect}
       className={cn(
         "flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left",

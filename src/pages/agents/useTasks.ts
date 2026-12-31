@@ -8,7 +8,11 @@ export const TASK_PAGE = 20;
 const REFRESH_MS = 5000;
 
 /// 任务列表。服务没开时后端直接读本机记录，所以历史一直看得到。
-export function useTasks(filter: TaskFilter, offset: number) {
+export function useTasks(
+  filter: TaskFilter,
+  offset: number,
+  refreshSignal = 0
+) {
   const [list, setList] = useState<AgentGatewayTaskList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const ticket = useRef(0);
@@ -30,6 +34,12 @@ export function useTasks(filter: TaskFilter, offset: number) {
   }, [filter, offset]);
 
   useEffect(() => void refresh(), [refresh]);
+  const lastSignal = useRef(refreshSignal);
+  useEffect(() => {
+    if (lastSignal.current === refreshSignal) return;
+    lastSignal.current = refreshSignal;
+    void refresh();
+  }, [refreshSignal, refresh]);
   usePolling(refresh, REFRESH_MS);
   return { list, error, refresh };
 }

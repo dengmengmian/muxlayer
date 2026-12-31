@@ -31,6 +31,14 @@ use tokio::{
 
 const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_secs(20);
+
+fn rpc_timeout() -> Duration {
+    std::env::var("AGENTGATE_PI_RPC_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|ms| Duration::from_millis(ms.clamp(100, 120_000)))
+        .unwrap_or(RPC_TIMEOUT)
+}
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 const STDERR_TAIL_BYTES: usize = 4096;
 const PI_MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -62,6 +70,150 @@ fn map_pi_error(message: &str) -> AgentError {
         ErrorCode::Adapter
     };
     AgentError::new(code, crate::security::redaction::redact_text(message))
+}
+
+/// 为 Pi 准备隔离的 Agent 配置目录。用户真实的 `~/.pi/agent`（或
+/// `PI_CODING_AGENT_DIR`）保持只读：只把运行所需的配置文件以符号链接挂入
+/// 会话目录内的隔离目录；锁文件、模型缓存写入都落在隔离目录中。
+/// 返回 (隔离目录, 用户配置目录, 允许只读的配置文件真实路径)。
+fn prepare_isolated_pi_agent_dir(
+    session_dir: &Path,
+) -> Result<(PathBuf, PathBuf, Vec<PathBuf>), AgentError> {
+    let user_agent_dir = std::env::var("PI_CODING_AGENT_DIR")
+        .map(PathBuf::from)
+        .ok()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+            PathBuf::from(home).join(".pi").join("agent")
+        });
+    let user_agent_dir =
+        std::fs::canonicalize(&user_agent_dir).unwrap_or_else(|_| user_agent_dir.to_path_buf());
+    // 隔离目录位于任务可写的 session_dir 内；上一次任务可能把它替换成
+    // symlink（把下一次沙箱可写根指向 $HOME/.ssh 等）。因此每次连接都必须
+    // 不跟随旧链接地删除并重建，拒绝任何非目录/symlink 路径。
+    let session_meta = std::fs::symlink_metadata(session_dir)
+        .map_err(|e| adapter_error(format!("invalid Pi session dir: {e}")))?;
+    if session_meta.file_type().is_symlink() || !session_meta.is_dir() {
+        return Err(adapter_error("Pi session dir must be a real directory"));
+    }
+    let canonical_session = std::fs::canonicalize(session_dir)
+        .map_err(|e| adapter_error(format!("cannot canonicalize Pi session dir: {e}")))?;
+    let isolated = canonical_session.join("pi-agent");
+    match std::fs::symlink_metadata(&isolated) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                std::fs::remove_file(&isolated).map_err(|e| {
+                    adapter_error(format!("cannot remove stale Pi config path: {e}"))
+                })?;
+            } else {
+                std::fs::remove_dir_all(&isolated).map_err(|e| {
+                    adapter_error(format!("cannot reset isolated Pi agent dir: {e}"))
+                })?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(adapter_error(format!(
+                "cannot inspect isolated Pi agent dir: {error}"
+            )))
+        }
+    }
+    std::fs::create_dir(&isolated)
+        .map_err(|e| adapter_error(format!("cannot create isolated Pi agent dir: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&isolated, std::fs::Permissions::from_mode(0o700));
+    }
+    let isolated_meta = std::fs::symlink_metadata(&isolated)
+        .map_err(|e| adapter_error(format!("cannot verify isolated Pi agent dir: {e}")))?;
+    if isolated_meta.file_type().is_symlink() || !isolated_meta.is_dir() {
+        return Err(adapter_error(
+            "isolated Pi agent dir is not a real directory",
+        ));
+    }
+    let canonical_isolated = std::fs::canonicalize(&isolated)
+        .map_err(|e| adapter_error(format!("cannot canonicalize isolated Pi agent dir: {e}")))?;
+    if canonical_isolated != isolated {
+        return Err(adapter_error(
+            "isolated Pi agent dir was redirected outside its session directory",
+        ));
+    }
+    let mut allowed_read = Vec::new();
+    for name in [
+        "auth.json",
+        "models.json",
+        "settings.json",
+        "APPEND_SYSTEM.md",
+    ] {
+        let src = user_agent_dir.join(name);
+        let dst = isolated.join(name);
+        if !src.is_file() {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(&src) {
+            allowed_read.push(canon);
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&src, &dst)
+            .map_err(|e| adapter_error(format!("cannot link Pi config {name}: {e}")))?;
+        #[cfg(not(unix))]
+        {
+            std::fs::copy(&src, &dst)
+                .map_err(|e| adapter_error(format!("cannot copy Pi config {name}: {e}")))?;
+        }
+    }
+    // models-store.json 是可重建的模型缓存，不含凭据；复制到隔离目录允许 Pi
+    // 更新缓存而不触碰用户目录。
+    let store_src = user_agent_dir.join("models-store.json");
+    let store_dst = isolated.join("models-store.json");
+    if store_src.is_file() {
+        let _ = std::fs::copy(&store_src, &store_dst);
+    }
+    Ok((isolated, user_agent_dir, allowed_read))
+}
+
+/// 捕获文件放在 session_dir 之外的随机目录（父目录不在任务可写沙箱根内），
+/// 且读取时拒绝跟随 symlink，避免任务把捕获路径替换成指向服务 token 的链接。
+fn prepare_pi_capture_dir(session_dir: &Path, capture_id: &str) -> Result<PathBuf, AgentError> {
+    let parent = session_dir
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = parent.join(format!(".pi-capture-{capture_id}"));
+    std::fs::create_dir(&dir)
+        .map_err(|e| adapter_error(format!("cannot create Pi capture dir: {e}")))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(dir)
+}
+
+fn read_capture_limited(path: &Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let start = meta.len().saturating_sub(limit);
+    if start > 0 {
+        file.seek(SeekFrom::Start(start)).ok()?;
+    }
+    let mut raw = Vec::new();
+    file.take(limit).read_to_end(&mut raw).ok()?;
+    Some(raw)
 }
 
 struct LineFramer {
@@ -132,6 +284,9 @@ struct PiRpcAdapter {
     state: Mutex<PiTurnState>,
     interrupt_requested: Mutex<Option<String>>,
     identity: Mutex<Option<IdentityReport>>,
+    capture_dir: PathBuf,
+    stderr_path: PathBuf,
+    exit_status_path: PathBuf,
 }
 
 impl Drop for PiRpcAdapter {
@@ -151,6 +306,7 @@ impl Drop for PiRpcAdapter {
                 let _ = child.start_kill();
             }
         }
+        self.cleanup_capture_files();
     }
 }
 
@@ -239,12 +395,29 @@ impl PiRpcFactory {
             args.push("--thinking".into());
             args.push(level.clone());
         }
-        let sandbox_profile = if workspace_write {
-            let mut roots = vec![cwd.clone(), session_dir.clone()];
+        let capture_id = uuid::Uuid::new_v4().simple().to_string();
+        let capture_dir = prepare_pi_capture_dir(&session_dir, &capture_id)?;
+        let stderr_path = capture_dir.join("stderr.log");
+        let exit_status_path = capture_dir.join("exit.status");
+        let (isolated_agent_dir, user_agent_dir, allowed_read) =
+            prepare_isolated_pi_agent_dir(&session_dir)?;
+        // 所有 Pi 实例都运行在隔离配置目录中；macOS 上额外用写沙箱强制只允许
+        // 写入授权根目录（read_only 不包含工作区），用户 ~/.pi/agent 永远不可写。
+        let sandbox_profile = if super::workspace::sandbox_supported() {
+            let mut roots = vec![cwd.clone(), session_dir.clone(), isolated_agent_dir.clone()];
+            if !workspace_write {
+                roots.retain(|root| root != &cwd);
+            }
             roots.extend(super::workspace::default_agent_state_roots("pi"));
-            Some(super::workspace::write_macos_sandbox_profile(
+            let mut deny_read = super::workspace::gateway_token_files(&session_dir);
+            if user_agent_dir.exists() {
+                deny_read.push(user_agent_dir.clone());
+            }
+            Some(super::workspace::write_macos_sandbox_profile_with(
                 &session_dir,
                 &roots,
+                &deny_read,
+                &allowed_read,
             )?)
         } else {
             None
@@ -263,13 +436,16 @@ impl PiRpcFactory {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        // Pi 认证沿用用户配置（HOME 下 auth.json/models.json）；只透传 Pi/Provider 相关环境变量。
+        // Pi 认证沿用用户配置（通过只读链接挂入隔离目录）；只透传 Pi/Provider 相关环境变量。
         super::process::sanitize_child_env(&mut cmd, &[], true);
+        cmd.env("PI_CODING_AGENT_DIR", &isolated_agent_dir);
         cmd.env(
             "MUXLAYER_AGENT_DEPTH",
             options.depth.saturating_add(1).to_string(),
         );
         cmd.env("MUXLAYER_AGENT_TASK_ID", &options.task_id);
+        cmd.env("MUXLAYER_PROVIDER_STDERR_FILE", &stderr_path);
+        cmd.env("MUXLAYER_EXIT_STATUS_FILE", &exit_status_path);
         if let Some(token) = &options.caller_token {
             cmd.env(super::workspace::CALLER_TASK_ENV, &options.task_id);
             cmd.env(super::workspace::CALLER_TOKEN_ENV, token);
@@ -330,6 +506,10 @@ impl PiRpcFactory {
                     for line in framer.feed(&chunk[..n]) {
                         match line {
                             Err(()) => {
+                                for (_, waiter) in pending.lock().unwrap().drain() {
+                                    let _ = waiter
+                                        .send(Err(protocol_error("Pi line exceeded size limit")));
+                                }
                                 let _ = sender.send(json!({"type": "_protocol_error", "reason": "Pi line exceeded size limit"}));
                             }
                             Ok(bytes) => {
@@ -360,6 +540,11 @@ impl PiRpcFactory {
                                         }
                                     }
                                     Err(_) => {
+                                        for (_, waiter) in pending.lock().unwrap().drain() {
+                                            let _ = waiter.send(Err(protocol_error(
+                                                "Pi emitted malformed JSON",
+                                            )));
+                                        }
                                         let _ = sender.send(json!({"type": "_protocol_error", "reason": "Pi emitted malformed JSON"}));
                                     }
                                 }
@@ -397,10 +582,60 @@ impl PiRpcFactory {
             state: Mutex::new(PiTurnState::default()),
             interrupt_requested: Mutex::new(None),
             identity: Mutex::new(None),
+            capture_dir,
+            stderr_path,
+            exit_status_path,
         });
         let state = match adapter_placeholder.rpc("get_state", json!({})).await {
             Ok(state) => state,
-            Err(error) => {
+            Err(mut error) => {
+                // Preserve the real exit status and stderr tail so a startup
+                // failure is diagnosable instead of a bare "output closed".
+                let mut exit = adapter_placeholder.captured_exit();
+                {
+                    let mut child_guard = adapter_placeholder.child.lock().await;
+                    if let Some(child) = child_guard.as_mut() {
+                        match tokio::time::timeout(Duration::from_secs(1), child.wait()).await {
+                            Ok(Ok(status)) => {
+                                if exit.is_none() {
+                                    exit = Some(format!("owner {status}"));
+                                }
+                            }
+                            Ok(Err(e)) => exit = Some(format!("wait error {e}")),
+                            Err(_) => {}
+                        }
+                    }
+                }
+                let tail = {
+                    let captured = adapter_placeholder.captured_stderr();
+                    if captured.is_empty() {
+                        let raw = String::from_utf8_lossy(
+                            &adapter_placeholder.stderr_tail.lock().unwrap(),
+                        )
+                        .trim()
+                        .to_string();
+                        crate::security::redaction::redact_text(&raw)
+                            .chars()
+                            .take(400)
+                            .collect::<String>()
+                    } else {
+                        captured
+                    }
+                };
+                if error.code == ErrorCode::ProcessExited || error.code == ErrorCode::Closed {
+                    let mut detail = String::new();
+                    if let Some(exit) = exit {
+                        detail.push_str(&format!("; {exit}"));
+                    }
+                    if !tail.is_empty() {
+                        detail.push_str(&format!("; stderr: {tail}"));
+                    }
+                    if !detail.is_empty() {
+                        error
+                            .message
+                            .push_str(&format!(" ({})", detail.trim_start_matches("; ")));
+                    }
+                }
                 let _ = adapter_placeholder.shutdown().await;
                 return Err(error);
             }
@@ -485,6 +720,35 @@ impl PiRpcFactory {
 }
 
 impl PiRpcAdapter {
+    fn captured_stderr(&self) -> String {
+        let raw =
+            read_capture_limited(&self.stderr_path, STDERR_TAIL_BYTES as u64).unwrap_or_default();
+        crate::security::redaction::redact_text(String::from_utf8_lossy(&raw).trim())
+            .chars()
+            .take(400)
+            .collect()
+    }
+
+    fn captured_exit(&self) -> Option<String> {
+        let raw = read_capture_limited(&self.exit_status_path, 64)?;
+        String::from_utf8(raw)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<i32>().ok())
+            .map(|code| format!("exit status {code}"))
+    }
+
+    fn cleanup_capture_files(&self) {
+        let _ = std::fs::remove_file(&self.stderr_path);
+        let _ = std::fs::remove_file(&self.exit_status_path);
+        if let Ok(meta) = std::fs::symlink_metadata(&self.capture_dir) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                let _ = std::fs::remove_file(&self.capture_dir);
+            } else {
+                let _ = std::fs::remove_dir_all(&self.capture_dir);
+            }
+        }
+    }
+
     fn apply_identity(
         &self,
         model: Option<String>,
@@ -529,7 +793,7 @@ impl PiRpcAdapter {
             self.pending.lock().unwrap().remove(&id);
             return Err(error);
         }
-        match tokio::time::timeout(RPC_TIMEOUT, rx).await {
+        match tokio::time::timeout(rpc_timeout(), rx).await {
             Ok(Ok(result)) => {
                 result.map_err(|e| AgentError::new(e.code, format!("Pi {command}: {}", e.message)))
             }
@@ -663,17 +927,26 @@ impl AgentAdapter for PiRpcAdapter {
                                 turn_id,
                                 outcome: TurnOutcome::Interrupted,
                                 final_answer: None,
-                                error: Some(adapter_error("Pi exited after cancel")),
+                                error: Some(AgentError::new(
+                                    ErrorCode::TaskCancelled,
+                                    "Pi exited after cancel",
+                                )),
                             });
                         }
                         let tail = {
-                            let raw = String::from_utf8_lossy(&self.stderr_tail.lock().unwrap())
-                                .trim()
-                                .to_string();
-                            crate::security::redaction::redact_text(&raw)
-                                .chars()
-                                .take(300)
-                                .collect::<String>()
+                            let captured = self.captured_stderr();
+                            if captured.is_empty() {
+                                let raw =
+                                    String::from_utf8_lossy(&self.stderr_tail.lock().unwrap())
+                                        .trim()
+                                        .to_string();
+                                crate::security::redaction::redact_text(&raw)
+                                    .chars()
+                                    .take(300)
+                                    .collect::<String>()
+                            } else {
+                                captured.chars().take(300).collect::<String>()
+                            }
                         };
                         let detail = if tail.is_empty() {
                             "Pi process exited".to_string()
@@ -826,14 +1099,21 @@ impl AgentAdapter for PiRpcAdapter {
                         let aborted = message["aborted"] == json!(true);
                         let mut state = std::mem::take(&mut *self.state.lock().unwrap());
                         self.turn.lock().unwrap().take();
-                        self.interrupt_requested.lock().unwrap().take();
+                        let cancel_requested = self.interrupt_requested.lock().unwrap().take();
                         if state.aborted || aborted {
                             return Ok(AdapterEvent::TurnFinished {
                                 thread_id,
                                 turn_id,
                                 outcome: TurnOutcome::Interrupted,
                                 final_answer: None,
-                                error: Some(adapter_error("Pi turn was aborted")),
+                                error: Some(if cancel_requested.is_some() {
+                                    AgentError::new(
+                                        ErrorCode::TaskCancelled,
+                                        "Pi turn was aborted by the cancel request",
+                                    )
+                                } else {
+                                    adapter_error("Pi turn was aborted")
+                                }),
                             });
                         }
                         if let Some(error) = state.last_error.take() {
@@ -974,6 +1254,7 @@ impl AgentAdapter for PiRpcAdapter {
                     "Pi adapter shut down",
                 )));
             }
+            self.cleanup_capture_files();
             Ok(())
         })
     }
@@ -994,8 +1275,347 @@ impl AgentAdapter for PiRpcAdapter {
 mod tests {
     use super::*;
 
+    /// Pi tests serialize because the timeout test temporarily tunes the RPC
+    /// timeout through a process-wide environment variable.
+    static PI_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn isolated_pi_agent_dir_replaces_symlink_escape_and_capture_rejects_symlink() {
+        let _guard = PI_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let user_agent = dir.path().join("user-agent");
+        std::fs::create_dir_all(&user_agent).unwrap();
+        std::fs::write(user_agent.join("auth.json"), "{}").unwrap();
+        let session = dir.path().join("session");
+        std::fs::create_dir_all(&session).unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("marker"), "keep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, session.join("pi-agent")).unwrap();
+        let previous = std::env::var_os("PI_CODING_AGENT_DIR");
+        unsafe {
+            std::env::set_var("PI_CODING_AGENT_DIR", &user_agent);
+        }
+        let result = prepare_isolated_pi_agent_dir(&session);
+        let capture_result = prepare_pi_capture_dir(&session, "capture-test");
+        match previous {
+            Some(value) => unsafe { std::env::set_var("PI_CODING_AGENT_DIR", value) },
+            None => unsafe { std::env::remove_var("PI_CODING_AGENT_DIR") },
+        }
+        let (isolated, _, _) = result.unwrap();
+        let meta = std::fs::symlink_metadata(&isolated).unwrap();
+        assert!(meta.is_dir() && !meta.file_type().is_symlink());
+        assert_eq!(
+            isolated,
+            std::fs::canonicalize(&session).unwrap().join("pi-agent")
+        );
+        assert_eq!(
+            std::fs::read_to_string(outside.join("marker")).unwrap(),
+            "keep"
+        );
+        assert!(!outside.join("auth.json").exists());
+        assert!(std::fs::symlink_metadata(isolated.join("auth.json"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        let capture = capture_result.unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "secret-sentinel").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret, capture.join("stderr.log")).unwrap();
+        assert!(read_capture_limited(&capture.join("stderr.log"), 1024).is_none());
+        std::fs::write(capture.join("exit.status"), "7").unwrap();
+        assert_eq!(
+            read_capture_limited(&capture.join("exit.status"), 64),
+            Some(b"7".to_vec())
+        );
+    }
+
+    #[cfg(unix)]
+    fn fake_pi(dir: &Path, mode: &str, seen: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join(format!("fake-pi-{mode}.sh"));
+        let body = r#"#!/bin/sh
+MODE='@MODE@'
+SESSION_ID=""
+MODEL=""
+PREV=""
+for arg in "$@"; do
+  if [ "$PREV" = "--session-id" ]; then SESSION_ID="$arg"; fi
+  if [ "$PREV" = "--model" ]; then MODEL="$arg"; fi
+  PREV="$arg"
+done
+get_id() { printf '%s' "$1" | sed -E 's/.*"id":"([^"]+)".*/\1/'; }
+case "$MODE" in
+  exit_early) echo "boom-stderr" >&2; exit 7 ;;
+  eof) exit 0 ;;
+  timeout) sleep 30; exit 0 ;;
+esac
+IFS= read -r line
+ID=$(get_id "$line")
+case "$MODE" in
+  wrong_session)
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionId":"other-session","model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"high","messageCount":5,"sessionFile":"/tmp/x"}}\n' "$ID" ;;
+  echo_session|empty_resume)
+    COUNT=3; [ "$MODE" = "empty_resume" ] && COUNT=0
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionId":"%s","model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"high","messageCount":%s,"sessionFile":"/tmp/x"}}\n' "$ID" "$SESSION_ID" "$COUNT" ;;
+  no_session)
+    printf '{"type":"response","id":"%s","success":true,"data":{"model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"high","messageCount":0}}\n' "$ID" ;;
+  error_response)
+    printf '{"type":"response","id":"%s","success":false,"error":"model not found: %s"}\n' "$ID" "$MODEL" ;;
+  bad_json)
+    printf 'not-json\n' ;;
+  *)
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionId":"pi-new","model":{"id":"deepseek-flash","provider":"deepseek"},"thinkingLevel":"high","messageCount":0,"sessionFile":"/tmp/x"}}\n' "$ID" ;;
+esac
+case "$MODE" in
+  ok|wrong_session|echo_session|empty_resume|no_session|error_response|bad_json) sleep 2; exit 0 ;;
+esac
+IFS= read -r line
+ID=$(get_id "$line")
+printf '{"type":"response","id":"%s","success":true,"data":{}}\n' "$ID"
+case "$MODE" in
+  turn_ok)
+    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done"}],"stopReason":"stop","provider":"deepseek","model":"deepseek-flash"}}\n'
+    printf '{"type":"agent_settled"}\n'
+    sleep 1; exit 0 ;;
+  turn_error)
+    printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":""}],"stopReason":"error","errorMessage":"429 rate limit exceeded","provider":"deepseek","model":"deepseek-flash"}}\n'
+    printf '{"type":"agent_settled"}\n'
+    sleep 1; exit 0 ;;
+  turn_wait)
+    printf '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"working"}}\n'
+    IFS= read -r line
+    ID=$(get_id "$line")
+    printf '{"type":"response","id":"%s","success":true,"data":{}}\n' "$ID"
+    printf '{"type":"agent_settled","aborted":true}\n'
+    sleep 1; exit 0 ;;
+  turn_steer)
+    IFS= read -r line
+    printf '%s' "$line" > '@SEEN@'
+    ID=$(get_id "$line")
+    printf '{"type":"response","id":"%s","success":true,"data":{}}\n' "$ID"
+    printf '{"type":"agent_settled"}\n'
+    sleep 1; exit 0 ;;
+esac
+"#
+        .replace("@MODE@", mode)
+        .replace("@SEEN@", &seen.display().to_string());
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    #[cfg(unix)]
+    fn pi_options(dir: &Path, script: &Path, mode: &str) -> (PiRpcFactory, RunOptions) {
+        let factory = PiRpcFactory::new_at(script.to_path_buf(), AgentDescriptor::default());
+        let options = RunOptions {
+            agent_id: "pi".into(),
+            task_id: format!("pi-test-{mode}"),
+            thread_id: None,
+            cwd: dir.to_path_buf(),
+            model: None,
+            provider: None,
+            reasoning_effort: None,
+            session_dir: dir.join(format!("session-{mode}")),
+            depth: 0,
+            permission: PermissionMode::ReadOnly,
+            approval_sink: None,
+            caller_token: None,
+            gateway_mcp: None,
+        };
+        (factory, options)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn startup_failures_keep_real_exit_status_stderr_and_structured_errors() {
+        let _guard = PI_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen.jsonl");
+
+        // Early exit before get_state: error keeps exit code + stderr.
+        let script = fake_pi(dir.path(), "exit_early", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "exit_early");
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::ProcessExited, "{}", error.message);
+        assert!(error.message.contains("Pi get_state"), "{}", error.message);
+        assert!(error.message.contains("exit status"), "{}", error.message);
+        assert!(error.message.contains("boom-stderr"), "{}", error.message);
+
+        // Clean EOF during initialization is still a ProcessExited error.
+        let script = fake_pi(dir.path(), "eof", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "eof");
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::ProcessExited, "{}", error.message);
+        assert!(
+            error.message.contains("Pi closed its output"),
+            "{}",
+            error.message
+        );
+
+        // Structured command error is mapped (model unavailable).
+        let script = fake_pi(dir.path(), "error_response", &seen);
+        let (factory, mut options) = pi_options(dir.path(), &script, "error_response");
+        options.provider = Some("deepseek".into());
+        options.model = Some("bad-model".into());
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::ModelUnavailable, "{}", error.message);
+        assert!(error.message.contains("model not found: bad-model"));
+
+        // Malformed protocol output fails closed as protocol error.
+        let script = fake_pi(dir.path(), "bad_json", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "bad_json");
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::Protocol, "{}", error.message);
+
+        // Missing sessionId fails closed.
+        let script = fake_pi(dir.path(), "no_session", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "no_session");
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::Protocol, "{}", error.message);
+        assert!(error.message.contains("no sessionId"));
+
+        // Native default (no provider/model) works.
+        let script = fake_pi(dir.path(), "ok", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "ok");
+        let adapter = factory.connect_impl(&options).await.unwrap();
+        assert_eq!(adapter.native_session_id().await.as_deref(), Some("pi-new"));
+        adapter.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resume_requires_the_same_native_session_and_nonempty_history() {
+        let _guard = PI_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen.jsonl");
+
+        // Correct resume identity succeeds.
+        let script = fake_pi(dir.path(), "echo_session", &seen);
+        let (factory, mut options) = pi_options(dir.path(), &script, "echo_session");
+        options.thread_id = Some("req-session".into());
+        let adapter = factory.connect_impl(&options).await.unwrap();
+        assert_eq!(
+            adapter.native_session_id().await.as_deref(),
+            Some("req-session")
+        );
+        adapter.shutdown().await.unwrap();
+
+        // A different session id is never accepted as a resume.
+        let script = fake_pi(dir.path(), "wrong_session", &seen);
+        let (factory, mut options) = pi_options(dir.path(), &script, "wrong_session");
+        options.thread_id = Some("req-session".into());
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::SessionNotFound, "{}", error.message);
+        assert!(error.message.contains("refusing to start a fresh session"));
+
+        // Same id but messageCount=0 (nothing loaded) is refused.
+        let script = fake_pi(dir.path(), "empty_resume", &seen);
+        let (factory, mut options) = pi_options(dir.path(), &script, "empty_resume");
+        options.thread_id = Some("req-session".into());
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        assert_eq!(error.code, ErrorCode::SessionNotFound, "{}", error.message);
+        assert!(error.message.contains("messageCount=0"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn get_state_timeout_is_bounded_and_reported_as_timeout() {
+        let _guard = PI_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen.jsonl");
+        let script = fake_pi(dir.path(), "timeout", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "timeout");
+        std::env::set_var("AGENTGATE_PI_RPC_TIMEOUT_MS", "400");
+        let error = factory.connect_impl(&options).await.err().unwrap();
+        std::env::remove_var("AGENTGATE_PI_RPC_TIMEOUT_MS");
+        assert_eq!(error.code, ErrorCode::Adapter, "{}", error.message);
+        assert!(error.timed_out, "{}", error.message);
+        assert!(error.message.contains("did not respond"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn turn_completion_error_steer_and_cancel_keep_real_outcomes() {
+        let _guard = PI_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = dir.path().join("seen.jsonl");
+
+        // Structured error event -> Failed with mapped code.
+        let script = fake_pi(dir.path(), "turn_error", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "turn_error");
+        let adapter = factory.connect_impl(&options).await.unwrap();
+        let thread = adapter.start_thread(dir.path()).await.unwrap();
+        let _turn = adapter.start_turn(&thread, "do work").await.unwrap();
+        let outcome = loop {
+            match adapter.next_event().await.unwrap() {
+                AdapterEvent::Progress { .. } => continue,
+                AdapterEvent::TurnFinished { outcome, error, .. } => {
+                    assert_eq!(outcome, TurnOutcome::Failed);
+                    assert_eq!(error.unwrap().code, ErrorCode::RateLimited);
+                    break outcome;
+                }
+                AdapterEvent::ProcessExited { message } => panic!("exited: {message}"),
+            }
+        };
+        assert_eq!(outcome, TurnOutcome::Failed);
+        adapter.shutdown().await.unwrap();
+
+        // Native steer is delivered as an RPC command on the running turn.
+        let script = fake_pi(dir.path(), "turn_steer", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "turn_steer");
+        let adapter = factory.connect_impl(&options).await.unwrap();
+        let thread = adapter.start_thread(dir.path()).await.unwrap();
+        let turn = adapter.start_turn(&thread, "do work").await.unwrap();
+        adapter.steer(&thread, &turn, "ADD-BOUNDARY").await.unwrap();
+        let outcome = loop {
+            match adapter.next_event().await.unwrap() {
+                AdapterEvent::Progress { .. } => continue,
+                AdapterEvent::TurnFinished { outcome, .. } => break outcome,
+                AdapterEvent::ProcessExited { message } => panic!("exited: {message}"),
+            }
+        };
+        assert_eq!(outcome, TurnOutcome::Completed);
+        let sent: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+        assert_eq!(sent["type"], "steer");
+        assert_eq!(sent["message"], "ADD-BOUNDARY");
+        adapter.shutdown().await.unwrap();
+
+        // Cancel while running: aborted turn is reported as TaskCancelled, not
+        // as a generic adapter error.
+        let script = fake_pi(dir.path(), "turn_wait", &seen);
+        let (factory, options) = pi_options(dir.path(), &script, "turn_wait");
+        let adapter = factory.connect_impl(&options).await.unwrap();
+        let thread = adapter.start_thread(dir.path()).await.unwrap();
+        let turn = adapter.start_turn(&thread, "do work").await.unwrap();
+        // Wait for the first progress event so the turn is genuinely running.
+        match adapter.next_event().await.unwrap() {
+            AdapterEvent::Progress { .. } => {}
+            other => panic!("expected progress, got {other:?}"),
+        }
+        adapter.interrupt(&thread, &turn).await.unwrap();
+        let outcome = loop {
+            match adapter.next_event().await.unwrap() {
+                AdapterEvent::Progress { .. } => continue,
+                AdapterEvent::TurnFinished { outcome, error, .. } => {
+                    assert_eq!(outcome, TurnOutcome::Interrupted);
+                    assert_eq!(error.unwrap().code, ErrorCode::TaskCancelled);
+                    break outcome;
+                }
+                AdapterEvent::ProcessExited { message } => panic!("exited: {message}"),
+            }
+        };
+        assert_eq!(outcome, TurnOutcome::Interrupted);
+        adapter.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn provider_without_model_is_rejected_before_spawn() {
+        let _guard = PI_TEST_LOCK.lock().await;
         let factory = PiRpcFactory::new_at(
             PathBuf::from("/nonexistent/pi-for-validation-test"),
             AgentDescriptor::default(),
