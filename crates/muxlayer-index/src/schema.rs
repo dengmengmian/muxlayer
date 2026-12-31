@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS index_directories (
     generation INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_index_dir_parent_name
-    ON index_directories(parent_id, name);
+    ON index_directories(scope_fingerprint, parent_id, name);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_index_dir_identity
     ON index_directories(scope_fingerprint, identity_known, identity_hi, identity_lo)
     WHERE identity_known = 1;
@@ -112,6 +112,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_index_file_identity
 CREATE INDEX IF NOT EXISTS idx_index_file_scope ON index_file_objects(scope_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_index_file_scope_allocated
     ON index_file_objects(scope_fingerprint, allocated_bytes DESC, id);
+CREATE INDEX IF NOT EXISTS idx_index_file_scope_hardlinked
+    ON index_file_objects(scope_fingerprint)
+    WHERE nlink_known = 1 AND nlink > 1;
+CREATE INDEX IF NOT EXISTS idx_index_file_scope_clone
+    ON index_file_objects(scope_fingerprint, clone_id)
+    WHERE clone_known = 1 AND (ext_flags & 64) != 0 AND clone_ref_count > 1;
 CREATE INDEX IF NOT EXISTS idx_index_file_allocated
     ON index_file_objects(allocated_bytes DESC, id);
 CREATE INDEX IF NOT EXISTS idx_index_file_logical
@@ -134,6 +140,8 @@ CREATE INDEX IF NOT EXISTS idx_index_entry_object
 CREATE INDEX IF NOT EXISTS idx_index_entry_child
     ON index_directory_entries(child_dir_id);
 CREATE INDEX IF NOT EXISTS idx_index_entry_kind ON index_directory_entries(kind);
+CREATE INDEX IF NOT EXISTS idx_index_entry_scope_kind
+    ON index_directory_entries(scope_fingerprint, kind);
 CREATE TABLE IF NOT EXISTS index_directory_aggregates (
     scope_fingerprint TEXT NOT NULL,
     dir_id INTEGER NOT NULL,

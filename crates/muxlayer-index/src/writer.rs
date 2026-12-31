@@ -229,15 +229,15 @@ impl<'a> FullScanWriter<'a> {
             [&spec.scope_fingerprint],
         )?;
         tx.execute(
+            "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
+            [&spec.scope_fingerprint],
+        )?;
+        tx.execute(
             "DELETE FROM index_directories WHERE scope_fingerprint = ?1",
             [&spec.scope_fingerprint],
         )?;
         tx.execute(
             "DELETE FROM index_dirty_directories WHERE root_key = ?1",
-            [&spec.scope_fingerprint],
-        )?;
-        tx.execute(
-            "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
             [&spec.scope_fingerprint],
         )?;
         tx.execute(
@@ -695,7 +695,7 @@ impl<'a> FullScanWriter<'a> {
         let mut dirs: Vec<(i64, Agg)> = Vec::new();
         {
             let mut stmt = self.tx.prepare_cached(
-                "SELECT id, parent_id, depth FROM index_directories WHERE scope_fingerprint = ?1",
+                "SELECT id, parent_id, depth FROM index_directories NOT INDEXED WHERE scope_fingerprint = ?1",
             )?;
             let rows = stmt.query_map([&self.scope], |r| {
                 Ok((
@@ -752,17 +752,27 @@ impl<'a> FullScanWriter<'a> {
                 p.total_alloc = p.total_alloc.saturating_add(child_total);
                 p.total_logical = p.total_logical.saturating_add(child_logical);
                 p.file_count = p.file_count.saturating_add(child_files);
-                p.dir_count = p.dir_count.saturating_add(1 + child_dirs);
+                p.dir_count = p.dir_count.saturating_add(child_dirs);
                 p.shared = p.shared.saturating_add(child_shared);
                 p.unknown = p.unknown.saturating_add(child_unknown);
                 let _ = child_depth;
             }
         }
         let mut stmt = self.tx.prepare_cached(
-            "INSERT OR REPLACE INTO index_directory_aggregates(scope_fingerprint, dir_id, generation,
+            "INSERT INTO index_directory_aggregates(scope_fingerprint, dir_id, generation,
                 total_allocated, total_logical, file_count, dir_count, direct_bytes, shared_bytes,
                 unknown_bytes, newest_mtime_ns, depth)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
+             ON CONFLICT(scope_fingerprint, dir_id) DO UPDATE SET
+                generation = excluded.generation,
+                total_allocated = excluded.total_allocated,
+                total_logical = excluded.total_logical,
+                file_count = excluded.file_count,
+                dir_count = excluded.dir_count,
+                direct_bytes = excluded.direct_bytes,
+                shared_bytes = excluded.shared_bytes,
+                unknown_bytes = excluded.unknown_bytes,
+                depth = excluded.depth",
         )?;
         for (id, agg) in &dirs {
             stmt.execute(params![
@@ -900,12 +910,12 @@ pub fn compute_accounting_for_scope(
     let mut logical_total: u64 = 0;
     let mut simple_reclaimable: u64 = 0;
     let mut hardlinked_alloc: u64 = 0;
-    let mut nlink_unknown_alloc: u64 = 0;
     let mut partial_shared_alloc: u64 = 0;
     let mut unknown_alloc_logical: u64 = 0;
     let mut allocated_unknown_count: u64 = 0;
     let mut dirs: u64 = 0;
     let mut symlinks: u64 = 0;
+    let mut entries_files_count: u64 = 0;
     {
         let mut stmt = conn.prepare_cached(
             "SELECT
@@ -919,7 +929,7 @@ pub fn compute_accounting_for_scope(
                 clone_ref_count,
                 nlink_known,
                 nlink
-             FROM index_file_objects WHERE scope_fingerprint = ?1",
+             FROM index_file_objects NOT INDEXED WHERE scope_fingerprint = ?1",
         )?;
         let rows = stmt.query_map([scope], |r| {
             Ok((
@@ -959,7 +969,9 @@ pub fn compute_accounting_for_scope(
                 partial_shared_alloc = partial_shared_alloc.saturating_add(alloc);
                 estimated = true;
             } else if nlink_known == 0 {
-                nlink_unknown_alloc = nlink_unknown_alloc.saturating_add(alloc);
+                // Link count unavailable: allocation is known, but sharing and
+                // reclaimability cannot be proven; keep out of shared/unknown
+                // byte totals and out of reclaimable, mark estimated.
                 estimated = true;
             } else if nlink > 1 {
                 hardlinked_alloc = hardlinked_alloc.saturating_add(alloc);
@@ -969,15 +981,19 @@ pub fn compute_accounting_for_scope(
         }
     }
     // Hardlink objects: reclaimable only when all links are inside this scope.
+    // Driven by the small partial index of hardlinked objects; each object's
+    // entry count uses the entry-object index (no scan of all entries).
     let mut hardlinked_reclaimable: u64 = 0;
+    let mut hardlink_attributed_extra: u64 = 0;
     {
         let mut stmt = conn.prepare_cached(
-            "SELECT f.nlink, f.allocated_bytes, COUNT(e.id)
+            "SELECT f.nlink, f.allocated_bytes,
+                    (SELECT COUNT(*) FROM index_directory_entries e
+                      WHERE e.scope_fingerprint = ?1 AND e.file_object_id = f.id)
              FROM index_file_objects f
-             LEFT JOIN index_directory_entries e
-               ON e.file_object_id = f.id AND e.scope_fingerprint = f.scope_fingerprint
-             WHERE f.scope_fingerprint = ?1 AND f.allocated_known = 1 AND f.nlink_known = 1 AND f.nlink > 1
-             GROUP BY f.id",
+             WHERE f.scope_fingerprint = ?1
+               AND f.allocated_known = 1 AND f.nlink_known = 1 AND f.nlink > 1
+               AND NOT (f.clone_known = 1 AND (f.ext_flags & 64) != 0 AND f.clone_ref_count > 1)",
         )?;
         let rows = stmt.query_map([scope], |r| {
             Ok((
@@ -988,8 +1004,14 @@ pub fn compute_accounting_for_scope(
         })?;
         for row in rows {
             let (nlink, alloc, occurrences) = row?;
-            if occurrences >= nlink {
-                hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(alloc.max(0) as u64);
+            let alloc = alloc.max(0) as u64;
+            let occ = occurrences.max(0) as u64;
+            if occ > 1 {
+                hardlink_attributed_extra = hardlink_attributed_extra
+                    .saturating_add((occ - 1).saturating_mul(alloc));
+            }
+            if occ >= nlink.max(0) as u64 {
+                hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(alloc);
             }
         }
     }
@@ -1004,8 +1026,7 @@ pub fn compute_accounting_for_scope(
              FROM index_file_objects
              WHERE scope_fingerprint = ?1 AND allocated_known = 1 AND clone_known = 1
                AND (ext_flags & 64) != 0 AND clone_ref_count > 1
-             GROUP BY volume_id, clone_id
-             HAVING COUNT(*) > 1",
+             GROUP BY volume_id, clone_id",
         )?;
         let rows = stmt.query_map([scope], |r| {
             Ok((
@@ -1018,6 +1039,9 @@ pub fn compute_accounting_for_scope(
             let (n, alloc, refcnt) = row?;
             let n = n.max(0) as u64;
             let alloc = alloc.max(0) as u64;
+            if n == 0 {
+                continue;
+            }
             if n > 1 {
                 clone_dedupe = clone_dedupe.saturating_add((n - 1).saturating_mul(alloc));
                 clone_aliases = clone_aliases.saturating_add(n - 1);
@@ -1026,18 +1050,15 @@ pub fn compute_accounting_for_scope(
             if n >= refcnt.max(0) as u64 {
                 clone_reclaimable = clone_reclaimable.saturating_add(alloc);
             } else {
+                // Includes single in-scope member whose clone sibling lives
+                // outside the scope: shared + uncertain, never reclaimable.
                 estimated = true;
             }
         }
     }
-    // Entry-level attributed bytes (naive per-path) and non-file counts.
-    let attributed: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN f.allocated_known = 1 THEN f.allocated_bytes ELSE 0 END), 0)
-         FROM index_directory_entries e JOIN index_file_objects f ON f.id = e.file_object_id
-         WHERE e.scope_fingerprint = ?1 AND e.kind = 0",
-        [scope],
-        |r| r.get(0),
-    )?;
+    // Entry-level attributed bytes: unique file objects (naive_allocated) plus
+    // duplicate directory entries of hardlinked objects.
+    let attributed = naive_allocated.saturating_add(hardlink_attributed_extra) as i64;
     {
         let mut stmt = conn.prepare_cached(
             "SELECT kind, COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 GROUP BY kind",
@@ -1048,6 +1069,7 @@ pub fn compute_accounting_for_scope(
         for row in rows {
             let (kind, count) = row?;
             match kind {
+                0 => entries_files_count = count.max(0) as u64,
                 1 => dirs = count.max(0) as u64,
                 2 => symlinks = count.max(0) as u64,
                 _ => {}
@@ -1055,13 +1077,10 @@ pub fn compute_accounting_for_scope(
         }
     }
     let allocated = naive_allocated.saturating_sub(clone_dedupe);
-    let unknown = unknown_alloc_logical
-        .saturating_add(partial_shared_alloc)
-        .saturating_add(nlink_unknown_alloc);
+    let unknown = unknown_alloc_logical.saturating_add(partial_shared_alloc);
     let shared = hardlinked_alloc
         .saturating_add(clone_shared)
-        .saturating_add(partial_shared_alloc)
-        .saturating_add(nlink_unknown_alloc);
+        .saturating_add(partial_shared_alloc);
     let mut reclaimable = simple_reclaimable
         .saturating_add(hardlinked_reclaimable)
         .saturating_add(clone_reclaimable);
@@ -1089,11 +1108,55 @@ pub fn compute_accounting_for_scope(
     summary.hardlinks_deduped = 0;
     summary.clone_aliases = clone_aliases;
     // Hard link dedupe count: file entries beyond unique file objects.
-    let entries_files: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 AND kind = 0",
-        [scope],
-        |r| r.get(0),
-    )?;
-    summary.hardlinks_deduped = (entries_files.max(0) as u64).saturating_sub(object_count);
+    summary.hardlinks_deduped = entries_files_count.saturating_sub(object_count);
     Ok(summary)
+}
+
+
+/// Remove all rows belonging to a retired scope fingerprint. Used when the
+/// scope settings change (new fingerprint for the same root).
+pub fn delete_scope_data(conn: &Connection, scope: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_directory_aggregates WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_file_objects WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_directories WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_dirty_directories WHERE root_key = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_accounting WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_change_cursors WHERE root_key = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_scopes WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.execute(
+        "DELETE FROM index_generations WHERE scope_fingerprint = ?1",
+        [scope],
+    )?;
+    tx.commit()?;
+    Ok(())
 }

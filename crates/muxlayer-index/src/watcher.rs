@@ -100,19 +100,14 @@ impl EventQueue {
         self.last_event_at = Some(now);
         self.events_seen += 1;
         self.cursor = self.cursor.max(event.cursor);
-        if self.dirty.len() >= self.capacity {
-            // Over capacity: mark loss so the caller recalibrates instead of
-            // silently discarding a change in a random directory.
-            self.dropped = true;
-            return;
-        }
         let mut path = event.path.clone();
         if self.fold_to_dirs && !event.is_dir {
             if let Some(parent) = path.parent() {
                 path = parent.to_path_buf();
             }
         }
-        // Folding: if an ancestor directory is already dirty, skip children.
+        // Folding: if an ancestor directory is already dirty, skip children
+        // before applying the capacity check.
         if self
             .dirty
             .iter()
@@ -122,11 +117,24 @@ impl EventQueue {
         }
         self.dirty
             .retain(|existing| !existing.starts_with(&path));
+        if self.dirty.len() >= self.capacity {
+            // Over capacity after folding: mark loss so the caller
+            // recalibrates instead of silently discarding a change.
+            self.dropped = true;
+            return;
+        }
         self.dirty.insert(path);
     }
 
     pub fn mark_lost(&mut self) {
         self.dropped = true;
+        // Ensure the queue becomes eligible for `ready()` / `take()` even
+        // when the loss signal carried no path events.
+        let now = Instant::now();
+        if self.first_at.is_none() {
+            self.first_at = Some(now);
+        }
+        self.last_event_at = Some(now);
     }
 
     pub fn pending(&self) -> usize {
@@ -460,7 +468,7 @@ mod macos {
                 let mut guard = self.state.events.lock().unwrap();
                 std::mem::take(&mut *guard)
             };
-            let lost = self.state.lost_reason.lock().unwrap().clone();
+            let lost = self.state.lost_reason.lock().unwrap().take();
             let latest = self.latest_event_id();
             EventBatch {
                 events,

@@ -92,6 +92,7 @@ fn no_change_sync_is_fast_incremental_and_preserves_generation() {
         coverage_json: "{}".into(),
         cursor: Some(cursor),
         concurrency: 4,
+        exclude_paths: Vec::new(),
     };
     let out = sync_scope(&mut db, &req, None).unwrap();
     assert_eq!(out.mode, "incremental");
@@ -251,6 +252,7 @@ fn scope_outside_root_dirty_is_ignored() {
             coverage_json: "{}".into(),
             cursor: None,
             concurrency: 2,
+            exclude_paths: Vec::new(),
         },
         None,
     )
@@ -278,6 +280,7 @@ fn missing_scope_falls_back_to_full() {
             coverage_json: "{}".into(),
             cursor: None,
             concurrency: 2,
+            exclude_paths: Vec::new(),
         },
         None,
     )
@@ -285,4 +288,54 @@ fn missing_scope_falls_back_to_full() {
     assert_eq!(out.mode, "full");
     assert!(out.fell_back_to_full);
     assert!(out.full.is_some());
+}
+
+#[test]
+fn excluded_paths_are_not_indexed_or_reintroduced_by_incremental() {
+    let tmp = TempDir::new().unwrap();
+    let root = fixture(&tmp);
+    let excluded = root.join("selfdata");
+    fs::create_dir_all(&excluded).unwrap();
+    fs::write(excluded.join("index.sqlite"), vec![1u8; 4096]).unwrap();
+    let db_path = tmp.path().join("exclude-index.sqlite");
+    let mut db = IndexDb::open(&db_path).unwrap();
+    let spec = ScopeSpec::for_root(&root);
+    let report = muxlayer_index::sync::build_full_index_with_excludes(
+        &mut db,
+        &spec,
+        4,
+        None,
+        "{}",
+        None,
+        std::slice::from_ref(&excluded),
+    )
+    .unwrap();
+    assert!(report.counters.entries > 0);
+    let dump = query::dump_entries(&db.conn, &spec.scope_fingerprint).unwrap();
+    assert!(
+        !dump.iter().any(|e| e.path.contains("selfdata")),
+        "excluded subtree must not be indexed"
+    );
+    // Incremental parent refresh must not re-add the excluded subtree.
+    fs::write(root.join("a/new.bin"), vec![2u8; 1024]).unwrap();
+    fs::write(excluded.join("index.sqlite"), vec![1u8; 8192]).unwrap();
+    let out = sync_scope(
+        &mut db,
+        &SyncRequest {
+            scope: spec.clone(),
+            full_rebuild: false,
+            dirty: vec![DirtyDir::recursive(root.clone(), "test")],
+            events_lost: false,
+            coverage_json: "{}".into(),
+            cursor: None,
+            concurrency: 2,
+            exclude_paths: vec![excluded.clone()],
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(out.mode, "incremental");
+    let dump = query::dump_entries(&db.conn, &spec.scope_fingerprint).unwrap();
+    assert!(dump.iter().any(|e| e.path.ends_with("a/new.bin")));
+    assert!(!dump.iter().any(|e| e.path.contains("selfdata")));
 }

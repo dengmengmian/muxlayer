@@ -115,12 +115,51 @@ impl RootWatcher {
 
     #[cfg(target_os = "macos")]
     fn latest_cursor(&self) -> Option<i64> {
-        self.fse.as_ref().map(|f| f.latest_event_id() as i64)
+        self.fse.as_ref().map(|f| {
+            f.latest_event_id().max(f.baseline_event_id()) as i64
+        })
     }
 
     #[cfg(not(target_os = "macos"))]
     fn latest_cursor(&self) -> Option<i64> {
         None
+    }
+}
+
+
+fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec) {
+    let stale: Vec<String> = {
+        let Ok(guard) = shared.index_db.lock() else {
+            return;
+        };
+        let Some(db) = guard.as_ref() else {
+            return;
+        };
+        let Ok(scopes) = query::list_scopes(&db.conn) else {
+            return;
+        };
+        scopes
+            .into_iter()
+            .filter(|s| s.root_path == keep.root && s.scope_fingerprint != keep.scope_fingerprint)
+            .map(|s| s.scope_fingerprint)
+            .collect()
+    };
+    if stale.is_empty() {
+        return;
+    }
+    if let Ok(guard) = shared.index_db.lock() {
+        if let Some(db) = guard.as_ref() {
+            for fp in &stale {
+                if let Err(e) = muxlayer_index::writer::delete_scope_data(&db.conn, fp) {
+                    eprintln!("[cleanup] failed to prune stale index scope {fp}: {e}");
+                }
+            }
+        }
+    }
+    if let Ok(mut watchers) = shared.index_watchers.lock() {
+        watchers.retain(|w| {
+            !(w.root == keep.root && stale.contains(&w.scope_fingerprint))
+        });
     }
 }
 
@@ -229,10 +268,21 @@ fn ensure_watcher(
     Ok(())
 }
 
-fn dirty_from_batch(batch: &muxlayer_index::watcher::EventBatch) -> Vec<DirtyDir> {
+fn is_self_index_path(shared: &CleanupShared, path: &std::path::Path) -> bool {
+    path == shared.app_data_dir
+        || path.starts_with(&shared.app_data_dir)
+        || path == shared.quarantine_root
+        || path.starts_with(&shared.quarantine_root)
+}
+
+fn dirty_from_batch(
+    shared: &CleanupShared,
+    batch: &muxlayer_index::watcher::EventBatch,
+) -> Vec<DirtyDir> {
     batch
         .events
         .iter()
+        .filter(|e| !is_self_index_path(shared, &e.path))
         .map(|e| DirtyDir {
             path: e.path.clone(),
             reason: "fsevent".to_string(),
@@ -272,6 +322,12 @@ fn run_index_sync(
             valid_from: 0,
         }
     });
+    let exclude_paths = vec![
+        shared.app_data_dir.clone(),
+        shared.quarantine_root.clone(),
+        index_db_path(shared),
+    ];
+    dirty.retain(|d| exclude_paths.iter().all(|ex| !d.path.starts_with(ex)));
     let req = SyncRequest {
         scope: spec.clone(),
         full_rebuild,
@@ -283,6 +339,7 @@ fn run_index_sync(
             .map(|n| n.get())
             .unwrap_or(2)
             .clamp(1, 8),
+        exclude_paths,
     };
     let mut guard = shared
         .index_db
@@ -392,10 +449,10 @@ pub fn sync_index_for_scope(
                             .find(|w| w.scope_fingerprint == spec.scope_fingerprint)
                             .and_then(|w| w.take_dirty(false))
                     })
-                    .map(|batch| (dirty_from_batch(&batch), batch))
+                    .map(|batch| (dirty_from_batch(shared, &batch), batch))
             };
             match post {
-                Some((dirty, batch)) if !dirty.is_empty() => {
+                Some((dirty, batch)) if !dirty.is_empty() || batch.lost_continuity => {
                     let latest = batch
                         .cursor
                         .max(baseline)
@@ -436,7 +493,7 @@ pub fn sync_index_for_scope(
                             .find(|w| w.scope_fingerprint == spec.scope_fingerprint)
                             .and_then(|w| w.take_dirty(false))
                     })
-                    .map(|batch| (dirty_from_batch(&batch), batch))
+                    .map(|batch| (dirty_from_batch(shared, &batch), batch))
             };
             match pending {
                 Some((dirty, batch)) => {
@@ -457,6 +514,10 @@ pub fn sync_index_for_scope(
                 }
             }
         };
+        // Remove stale index scopes for the same root (e.g. scope settings or
+        // exclusions changed the fingerprint) so summaries never double count
+        // and retired watchers do not keep emitting events.
+        prune_stale_scopes(shared, &spec);
         info.mode = Some(outcome.mode.clone());
         info.generation = Some(outcome.generation);
         info.fell_back_to_full = outcome.fell_back_to_full;
@@ -1224,12 +1285,17 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                         root: w.root.clone(),
                         scope_fingerprint: w.scope_fingerprint.clone(),
                     };
-                    let cursor = batch
-                        .cursor
-                        .max(w.latest_cursor().unwrap_or(0));
+                    // Only persist the cursor that corresponds to the drained
+                    // batch; reading a newer live id here could skip events
+                    // still buffered in FSEvents across a crash.
+                    let cursor = batch.cursor;
+                    let dirty = dirty_from_batch(shared, &batch);
+                    if dirty.is_empty() && !batch.lost_continuity {
+                        continue;
+                    }
                     work.push((
                         spec,
-                        dirty_from_batch(&batch),
+                        dirty,
                         batch.lost_continuity,
                         Some(cursor),
                     ));

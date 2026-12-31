@@ -482,7 +482,9 @@ struct ProjectSizeSink {
     kinds: Vec<ProjectKind>,
     build_prefixes: Vec<PathBuf>,
     size: ProjectSize,
-    seen_inodes: HashSet<(u64, u64, u64)>,
+    /// Multi-link files are accumulated per identity and merged after the
+    /// parallel walk so hardlinks split across worker sinks are counted once.
+    hardlinks: HashMap<(u64, u64, u64), (u64, u8, Option<i64>)>,
 }
 
 impl Default for ProjectSizeSink {
@@ -492,17 +494,49 @@ impl Default for ProjectSizeSink {
             kinds: Vec::new(),
             build_prefixes: Vec::new(),
             size: ProjectSize::default(),
-            seen_inodes: HashSet::new(),
+            hardlinks: HashMap::new(),
         }
+    }
+}
+
+impl ProjectSizeSink {
+    fn add_classified(&mut self, cat: u8, allocated: u64, mtime_ms: Option<i64>) {
+        match cat {
+            0 => self.size.build = self.size.build.saturating_add(allocated),
+            1 => self.size.deps = self.size.deps.saturating_add(allocated),
+            2 => self.size.other = self.size.other.saturating_add(allocated),
+            _ => {
+                self.size.source = self.size.source.saturating_add(allocated);
+                if let Some(ms) = mtime_ms {
+                    self.size.activity_ms =
+                        Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
+                }
+            }
+        }
+    }
+
+    fn finalize(self) -> ProjectSize {
+        let mut out = self.size;
+        for (allocated, cat, mtime_ms) in self.hardlinks.values() {
+            match cat {
+                0 => out.build = out.build.saturating_add(*allocated),
+                1 => out.deps = out.deps.saturating_add(*allocated),
+                2 => out.other = out.other.saturating_add(*allocated),
+                _ => {
+                    out.source = out.source.saturating_add(*allocated);
+                    if let Some(ms) = mtime_ms {
+                        out.activity_ms = Some(out.activity_ms.map_or(*ms, |cur| cur.max(*ms)));
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
 impl InventorySink for ProjectSizeSink {
     fn record(&mut self, parent: &Path, entry: &InventoryEntry<'_>) {
         if entry.kind != EntryKind::File {
-            return;
-        }
-        if entry.nlink > 1 && !self.seen_inodes.insert((entry.dev, entry.ino_hi, entry.ino)) {
             return;
         }
         let rel = match parent.strip_prefix(&self.root) {
@@ -521,19 +555,22 @@ impl InventorySink for ProjectSizeSink {
             || build_dir_has_evidence(&first, &self.kinds);
         let is_deps = DEPS_DIR_NAMES.contains(&first.as_str());
         let allocated = entry.allocated_bytes;
-        if is_build {
-            self.size.build = self.size.build.saturating_add(allocated);
+        let cat = if is_build {
+            0
         } else if is_deps {
-            self.size.deps = self.size.deps.saturating_add(allocated);
+            1
         } else if first == ".git" {
-            self.size.other = self.size.other.saturating_add(allocated);
+            2
         } else {
-            self.size.source = self.size.source.saturating_add(allocated);
-            if let Some(ns) = entry.mtime_ns {
-                let ms = ns / 1_000_000;
-                self.size.activity_ms =
-                    Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
-            }
+            3
+        };
+        let mtime_ms = entry.mtime_ns.map(|ns| ns / 1_000_000);
+        if entry.nlink > 1 {
+            self.hardlinks
+                .entry((entry.dev, entry.ino_hi, entry.ino))
+                .or_insert((allocated, cat, mtime_ms));
+        } else {
+            self.add_classified(cat, allocated, mtime_ms);
         }
     }
 
@@ -544,7 +581,6 @@ impl InventorySink for ProjectSizeSink {
     }
 
     fn merge(&mut self, other: Self) {
-        self.size.total = self.size.total.saturating_add(other.size.total);
         self.size.build = self.size.build.saturating_add(other.size.build);
         self.size.source = self.size.source.saturating_add(other.size.source);
         self.size.deps = self.size.deps.saturating_add(other.size.deps);
@@ -553,8 +589,8 @@ impl InventorySink for ProjectSizeSink {
             self.size.activity_ms = Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
         }
         self.size.errors.merge(&other.size.errors);
-        for key in other.seen_inodes {
-            self.seen_inodes.insert(key);
+        for (key, val) in other.hardlinks {
+            self.hardlinks.entry(key).or_insert(val);
         }
     }
 }
@@ -584,10 +620,10 @@ fn size_project(
         kinds: kinds.clone(),
         build_prefixes: build_prefixes.clone(),
         size: ProjectSize::default(),
-        seen_inodes: HashSet::new(),
+        hardlinks: HashMap::new(),
     };
     let walk = walk_inventory_with_sink::<ProjectSizeSink, _>(&opts, make_sink);
-    let mut out = walk.sink.size;
+    let mut out = walk.sink.finalize();
     out.total = out
         .build
         .saturating_add(out.source)

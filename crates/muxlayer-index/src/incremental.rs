@@ -82,12 +82,22 @@ pub struct IncrementalWriter<'a> {
     pub report: IncrementalReport,
     dirty_roots: Vec<(PathBuf, bool)>,
     pending_errors: u64,
+    exclude_paths: Vec<PathBuf>,
+    pending_dir_deletions: Vec<(i64, i64)>,
 }
 
 impl<'a> IncrementalWriter<'a> {
     /// Begin an incremental transaction for `scope`. Returns an error with
     /// `requires_full_rescan` semantics when no usable baseline exists.
     pub fn begin(db: &'a mut IndexDb, scope: &str) -> Result<Self> {
+        Self::begin_with_excludes(db, scope, Vec::new())
+    }
+
+    pub fn begin_with_excludes(
+        db: &'a mut IndexDb,
+        scope: &str,
+        exclude_paths: Vec<PathBuf>,
+    ) -> Result<Self> {
         let tx = db
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -141,6 +151,8 @@ impl<'a> IncrementalWriter<'a> {
             },
             dirty_roots: Vec::new(),
             pending_errors: 0,
+            exclude_paths,
+            pending_dir_deletions: Vec::new(),
         })
     }
 
@@ -204,14 +216,32 @@ impl<'a> IncrementalWriter<'a> {
                 .cmp(&b.0.components().count())
                 .then_with(|| a.0.cmp(&b.0))
         });
-        targets.dedup_by(|a, b| a.0 == b.0);
-
+        let mut merged: Vec<(PathBuf, bool)> = Vec::with_capacity(targets.len());
         for (path, recursive) in targets {
+            if let Some(last) = merged.last_mut() {
+                if last.0 == path {
+                    last.1 |= recursive;
+                    continue;
+                }
+            }
+            merged.push((path, recursive));
+        }
+
+        for (path, recursive) in merged {
             if cancel.map(|c| c()).unwrap_or(false) {
                 self.tx.rollback()?;
                 return Err(IndexError::Busy("cancelled".to_string()));
             }
             self.refresh_directory(&path, recursive, cancel)?;
+        }
+        if cancel.map(|c| c()).unwrap_or(false) {
+            self.tx.rollback()?;
+            return Err(IndexError::Busy("cancelled".to_string()));
+        }
+        self.flush_pending_dir_deletions()?;
+        if cancel.map(|c| c()).unwrap_or(false) {
+            self.tx.rollback()?;
+            return Err(IndexError::Busy("cancelled".to_string()));
         }
 
         // Pending dirty rows are cleared now that all requested paths were
@@ -313,6 +343,12 @@ impl<'a> IncrementalWriter<'a> {
         row.ok_or_else(|| IndexError::Invalid(format!("directory {dir_id} missing")))
     }
 
+    fn is_excluded(&self, path: &Path) -> bool {
+        self.exclude_paths
+            .iter()
+            .any(|ex| path == ex || path.starts_with(ex))
+    }
+
     fn refresh_directory(
         &mut self,
         path: &Path,
@@ -321,6 +357,10 @@ impl<'a> IncrementalWriter<'a> {
     ) -> Result<()> {
         if cancel.map(|c| c()).unwrap_or(false) {
             return Err(IndexError::Busy("cancelled".to_string()));
+        }
+        if self.is_excluded(path) {
+            self.report.dirs_skipped += 1;
+            return Ok(());
         }
         let Some(dir_id) = resolve_dir_path(&self.tx, &self.scope, path)? else {
             // Path does not exist in the index (e.g. deleted before parent was
@@ -364,7 +404,7 @@ impl<'a> IncrementalWriter<'a> {
                 return Ok(());
             }
         };
-        if scan.stats.cancelled {
+        if scan.stats.cancelled || cancel.map(|c| c()).unwrap_or(false) {
             return Err(IndexError::Busy("cancelled".to_string()));
         }
         if !scan.errors.is_empty() {
@@ -373,17 +413,29 @@ impl<'a> IncrementalWriter<'a> {
             self.report.unreadable_dirs += 1;
             return Ok(());
         }
-        self.diff_directory(dir_id, path, &scan.entries)?;
+        let new_dirs = self.diff_directory(dir_id, path, &scan.entries)?;
         self.recompute_and_propagate(dir_id)?;
         self.report.dirs_refreshed += 1;
 
         if recursive {
-            // Re-walk newly discovered/changed subdirectories as well.
+            // Re-walk all current subdirectories below this directory.
             for entry in &scan.entries {
+                if cancel.map(|c| c()).unwrap_or(false) {
+                    return Err(IndexError::Busy("cancelled".to_string()));
+                }
                 if entry.kind == EntryKind::Dir {
                     let child = path.join(&entry.name);
                     self.refresh_directory(&child, true, cancel)?;
                 }
+            }
+        } else {
+            // Newly created / replaced directories may already contain files
+            // before the event was processed; index their subtree now.
+            for child in new_dirs {
+                if cancel.map(|c| c()).unwrap_or(false) {
+                    return Err(IndexError::Busy("cancelled".to_string()));
+                }
+                self.refresh_directory(&child, true, cancel)?;
             }
         }
         Ok(())
@@ -394,7 +446,7 @@ impl<'a> IncrementalWriter<'a> {
         dir_id: i64,
         dir_path: &Path,
         entries: &[DirScanEntry],
-    ) -> Result<()> {
+    ) -> Result<Vec<PathBuf>> {
         let generation = self.next_generation();
         let mut existing: HashMap<Vec<u8>, (i64, Option<i64>, Option<i64>)> = HashMap::new();
         {
@@ -415,14 +467,47 @@ impl<'a> IncrementalWriter<'a> {
                 existing.insert(name, (kind, fobj, cdir));
             }
         }
+        let entries: Vec<DirScanEntry> = entries
+            .iter()
+            .filter(|e| !self.is_excluded(&dir_path.join(&e.name)))
+            .cloned()
+            .collect();
+        let entries = entries.as_slice();
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut seen_child_dirs: HashSet<i64> = HashSet::new();
         let mut moved_from_parents: HashSet<i64> = HashSet::new();
+        let mut new_child_dirs: Vec<PathBuf> = Vec::new();
         for entry in entries {
             let name_bytes = encode_name(&entry.name);
             seen.insert(name_bytes.clone());
             match entry.kind {
                 EntryKind::Dir => {
+                    let old_dir_entry = existing.get(&name_bytes);
+                    let mut is_new_child = match old_dir_entry {
+                        Some((kind, _, child)) => {
+                            *kind != 1 || child.is_none()
+                        }
+                        None => true,
+                    };
+                    if !is_new_child {
+                        if let Some((_, _, Some(old_id))) = old_dir_entry {
+                            let old_ident: Option<(i64, i64, i64)> = self
+                                .tx
+                                .prepare_cached("SELECT identity_known, identity_hi, identity_lo FROM index_directories WHERE id = ?1")?
+                                .query_row([*old_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                                .optional()?;
+                            if let Some((k, hi, lo)) = old_ident {
+                                if k != 0 && entry.identity_known
+                                    && (hi != entry.ino_hi as i64 || lo != entry.ino as i64)
+                                {
+                                    is_new_child = true;
+                                }
+                            }
+                        }
+                    }
+                    if is_new_child {
+                        new_child_dirs.push(dir_path.join(&entry.name));
+                    }
                     let child_id = self.ensure_child_dir(
                         dir_id,
                         dir_path,
@@ -432,9 +517,10 @@ impl<'a> IncrementalWriter<'a> {
                         &mut moved_from_parents,
                     )?;
                     seen_child_dirs.insert(child_id);
-                    let old_child = existing.get(&name_bytes).and_then(|(_, _, c)| *c);
+                    let old = existing.get(&name_bytes);
+                    let old_child = old.and_then(|(_, _, c)| *c);
                     let changed = old_child != Some(child_id)
-                        || existing.get(&name_bytes).map(|(k, _, _)| *k) != Some(1);
+                        || old.map(|(k, _, _)| *k) != Some(1);
                     self.upsert_entry_row(
                         dir_id,
                         &name_bytes,
@@ -443,24 +529,45 @@ impl<'a> IncrementalWriter<'a> {
                         Some(child_id),
                         generation,
                     )?;
+                    if let Some((_, old_fobj, old_cdir)) = old {
+                        if let Some(obj) = old_fobj {
+                            self.delete_orphan_object(*obj)?;
+                        }
+                        if let Some(c) = old_cdir {
+                            if *c != child_id {
+                                self.pending_dir_deletions.push((dir_id, *c));
+                            }
+                        }
+                    }
                     if changed {
                         self.report.entries_added += 1;
                     }
                 }
                 EntryKind::File => {
                     let object_id = self.upsert_object(entry, generation)?;
-                    let old = existing.get(&name_bytes);
-                    let changed = match old {
-                        Some((kind, Some(obj), _)) if *kind == 0 => {
-                            // Same identity and metadata? Still update row/object;
-                            // count as updated unless identity changed.
-                            let old_ident: Option<(i64, i64, i64)> = self
-                                .tx
-                                .prepare_cached("SELECT identity_known, identity_hi, identity_lo FROM index_file_objects WHERE id = ?1")?
-                                .query_row([*obj], |r| {
-                                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-                                })
-                                .optional()?;
+                    let old = existing.get(&name_bytes).cloned();
+                    let old_ident = match old {
+                        Some((0, Some(obj), _)) => self
+                            .tx
+                            .prepare_cached("SELECT identity_known, identity_hi, identity_lo FROM index_file_objects WHERE id = ?1")?
+                            .query_row([obj], |r| {
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                            })
+                            .optional()?,
+                        _ => None,
+                    };
+                    // Update the directory entry to the new object first, so
+                    // orphan cleanup afterwards sees the true reference count.
+                    self.upsert_entry_row(
+                        dir_id,
+                        &name_bytes,
+                        EntryKind::File,
+                        Some(object_id),
+                        None,
+                        generation,
+                    )?;
+                    match old {
+                        Some((0, Some(obj), _)) => {
                             let same_ident = matches!(
                                 old_ident,
                                 Some((k, hi, lo))
@@ -473,38 +580,42 @@ impl<'a> IncrementalWriter<'a> {
                             } else {
                                 self.report.entries_added += 1;
                             }
-                            if *obj != object_id {
-                                // Old object may become orphaned.
-                                self.delete_orphan_object(*obj)?;
+                            if obj != object_id {
+                                self.delete_orphan_object(obj)?;
                             }
-                            same_ident
                         }
-                        Some(_) => {
+                        Some((_, old_fobj, old_cdir)) => {
                             self.report.entries_updated += 1;
-                            false
+                            if let Some(obj) = old_fobj {
+                                if obj != object_id {
+                                    self.delete_orphan_object(obj)?;
+                                }
+                            }
+                            if let Some(c) = old_cdir {
+                                self.pending_dir_deletions.push((dir_id, c));
+                            }
                         }
                         None => {
                             self.report.entries_added += 1;
-                            false
                         }
-                    };
-                    let _ = changed;
-                    self.upsert_entry_row(
-                        dir_id,
-                        &name_bytes,
-                        EntryKind::File,
-                        Some(object_id),
-                        None,
-                        generation,
-                    )?;
+                    }
                 }
                 EntryKind::Symlink | EntryKind::Other => {
-                    if existing.contains_key(&name_bytes) {
+                    let old = existing.get(&name_bytes).cloned();
+                    if old.is_some() {
                         self.report.entries_updated += 1;
                     } else {
                         self.report.entries_added += 1;
                     }
                     self.upsert_entry_row(dir_id, &name_bytes, entry.kind, None, None, generation)?;
+                    if let Some((_, old_fobj, old_cdir)) = old {
+                        if let Some(obj) = old_fobj {
+                            self.delete_orphan_object(obj)?;
+                        }
+                        if let Some(c) = old_cdir {
+                            self.pending_dir_deletions.push((dir_id, c));
+                        }
+                    }
                 }
             }
         }
@@ -527,12 +638,7 @@ impl<'a> IncrementalWriter<'a> {
                         // subtree is still live under its new name.
                         continue;
                     }
-                    self.delete_subtree(child)?;
-                    if let Ok((old_parent, _)) = self.parent_id_and_depth(child) {
-                        if old_parent > 0 {
-                            moved_from_parents.insert(old_parent);
-                        }
-                    }
+                    self.pending_dir_deletions.push((dir_id, child));
                 } else if let Some(obj) = fobj {
                     self.delete_orphan_object(*obj)?;
                     self.refresh_surviving_object_nlink(*obj)?;
@@ -545,7 +651,7 @@ impl<'a> IncrementalWriter<'a> {
                 self.recompute_and_propagate(old_parent)?;
             }
         }
-        Ok(())
+        Ok(new_child_dirs)
     }
 
     fn ensure_child_dir(
@@ -557,10 +663,29 @@ impl<'a> IncrementalWriter<'a> {
         old_child_same_name: Option<i64>,
         moved_from_parents: &mut HashSet<i64>,
     ) -> Result<i64> {
-        // 1. Same path row already exists.
+        // 1. Same path row already exists: reuse only when the directory
+        // identity is unchanged. A replaced directory (new inode at the same
+        // name) must drop the stale subtree and be indexed fresh.
         if let Some(id) = old_child_same_name {
-            self.update_dir_row(id, parent_id, name, entry)?;
-            return Ok(id);
+            let old_ident: Option<(i64, i64, i64)> = self
+                .tx
+                .prepare_cached(
+                    "SELECT identity_known, identity_hi, identity_lo FROM index_directories WHERE id = ?1",
+                )?
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?;
+            let replaced = match old_ident {
+                Some((k, hi, lo)) if k != 0 && entry.identity_known => {
+                    hi != entry.ino_hi as i64 || lo != entry.ino as i64
+                }
+                _ => false,
+            };
+            if replaced {
+                self.delete_subtree(id)?;
+            } else {
+                self.update_dir_row(id, parent_id, name, entry)?;
+                return Ok(id);
+            }
         }
         // 2. Match by stable directory identity (rename/move).
         if entry.identity_known {
@@ -945,6 +1070,44 @@ impl<'a> IncrementalWriter<'a> {
         Ok(())
     }
 
+    fn flush_pending_dir_deletions(&mut self) -> Result<()> {
+        let pending = std::mem::take(&mut self.pending_dir_deletions);
+        let mut seen: HashSet<i64> = HashSet::new();
+        for (old_parent, child) in pending {
+            if !seen.insert(child) {
+                continue;
+            }
+            let parent: Option<i64> = self
+                .tx
+                .prepare_cached(
+                    "SELECT parent_id FROM index_directories WHERE scope_fingerprint = ?1 AND id = ?2",
+                )?
+                .query_row(params![self.scope, child], |r| r.get(0))
+                .optional()?;
+            let Some(current_parent) = parent else {
+                continue;
+            };
+            if current_parent != old_parent {
+                // Directory was moved to another parent during this batch.
+                continue;
+            }
+            let other_refs: i64 = self.tx.query_row(
+                "SELECT COUNT(*) FROM index_directory_entries
+                 WHERE scope_fingerprint = ?1 AND child_dir_id = ?2 AND dir_id != ?3",
+                params![self.scope, child, old_parent],
+                |r| r.get(0),
+            )?;
+            if other_refs > 0 {
+                continue;
+            }
+            self.delete_subtree(child)?;
+            if old_parent > 0 {
+                self.recompute_and_propagate(old_parent)?;
+            }
+        }
+        Ok(())
+    }
+
     fn recompute_and_propagate(&self, dir_id: i64) -> Result<()> {
         #[derive(Debug, Clone, Copy, Default, PartialEq)]
         struct Totals {
@@ -952,6 +1115,8 @@ impl<'a> IncrementalWriter<'a> {
             total_logical: i64,
             files: i64,
             dirs: i64,
+            shared: i64,
+            unknown: i64,
         }
         let (direct_files, direct_alloc, direct_logical, direct_dirs, direct_unknown, direct_shared): (i64, i64, i64, i64, i64, i64) = self.tx.query_row(
             "SELECT
@@ -981,7 +1146,7 @@ impl<'a> IncrementalWriter<'a> {
                 COALESCE(SUM(a.total_allocated), 0),
                 COALESCE(SUM(a.total_logical), 0),
                 COALESCE(SUM(a.file_count), 0),
-                COALESCE(SUM(a.dir_count + 1), 0),
+                COALESCE(SUM(a.dir_count), 0),
                 COALESCE(SUM(a.shared_bytes), 0),
                 COALESCE(SUM(a.unknown_bytes), 0)
              FROM index_directories d
@@ -1004,23 +1169,27 @@ impl<'a> IncrementalWriter<'a> {
             total_logical: direct_logical + child_logical,
             files: direct_files + child_files,
             dirs: direct_dirs + child_dirs,
+            shared: direct_shared + child_shared,
+            unknown: direct_unknown + child_unknown,
         };
-        let old: Option<(i64, i64, i64, i64)> = self
+        let old: Option<(i64, i64, i64, i64, i64, i64)> = self
             .tx
             .prepare_cached(
-                "SELECT total_allocated, total_logical, file_count, dir_count
+                "SELECT total_allocated, total_logical, file_count, dir_count, shared_bytes, unknown_bytes
                  FROM index_directory_aggregates WHERE scope_fingerprint = ?1 AND dir_id = ?2",
             )?
             .query_row(params![self.scope, dir_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
             })
             .optional()?;
         let old_totals = old
-            .map(|(a, l, f, d)| Totals {
+            .map(|(a, l, f, d, sh, un)| Totals {
                 total_alloc: a,
                 total_logical: l,
                 files: f,
                 dirs: d,
+                shared: sh,
+                unknown: un,
             })
             .unwrap_or_default();
         let depth = self.parent_id_and_depth(dir_id)?.1;
@@ -1047,8 +1216,8 @@ impl<'a> IncrementalWriter<'a> {
                 new_totals.files,
                 new_totals.dirs,
                 direct_alloc,
-                direct_shared + child_shared,
-                direct_unknown + child_unknown,
+                new_totals.shared,
+                new_totals.unknown,
                 depth
             ],
         )?;
@@ -1057,6 +1226,8 @@ impl<'a> IncrementalWriter<'a> {
             total_logical: new_totals.total_logical - old_totals.total_logical,
             files: new_totals.files - old_totals.files,
             dirs: new_totals.dirs - old_totals.dirs,
+            shared: new_totals.shared - old_totals.shared,
+            unknown: new_totals.unknown - old_totals.unknown,
         };
         if delta == Totals::default() {
             return Ok(());
@@ -1071,7 +1242,9 @@ impl<'a> IncrementalWriter<'a> {
                     total_allocated = MAX(0, total_allocated + ?4),
                     total_logical = MAX(0, total_logical + ?5),
                     file_count = MAX(0, file_count + ?6),
-                    dir_count = MAX(0, dir_count + ?7)
+                    dir_count = MAX(0, dir_count + ?7),
+                    shared_bytes = MAX(0, shared_bytes + ?8),
+                    unknown_bytes = MAX(0, unknown_bytes + ?9)
                  WHERE scope_fingerprint = ?1 AND dir_id = ?2",
                 params![
                     self.scope,
@@ -1080,7 +1253,9 @@ impl<'a> IncrementalWriter<'a> {
                     delta.total_alloc,
                     delta.total_logical,
                     delta.files,
-                    delta.dirs
+                    delta.dirs,
+                    delta.shared,
+                    delta.unknown
                 ],
             )?;
             let parent = self.parent_id_and_depth(cur)?.0;
@@ -1187,7 +1362,18 @@ pub fn refresh_scope(
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
     cursor: Option<CursorUpdate>,
 ) -> Result<IncrementalReport> {
-    let writer = IncrementalWriter::begin(db, scope)?;
+    refresh_scope_with_excludes(db, scope, dirty, cancel, cursor, Vec::new())
+}
+
+pub fn refresh_scope_with_excludes(
+    db: &mut IndexDb,
+    scope: &str,
+    dirty: &[DirtyDir],
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    cursor: Option<CursorUpdate>,
+    exclude_paths: Vec<PathBuf>,
+) -> Result<IncrementalReport> {
+    let writer = IncrementalWriter::begin_with_excludes(db, scope, exclude_paths)?;
     writer.apply_dirty(dirty, cancel, cursor)
 }
 

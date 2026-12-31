@@ -141,7 +141,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       }
 
       if (token !== runToken) return finish("cancelled");
-      if (status.state === "cancelled" || get().cancelRequested) {
+      if (status.state === "cancelled") {
         return finish("cancelled");
       }
       if (status.state === "failed") {
@@ -150,10 +150,10 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
           message: status.errorMessage ?? "扫描失败",
         };
       }
-      // completed or partial: module views hold authoritative per-module
-      // status; partial module failures are surfaced through the module jobs.
+      // Backend state is authoritative: a late cancel click after completion
+      // must show completed results, not a cancelled scan.
       await refreshModuleViews();
-      if (get().cancelRequested) return finish("cancelled");
+      if (token !== runToken) return finish("cancelled");
       finish("completed");
     } catch (error) {
       if (get().cancelRequested) {

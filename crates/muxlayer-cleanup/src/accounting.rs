@@ -393,6 +393,7 @@ pub struct UnifiedAccountingSink {
     anonymous_allocated_known: bool,
     anonymous_unknown: u64,
     anonymous_files: u64,
+    anonymous_link_ok: bool,
     files: u64,
     dirs: u64,
     symlinks: u64,
@@ -409,12 +410,19 @@ impl InventorySink for UnifiedAccountingSink {
                     .attributed_bytes
                     .saturating_add(if entry.allocated_known { entry.allocated_bytes } else { 0 });
                 if !entry.identity_known {
+                    if self.anonymous_files == 0 {
+                        self.anonymous_allocated_known = entry.allocated_known;
+                        self.anonymous_link_ok =
+                            entry.nlink_known && entry.nlink <= 1;
+                    } else {
+                        self.anonymous_allocated_known &= entry.allocated_known;
+                        self.anonymous_link_ok &=
+                            entry.nlink_known && entry.nlink <= 1;
+                    }
                     self.anonymous_files = self.anonymous_files.saturating_add(1);
                     self.anonymous_logical = self.anonymous_logical.saturating_add(entry.logical_bytes);
                     self.anonymous_allocated =
                         self.anonymous_allocated.saturating_add(entry.allocated_bytes);
-                    self.anonymous_allocated_known &=
-                        entry.allocated_known;
                     if !entry.allocated_known {
                         self.anonymous_unknown = self.anonymous_unknown.saturating_add(entry.logical_bytes);
                     }
@@ -465,8 +473,13 @@ impl InventorySink for UnifiedAccountingSink {
         self.anonymous_allocated = self
             .anonymous_allocated
             .saturating_add(other.anonymous_allocated);
-        self.anonymous_allocated_known &=
-            self.anonymous_allocated_known && other.anonymous_allocated_known;
+        if self.anonymous_files == 0 {
+            self.anonymous_allocated_known = other.anonymous_allocated_known;
+            self.anonymous_link_ok = other.anonymous_link_ok;
+        } else if other.anonymous_files > 0 {
+            self.anonymous_allocated_known &= other.anonymous_allocated_known;
+            self.anonymous_link_ok &= other.anonymous_link_ok;
+        }
         self.anonymous_unknown = self.anonymous_unknown.saturating_add(other.anonymous_unknown);
         self.anonymous_files = self.anonymous_files.saturating_add(other.anonymous_files);
         self.errors = self.errors.saturating_add(other.errors);
@@ -502,6 +515,13 @@ impl UnifiedAccountingSink {
         let mut clone_aliases = 0u64;
         let mut reclaimable = 0u64;
         let mut estimated = self.anonymous_files > 0 && !self.anonymous_allocated_known;
+        if self.anonymous_files > 0 && self.anonymous_allocated_known {
+            if self.anonymous_link_ok {
+                reclaimable = reclaimable.saturating_add(self.anonymous_allocated);
+            } else {
+                estimated = true;
+            }
+        }
         // Clone groups: physical allocation counted once per clone_id.
         let mut clone_groups: HashMap<(u64, u64, u64), (u64, u32, u64, u64, bool)> = HashMap::new();
         for (key, agg) in &self.objects {
@@ -529,12 +549,12 @@ impl UnifiedAccountingSink {
                 shared = shared.saturating_add(agg.allocated);
                 estimated = true;
             } else if !agg.nlink_known {
-                // Link count unavailable: sharing cannot be proven either way.
+                // Link count unavailable: allocation is known but reclaimability
+                // and possible external sharing cannot be proven.
                 if agg.occurrences > 1 {
                     shared = shared.saturating_add(agg.allocated);
                     hardlinks_deduped = hardlinks_deduped.saturating_add(agg.occurrences - 1);
                 }
-                unknown = unknown.saturating_add(agg.allocated);
                 estimated = true;
             } else if agg.nlink > 1 || agg.occurrences > 1 {
                 shared = shared.saturating_add(agg.allocated);
@@ -556,7 +576,6 @@ impl UnifiedAccountingSink {
                 shared = shared.saturating_add(*alloc);
             }
             if !*nlink_known {
-                unknown = unknown.saturating_add(*alloc);
                 estimated = true;
             } else if *distinct >= *refcnt as u64 {
                 // All full clones of this data stream are inside the scope.

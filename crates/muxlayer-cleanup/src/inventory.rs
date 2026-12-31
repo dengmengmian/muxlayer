@@ -362,7 +362,10 @@ fn raw_from_meta(meta: &fs::Metadata) -> RawEntry {
             ino_hi: 0,
             identity_known: meta.ino() != 0,
             nlink: meta.nlink(),
+            #[cfg(unix)]
             nlink_known: true,
+            #[cfg(not(unix))]
+            nlink_known: false,
             logical_bytes: 0,
             allocated_bytes: 0,
             allocated_known: true,
@@ -410,7 +413,10 @@ fn raw_from_meta(meta: &fs::Metadata) -> RawEntry {
         ino_hi: 0,
         identity_known,
         nlink: meta.nlink(),
+        #[cfg(unix)]
         nlink_known: true,
+        #[cfg(not(unix))]
+        nlink_known: false,
         logical_bytes: if kind == EntryKind::File { meta.len() } else { 0 },
         allocated_bytes: allocated,
         allocated_known,
@@ -579,6 +585,9 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
             stats.bulk_calls += bulk_calls;
             stats.used_bulk = true;
             stats.clone_attrs |= clone_attrs;
+            if hooks.cancelled() {
+                stats.cancelled = true;
+            }
             for (path, kind, msg) in local_errors {
                 stats.errors += 1;
                 sink.record_error(&path, kind, &msg);
@@ -672,6 +681,9 @@ fn enumerate_dir<S: InventorySink, F: ?Sized, C: ?Sized>(
             stats.dirs_enumerated += 1;
             stats.used_bulk = true;
             stats.metadata_calls += metadata_calls;
+            if hooks.cancelled() {
+                stats.cancelled = true;
+            }
             for (path, kind, msg) in errors {
                 stats.errors += 1;
                 sink.record_error(&path, kind, &msg);
@@ -1109,6 +1121,7 @@ where
     };
     let workers = concurrency.clamp(1, 8);
     if workers == 1 {
+        let dir_seen = Mutex::new(std::collections::HashSet::new());
         let hooks: Hooks<'_, dyn Fn(&Path) -> bool + Sync, dyn Fn() -> bool> = Hooks {
             same_device,
             skip,
@@ -1116,7 +1129,7 @@ where
             cancel_flag: None,
             disable_dataless: true,
             entries_counter: None,
-            dir_seen: None,
+            dir_seen: Some(&dir_seen),
         };
         return walk_serial_inner_with_sink(root, &hooks, make_sink());
     }
@@ -1139,9 +1152,11 @@ where
         cancelled: AtomicBool::new(false),
     });
     let shared_outer = Arc::clone(&shared);
+    let polled_dir_seen = Mutex::new(std::collections::HashSet::new());
     let polled = std::thread::scope(|scope| {
         let shared_inner = Arc::clone(&shared_outer);
         let make_ref = &make_sink;
+        let dir_seen_ref = &polled_dir_seen;
         let handle = scope.spawn(move || {
             let cancelled_flag: &AtomicBool = &shared_inner.cancelled;
             let hooks: Hooks<
@@ -1155,7 +1170,7 @@ where
                 cancel_flag: Some(cancelled_flag),
                 disable_dataless: true,
                 entries_counter: None,
-                dir_seen: None,
+                dir_seen: Some(dir_seen_ref),
             };
             std::thread::scope(|s| {
                 let mut handles = Vec::new();

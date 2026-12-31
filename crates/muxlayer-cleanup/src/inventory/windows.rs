@@ -46,6 +46,7 @@ const ERROR_FILE_NOT_FOUND: Dword = 2;
 const ERROR_PATH_NOT_FOUND: Dword = 3;
 
 const GENERIC_READ: Dword = 0x8000_0000;
+const FILE_FLAG_OVERLAPPED: Dword = 0x4000_0000;
 const FSCTL_QUERY_USN_JOURNAL: Dword = 0x0009_00f4;
 const FSCTL_READ_USN_JOURNAL: Dword = 0x0009_00bb;
 const FSCTL_ENUM_USN_DATA: Dword = 0x0009_00b3;
@@ -860,28 +861,31 @@ pub mod usn {
                 break;
             }
             let major = unsafe { *(bytes.add(off + 4) as *const u16) };
+            // USN_RECORD_V3 uses 128-bit file references and different
+            // offsets after the common header; V2 uses 64-bit references.
             let (file_ref, parent_ref, usn, timestamp, reason, attrs, name_off, name_len) =
                 if major >= 3 && record_len >= 76 {
                     (
-                        unsafe { *(bytes.add(off + 8) as *const u64) },
-                        unsafe { *(bytes.add(off + 16) as *const u64) },
-                        unsafe { *(bytes.add(off + 24) as *const i64) },
-                        unsafe { *(bytes.add(off + 32) as *const i64) },
-                        unsafe { *(bytes.add(off + 40) as *const u32) },
-                        unsafe { *(bytes.add(off + 52) as *const u32) },
-                        unsafe { *(bytes.add(off + 72) as *const u16) } as usize,
-                        unsafe { *(bytes.add(off + 74) as *const u16) } as usize,
+                        // Low 64 bits of the 128-bit FILE_ID_128 reference.
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 8) as *const u64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 24) as *const u64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 40) as *const i64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 48) as *const i64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 56) as *const u32) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 68) as *const u32) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 74) as *const u16) } as usize,
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 72) as *const u16) } as usize,
                     )
                 } else {
                     (
-                        unsafe { *(bytes.add(off + 8) as *const u64) },
-                        unsafe { *(bytes.add(off + 16) as *const u64) },
-                        unsafe { *(bytes.add(off + 24) as *const i64) },
-                        unsafe { *(bytes.add(off + 32) as *const i64) },
-                        unsafe { *(bytes.add(off + 40) as *const u32) },
-                        unsafe { *(bytes.add(off + 52) as *const u32) },
-                        unsafe { *(bytes.add(off + 58) as *const u16) } as usize,
-                        unsafe { *(bytes.add(off + 56) as *const u16) } as usize,
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 8) as *const u64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 16) as *const u64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 24) as *const i64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 32) as *const i64) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 40) as *const u32) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 52) as *const u32) },
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 58) as *const u16) } as usize,
+                        unsafe { std::ptr::read_unaligned(bytes.add(off + 56) as *const u16) } as usize,
                     )
                 };
             if name_off + name_len <= record_len {
@@ -1045,7 +1049,7 @@ pub mod notify {
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 std::ptr::null_mut(),
                 OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OVERLAPPED,
                 std::ptr::null_mut(),
             )
         };

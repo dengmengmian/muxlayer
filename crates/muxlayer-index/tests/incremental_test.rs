@@ -59,6 +59,7 @@ impl Harness {
                 coverage_json: "{}".into(),
                 cursor: None,
                 concurrency: 4,
+                exclude_paths: Vec::new(),
             },
             None,
         )
@@ -76,6 +77,7 @@ impl Harness {
                 coverage_json: "{}".into(),
                 cursor: None,
                 concurrency: 4,
+                exclude_paths: Vec::new(),
             },
             None,
         )
@@ -410,6 +412,7 @@ fn scenario_13_write_interrupted_rolls_back() {
             coverage_json: "{}".into(),
             cursor: None,
             concurrency: 2,
+            exclude_paths: Vec::new(),
         },
         Some(&cancel),
     );
@@ -456,6 +459,7 @@ fn scenario_15_event_loss_full_recalibration() {
             coverage_json: "{\"eventsLost\":true}".into(),
             cursor: None,
             concurrency: 4,
+            exclude_paths: Vec::new(),
         },
         None,
     )
@@ -599,6 +603,7 @@ fn scenario_20_cursor_unproven_full_rescan() {
             coverage_json: "{\"cursorContinuity\":\"unproven\"}".into(),
             cursor: None,
             concurrency: 2,
+            exclude_paths: Vec::new(),
         },
         None,
     )
@@ -620,4 +625,83 @@ fn harness_keeps_tmp_alive() {
     let h = setup(|_| {});
     assert!(h.tmp.path().exists());
     assert!(h.root.exists());
+}
+
+#[test]
+fn review_cross_parent_directory_move_keeps_subtree() {
+    let mut h = setup(|root| {
+        fs::create_dir_all(root.join("from/pkg/sub")).unwrap();
+        fs::write(root.join("from/pkg/sub/keep.bin"), vec![1u8; 8192]).unwrap();
+        fs::create_dir_all(root.join("to")).unwrap();
+    });
+    fs::rename(h.root.join("from/pkg"), h.root.join("to/pkg")).unwrap();
+    let _ = h.refresh(&[h.root.clone(), h.root.join("from"), h.root.join("to"), h.root.join("to/pkg")]);
+    h.assert_parity();
+    let dump = dump_entries(&h.db.conn, &h.spec.scope_fingerprint).unwrap();
+    assert!(dump.iter().any(|e| e.path.ends_with("to/pkg/sub/keep.bin")));
+    assert!(!dump.iter().any(|e| e.path.contains("from/pkg")));
+}
+
+#[test]
+fn review_replaced_directory_and_file_dir_type_swaps_leave_no_orphans() {
+    let mut h = setup(|root| {
+        fs::create_dir_all(root.join("a/swapdir")).unwrap();
+        fs::write(root.join("a/swapdir/old.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(root.join("a/swapfile"), vec![2u8; 4096]).unwrap();
+    });
+    // dir replaced by a fresh directory (new inode) at the same path
+    fs::remove_dir_all(h.root.join("a/swapdir")).unwrap();
+    fs::create_dir_all(h.root.join("a/swapdir")).unwrap();
+    fs::write(h.root.join("a/swapdir/new.bin"), vec![3u8; 2048]).unwrap();
+    // file -> directory
+    fs::remove_file(h.root.join("a/swapfile")).unwrap();
+    fs::create_dir_all(h.root.join("a/swapfile")).unwrap();
+    fs::write(h.root.join("a/swapfile/inner.bin"), vec![4u8; 1024]).unwrap();
+    let _ = h.refresh(&[h.root.join("a"), h.root.join("a/swapfile")]);
+    h.assert_parity();
+    // directory -> file
+    fs::remove_dir_all(h.root.join("a/swapfile")).unwrap();
+    fs::write(h.root.join("a/swapfile"), vec![5u8; 3000]).unwrap();
+    let _ = h.refresh(&[h.root.join("a")]);
+    h.assert_parity();
+    // No orphan file objects: every listed object has an entry and top_files works.
+    let top = muxlayer_index::query::top_files(&h.db.conn, &h.spec.scope_fingerprint, 100).unwrap();
+    assert!(!top.is_empty());
+    let orphans: i64 = h
+        .db
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM index_file_objects f WHERE NOT EXISTS (SELECT 1 FROM index_directory_entries e WHERE e.file_object_id = f.id)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(orphans, 0, "no orphan file objects after type swaps");
+    let dump = dump_entries(&h.db.conn, &h.spec.scope_fingerprint).unwrap();
+    assert!(dump.iter().any(|e| e.path.ends_with("a/swapdir/new.bin")));
+    assert!(!dump.iter().any(|e| e.path.contains("old.bin")));
+    assert!(!dump.iter().any(|e| e.path.contains("inner.bin")));
+}
+
+#[test]
+fn review_same_root_basename_in_two_scopes() {
+    let tmp = TempDir::new().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let r1 = base.join("one/root");
+    let r2 = base.join("two/root");
+    fs::create_dir_all(&r1).unwrap();
+    fs::create_dir_all(&r2).unwrap();
+    fs::write(r1.join("a.bin"), vec![1u8; 1024]).unwrap();
+    fs::write(r2.join("b.bin"), vec![2u8; 2048]).unwrap();
+    let db_path = base.join("multi.sqlite");
+    let mut db = IndexDb::open(&db_path).unwrap();
+    let s1 = ScopeSpec::for_root(&r1);
+    let s2 = ScopeSpec {
+        root: r2.clone(),
+        scope_fingerprint: "scope-two".into(),
+    };
+    build_full_index(&mut db, &s1, 2, None, "{}", None).unwrap();
+    build_full_index(&mut db, &s2, 2, None, "{}", None).unwrap();
+    assert_eq!(summary(&db.conn, &s1.scope_fingerprint).unwrap().unwrap().files, 1);
+    assert_eq!(summary(&db.conn, &s2.scope_fingerprint).unwrap().unwrap().files, 1);
 }

@@ -1,7 +1,32 @@
 # R9 Batch A — Current Status
 
-- Branch: `cleanup-engine-r9`
+- Branch: `cleanup-engine-r9`（未合入 main、未 push、未 tag）
 - Started from: `c2cbcbc`
-- Phase: implementation in progress (Stage 1: inventory core / cancellation / accounting)
-- Production changes so far: none yet (starting)
-- Next: inventory metadata + getattrlistbulk clone/ctime + cancellable parallel walk; then index crate, incremental, accounting, coordinator, docs.
+- Current phase: implementation + docs + benchmarks + independent review fixes done; desktop acceptance NOT_EXECUTED; final gates recorded (A44 = FAIL/PARTIAL).
+- Latest code commits:
+  - `a07c370` native inventory metadata, cancellable parallel walk, unified accounting
+  - `395444c` SQLite persistent index, incremental refresh, watchers, benchmarks
+  - `c4146d9` unified coordinator backend, index IPC, workspace metadata reuse, clone-aware release
+- Production changes:
+  - `muxlayer-cleanup`: inventory metadata + clone attrs + visited-dir dedupe + polled parallel cancel + unified AccountingSummary + APFS clone release fix + workspace cargo metadata reuse.
+  - `muxlayer-index`: SQLite WAL index, streaming full build, incremental diff (20 scenarios), FSEvents watcher, migration/reset/recovery, query/paging, benchmarks.
+  - `src-tauri`: unified coordinator commands (`cleanup_unified_scan_*`, `cleanup_index_*`), shared index/watcher state, monitor thread, CleanupIndexUpdated event.
+  - frontend: `cleanupScan.ts` single backend request; `cleanupUnifiedApi.ts`; store tests.
+- Completed tests:
+  - `cargo test -p muxlayer-cleanup --offline --no-fail-fast` → 228 passed / 0 failed
+  - `cargo test -p muxlayer-index --offline` → 38 passed (4 unit + 21 incremental + 9 index)
+  - `src-tauri cargo test --test cleanup_r9_unified_test` → 2 passed; specta export test passed
+  - Windows target `cargo check -p muxlayer-cleanup --target x86_64-pc-windows-msvc` → 0 error
+  - `tsc --noEmit` → PASS; vitest cleanup/bindings/store → PASS (incl. new 3 tests)
+- Real measurements:
+  - dev HOME: 60.7s audit baseline → 39.9s; subprocess 1175 → 555; cargo metadata probes 638 → 49; RSS 200 MB
+  - cancellable accounting on ~/Develop/app: 15.657s serial → 4.590s parallel, identical bytes/counts
+  - HOME index build: 73.3s, 2.44M entries, 1.05GB DB, RSS 205MB
+  - full disk `/` index build: 147.7s, 3.40M entries, 1.55GB DB, RSS 208MB (target missed)
+  - SQLite synthetic 100k/1M/5M: final numbers in `06-sqlite-benchmarks.md`
+- Blockers / not done:
+  - Real Desktop D01–D30 NOT_EXECUTED; module views still driven by existing jobs (unified inventory not yet source for large/dupes/dev/smart results).
+  - Full-disk/dev performance hard targets not met (dev ≤15s, full disk ≤45–60s, subprocess <200).
+  - Windows runtime BLOCKED; Windows coordinator watcher wiring incomplete.
+  - Final gates document (`17-final-gates.md`) + independent review + cleanup pending.
+- Next: commit final state (no push/tag/main merge).

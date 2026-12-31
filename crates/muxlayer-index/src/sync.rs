@@ -14,7 +14,7 @@ use muxlayer_cleanup::inventory::{
 };
 
 use crate::db::IndexDb;
-use crate::incremental::{refresh_scope, DirtyDir, IncrementalReport};
+use crate::incremental::{DirtyDir, IncrementalReport};
 use crate::query::summary;
 use crate::writer::{BuildReport, CursorUpdate, FullScanWriter, ScopeSpec};
 use crate::{IndexError, Result};
@@ -122,6 +122,21 @@ pub fn build_full_index(
     coverage_json: &str,
     cursor: Option<CursorUpdate>,
 ) -> Result<BuildReport> {
+    build_full_index_with_excludes(db, spec, concurrency, cancel, coverage_json, cursor, &[])
+}
+
+/// Full build that never enumerates or indexes paths under `exclude_paths`
+/// (e.g. the application's own data/index directory to avoid self-triggered
+/// watcher loops and self-inclusion).
+pub fn build_full_index_with_excludes(
+    db: &mut IndexDb,
+    spec: &ScopeSpec,
+    concurrency: usize,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    coverage_json: &str,
+    cursor: Option<CursorUpdate>,
+    exclude_paths: &[PathBuf],
+) -> Result<BuildReport> {
     let started = Instant::now();
     let mut writer = FullScanWriter::begin(db, spec)?;
     let (tx, rx) = sync_channel::<(PathBuf, Vec<DirScanEntry>)>(CHANNEL_DEPTH);
@@ -133,11 +148,12 @@ pub fn build_full_index(
         let root = spec.root.clone();
         let tx_thread = tx.clone();
         let handle = scope.spawn(move || {
+            let skip = |p: &Path| exclude_paths.iter().any(|ex| p.starts_with(ex));
             let opts = InventoryOptions {
                 root: &root,
                 concurrency: concurrency.clamp(1, 8),
                 same_device: true,
-                skip: None,
+                skip: if exclude_paths.is_empty() { None } else { Some(&skip) },
                 cancel: Some(&combined),
                 disable_dataless_materialization: true,
                 entries_counter: None,
@@ -196,6 +212,10 @@ pub struct SyncRequest {
     pub coverage_json: String,
     pub cursor: Option<CursorUpdate>,
     pub concurrency: usize,
+    /// Paths excluded from indexing and incremental refresh (application data,
+    /// quarantine, index database itself).
+    #[serde(default)]
+    pub exclude_paths: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,7 +242,14 @@ pub fn sync_scope(
     let started = Instant::now();
     let scope = req.scope.scope_fingerprint.clone();
     if !req.full_rebuild && !req.events_lost && !req.dirty.is_empty() {
-        match refresh_scope(db, &scope, &req.dirty, cancel, req.cursor.clone()) {
+        match crate::incremental::refresh_scope_with_excludes(
+            db,
+            &scope,
+            &req.dirty,
+            cancel,
+            req.cursor.clone(),
+            req.exclude_paths.clone(),
+        ) {
             Ok(report) if !report.requires_full_rescan => {
                 let acct = summary(&db.conn, &scope)?.unwrap_or_default();
                 return Ok(SyncOutcome {
@@ -238,13 +265,14 @@ pub fn sync_scope(
             }
             Ok(report) => {
                 let reason = report.reason.clone().unwrap_or_else(|| "incremental_requires_full".to_string());
-                let full = build_full_index(
+                let full = build_full_index_with_excludes(
                     db,
                     &req.scope,
                     req.concurrency.max(1),
                     cancel,
                     &req.coverage_json,
                     req.cursor.clone(),
+                    &req.exclude_paths,
                 )?;
                 return Ok(SyncOutcome {
                     mode: "full".to_string(),
@@ -259,13 +287,14 @@ pub fn sync_scope(
             }
             Err(e) if can_fallback(&e) => {
                 let reason = e.to_string();
-                let full = build_full_index(
+                let full = build_full_index_with_excludes(
                     db,
                     &req.scope,
                     req.concurrency.max(1),
                     cancel,
                     &req.coverage_json,
                     req.cursor.clone(),
+                    &req.exclude_paths,
                 )?;
                 return Ok(SyncOutcome {
                     mode: "full".to_string(),
@@ -284,7 +313,14 @@ pub fn sync_scope(
     if !req.full_rebuild && !req.events_lost && req.dirty.is_empty() {
         // No-change recheck on an existing scope is a cheap incremental pass
         // that only validates volume identity and refreshes the cursor.
-        if let Ok(report) = refresh_scope(db, &scope, &[], cancel, req.cursor.clone()) {
+        if let Ok(report) = crate::incremental::refresh_scope_with_excludes(
+            db,
+            &scope,
+            &[],
+            cancel,
+            req.cursor.clone(),
+            req.exclude_paths.clone(),
+        ) {
             if !report.requires_full_rescan {
                 let acct = summary(&db.conn, &scope)?.unwrap_or_default();
                 return Ok(SyncOutcome {
@@ -300,13 +336,14 @@ pub fn sync_scope(
             }
         }
     }
-    let full = build_full_index(
+    let full = build_full_index_with_excludes(
         db,
         &req.scope,
         req.concurrency.max(1),
         cancel,
         &req.coverage_json,
         req.cursor.clone(),
+        &req.exclude_paths,
     )?;
     Ok(SyncOutcome {
         mode: "full".to_string(),
