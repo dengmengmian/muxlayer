@@ -104,12 +104,71 @@ impl IndexDb {
 }
 
 fn is_corruption(err: &rusqlite::Error) -> bool {
-    let text = err.to_string().to_ascii_lowercase();
-    text.contains("malformed")
-        || text.contains("not a database")
-        || text.contains("corrupt")
-        || text.contains("no such table")
-        || text.contains("no such column")
+    is_corruption_text(&err.to_string())
+}
+
+/// Classify SQLite errors that mean the persisted index is structurally
+/// unreadable (not busy/locked, permission denied or disk full).
+pub fn is_corruption_text(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("malformed")
+        || lower.contains("not a database")
+        || lower.contains("corrupt")
+        || lower.contains("no such table")
+        || lower.contains("no such column")
+        || lower.contains("file is encrypted")
+        || lower.contains("database disk image is malformed")
+}
+
+/// Move a corrupt rebuildable index database (and WAL/SHM siblings) aside
+/// for diagnostics. Returns the quarantine path prefix when files existed.
+pub fn quarantine_database_files(path: &Path, label: &str) -> Result<Option<PathBuf>> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let target = PathBuf::from(format!("{}.{}-{}", path.display(), label, stamp));
+    let mut moved = false;
+    for suffix in ["", "-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{}", path.display(), suffix));
+        if from.exists() {
+            let to = PathBuf::from(format!("{}{}", target.display(), suffix));
+            std::fs::rename(&from, &to)
+                .map_err(|e| IndexError::Io(e))?;
+            moved = true;
+        }
+    }
+    if moved {
+        // Bound diagnostic copies: keep at most 3 quarantined generations.
+        if let Some(parent) = path.parent() {
+            let prefix = format!(
+                "{}.{}-",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                label
+            );
+            let mut copies: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(parent) {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.starts_with(&prefix) && !name.ends_with("-wal") && !name.ends_with("-shm") {
+                        if let Ok(meta) = entry.metadata() {
+                            copies.push((meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH), entry.path()));
+                        }
+                    }
+                }
+            }
+            copies.sort_by_key(|(t, _)| *t);
+            while copies.len() > 3 {
+                let (_, old) = copies.remove(0);
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::remove_file(format!("{}-wal", old.display()));
+                let _ = std::fs::remove_file(format!("{}-shm", old.display()));
+            }
+        }
+        Ok(Some(target))
+    } else {
+        Ok(None)
+    }
 }
 
 /// Attempt to open an index, falling back to moving aside a corrupt database

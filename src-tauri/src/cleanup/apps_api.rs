@@ -28,6 +28,63 @@ pub struct AppsSnapshot {
     pub errors: Vec<String>,
     pub group_claims: HashMap<String, Vec<String>>,
     pub claims_complete: bool,
+    /// Cache of optional Spotlight last-used metadata. Each entry is bound to
+    /// the app bundle path, identity/version evidence, so moving, replacing or
+    /// upgrading an app cannot reuse stale `mdls` output within the TTL.
+    pub last_used_cache: HashMap<PathBuf, CachedLastUsed>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedLastUsed {
+    pub fingerprint: String,
+    pub last_used_ms: Option<i64>,
+}
+
+fn path_stat_evidence(path: &std::path::Path) -> String {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                format!(
+                    "{}:{}:{}:{}:{}:{}",
+                    m.dev(),
+                    m.ino(),
+                    m.mtime(),
+                    m.ctime(),
+                    m.mtime_nsec(),
+                    m.len()
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i64)
+                    .unwrap_or(0);
+                format!("0:0:{mtime}:0:0:{}", m.len())
+            }
+        }
+        Err(_) => "missing".to_string(),
+    }
+}
+
+pub(crate) fn app_bundle_evidence(app: &AppInfo) -> String {
+    let root = std::path::Path::new(&app.path);
+    let contents = root.join("Contents");
+    let info = contents.join("Info.plist");
+    format!(
+        "{}|{}|{}|{}|{}|{}|{}",
+        app.path,
+        app.bundle_id.as_deref().unwrap_or(""),
+        app.version.as_deref().unwrap_or(""),
+        app.build_version.as_deref().unwrap_or(""),
+        path_stat_evidence(root),
+        path_stat_evidence(&contents),
+        path_stat_evidence(&info)
+    )
 }
 
 #[derive(Default)]
@@ -107,15 +164,10 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
     // of spawning `mdls` once per application on every scan.
     let previous = snapshot(shared).ok().flatten();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    let reuse_last_used: HashMap<PathBuf, Option<i64>> = previous
+    let reuse_last_used: HashMap<PathBuf, CachedLastUsed> = previous
         .as_ref()
         .filter(|p| now_ms.saturating_sub(p.scanned_at_ms) < 3_600_000)
-        .map(|p| {
-            p.apps
-                .iter()
-                .map(|a| (PathBuf::from(&a.path), a.last_used_ms))
-                .collect()
-        })
+        .map(|p| p.last_used_cache.clone())
         .unwrap_or_default();
     // Optional last-used metadata (Spotlight mdls); failures stay unknown.
     let non_system: Vec<usize> = discovery
@@ -126,13 +178,24 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         .map(|(i, _)| i)
         .collect();
     let mut probe_indices: Vec<usize> = Vec::new();
+    let mut next_last_used_cache: HashMap<PathBuf, CachedLastUsed> = HashMap::new();
     for &idx in &non_system {
         let path = PathBuf::from(&discovery.apps[idx].path);
+        let fingerprint = app_bundle_evidence(&discovery.apps[idx]);
         if let Some(cached) = reuse_last_used.get(&path) {
-            discovery.apps[idx].last_used_ms = *cached;
-        } else {
-            probe_indices.push(idx);
+            if cached.fingerprint == fingerprint {
+                discovery.apps[idx].last_used_ms = cached.last_used_ms;
+                next_last_used_cache.insert(
+                    path,
+                    CachedLastUsed {
+                        fingerprint,
+                        last_used_ms: cached.last_used_ms,
+                    },
+                );
+                continue;
+            }
         }
+        probe_indices.push(idx);
     }
     if !probe_indices.is_empty() {
         let paths: Vec<PathBuf> = probe_indices
@@ -160,6 +223,19 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         });
         for (idx, t) in probe_indices.iter().zip(times) {
             discovery.apps[*idx].last_used_ms = t;
+        }
+    }
+    for &idx in &non_system {
+        let app = &discovery.apps[idx];
+        let path = PathBuf::from(&app.path);
+        if !next_last_used_cache.contains_key(&path) {
+            next_last_used_cache.insert(
+                path,
+                CachedLastUsed {
+                    fingerprint: app_bundle_evidence(app),
+                    last_used_ms: app.last_used_ms,
+                },
+            );
         }
     }
     let (group_claims, claims_complete) = collect_group_claims(&shared.home, &discovery.apps);
@@ -190,6 +266,7 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         errors: discovery.errors.clone(),
         group_claims,
         claims_complete,
+        last_used_cache: next_last_used_cache,
     };
     {
         let mut slot = shared
@@ -690,4 +767,75 @@ pub fn create_leftovers_plan(
         "所选内容将移入隔离区（可恢复，不立即释放空间）；共享容器与系统级配置永不处理".to_string(),
     ];
     create_file_plan(shared, "leftovers", "清理已卸载应用残留", specs, notes)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn app_info(path: &Path) -> AppInfo {
+        AppInfo {
+            id: "test.app".to_string(),
+            name: "Test".to_string(),
+            bundle_id: Some("com.example.test".to_string()),
+            version: Some("1.0".to_string()),
+            build_version: Some("1".to_string()),
+            path: path.to_string_lossy().into_owned(),
+            bundle_dir: path.to_string_lossy().into_owned(),
+            is_system: false,
+            is_self: false,
+            is_running: false,
+            running_known: true,
+            size: muxlayer_cleanup::app::AppSize {
+                allocated_bytes: 0,
+                logical_bytes: 0,
+                files: 0,
+                size_known: false,
+            },
+            signed: None,
+            team_id: None,
+            signer: None,
+            source: "test".to_string(),
+            source_detail: None,
+            last_used_ms: None,
+            official_uninstall: false,
+            official_reasons: vec![],
+            incomplete_bundle: false,
+            has_mas_receipt: false,
+            sensitive: false,
+            protected: false,
+            protected_reason: None,
+            blocked_reasons: vec![],
+            uninstallable: false,
+            batch_eligible: false,
+            same_bundle_copies: vec![],
+        }
+    }
+
+    #[test]
+    fn spotlight_cache_evidence_invalidates_on_upgrade_and_replacement() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundle = tmp.path().join("Test.app");
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        let mut app = app_info(&bundle);
+        let same = app_bundle_evidence(&app);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(bundle.join("Contents/payload"), b"v1").unwrap();
+        let modified = app_bundle_evidence(&app);
+        assert_ne!(same, modified, "bundle content mtime/size must change evidence");
+
+        app.version = Some("2.0".to_string());
+        let upgraded = app_bundle_evidence(&app);
+        assert_ne!(modified, upgraded, "version upgrade must not reuse cached mdls");
+
+        let moved = tmp.path().join("Other.app");
+        std::fs::create_dir_all(&moved).unwrap();
+        app.version = Some("1.0".to_string());
+        app.build_version = Some("1".to_string());
+        app.path = moved.to_string_lossy().into_owned();
+        let moved_evidence = app_bundle_evidence(&app);
+        assert_ne!(upgraded, moved_evidence, "moved bundle must not reuse cached mdls");
+    }
 }

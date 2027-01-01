@@ -316,6 +316,64 @@ fn incremental_file_event_refreshes_direct_parent_only() {
 }
 
 #[test]
+fn runtime_deep_corruption_is_quarantined_and_index_is_rebuilt() {
+    use std::io::{Seek, SeekFrom, Write};
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup();
+    let resolved = resolved(&env.root);
+    let shared = shared(&env.data);
+    let info = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+    assert_eq!(info.accounting.files, 2);
+    let path = unified::index_db_path(&shared);
+    {
+        let guard = shared.index_db.lock().unwrap();
+        let db = guard.as_ref().unwrap();
+        db.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+    }
+    // Corrupt data pages while keeping the SQLite header readable. A live
+    // reader (used by every UI query) must detect malformed pages.
+    {
+        let mut f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let page_size = 4096u64;
+        f.seek(SeekFrom::Start(page_size)).unwrap();
+        f.write_all(&vec![0xA5u8; page_size as usize * 16]).unwrap();
+        f.sync_all().unwrap();
+    }
+    let err = unified::index_status(&shared).unwrap_err();
+    assert_eq!(err.code, "INDEX_RECOVERED", "unexpected error: {err:?}");
+    // Corrupt copy kept for diagnostics; fresh empty index is immediately
+    // usable and the previous result is invalidated.
+    let cleanup_dir = env.data.join("cleanup");
+    let quarantined = std::fs::read_dir(&cleanup_dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt-"))
+        .count();
+    assert!(quarantined >= 1, "corrupt index copy must be preserved");
+    let evidence = std::fs::read_to_string(cleanup_dir.join("index-recovery.json")).unwrap();
+    assert!(evidence.contains("recoveryCount"));
+    let status = unified::index_status(&shared).unwrap();
+    assert_eq!(status["available"], true);
+    assert!(status["scopes"].as_array().unwrap().is_empty());
+    // A fresh scan rebuilds normally without touching app settings.
+    let info2 = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+    assert_eq!(info2.accounting.files, 2);
+    let err = unified::index_children(
+        &shared,
+        Some(info2.scopes[0].scope_fingerprint.clone()),
+        None,
+        None,
+        0,
+        10,
+        "size".into(),
+    )
+    .unwrap();
+    assert_eq!(err.total, 2);
+}
+
+#[test]
 fn overlapping_scopes_are_not_double_counted() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let env = setup();

@@ -114,6 +114,21 @@ pub struct ScanMetrics {
     /// module invalidation).
     #[serde(default)]
     pub changes: ChangeSet,
+    /// Why each module was reused or re-executed for this scan.
+    #[serde(default)]
+    pub module_reuse_reasons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub changeset_added: usize,
+    #[serde(default)]
+    pub changeset_removed: usize,
+    #[serde(default)]
+    pub changeset_updated: usize,
+    #[serde(default)]
+    pub changeset_changed_directories: usize,
+    #[serde(default)]
+    pub changeset_invalidated_subtrees: usize,
+    #[serde(default)]
+    pub changeset_truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -531,6 +546,90 @@ pub(crate) fn verify_inventory_version_for(
     verify_persisted_inventory_version_for(shared, version)
 }
 
+/// Trigger one controlled runtime recovery of a corrupt rebuildable index.
+/// The corrupt database files are moved aside for diagnostics; user settings,
+/// history and quarantine live in another database and are untouched.
+pub(crate) fn recover_corrupt_index(
+    shared: &CleanupShared,
+    reason: &str,
+) -> Result<(), AppError> {
+    {
+        let mut state = shared
+            .index_recovery
+            .lock()
+            .map_err(|_| AppError::internal("索引恢复状态不可用"))?;
+        if state.recovering {
+            return Err(AppError::new(
+                "INDEX_RECOVERY_IN_PROGRESS",
+                "索引正在恢复，请稍候",
+            ));
+        }
+        state.recovering = true;
+        state.reason = Some(reason.chars().take(300).collect());
+    }
+    let path = index_db_path(shared);
+    let result: Result<Option<PathBuf>, AppError> = (|| {
+        {
+            let publication = shared.publication_guard();
+            if let Ok(mut guard) = shared.index_db.lock() {
+                // Drop the writer connection so WAL/SHM files can be moved.
+                *guard = None;
+            }
+            if let Ok(mut watchers) = shared.index_watchers.lock() {
+                watchers.clear();
+            }
+            shared.clear_scan_snapshot();
+            // Invalidate all business caches immediately; the index is gone.
+            shared.bump_generation_locked();
+            drop(publication);
+        }
+        let quarantined = muxlayer_index::db::quarantine_database_files(&path, "corrupt")
+            .map_err(|e| AppError::internal(format!("无法隔离损坏索引：{e}")))?;
+        ensure_index_db(shared)?;
+        Ok(quarantined)
+    })();
+    let now = now_ms();
+    let mut state = shared
+        .index_recovery
+        .lock()
+        .map_err(|_| AppError::internal("索引恢复状态不可用"))?;
+    state.recovering = false;
+    state.last_at_ms = Some(now);
+    state.recovery_count = state.recovery_count.saturating_add(1);
+    if let Ok(Some(q)) = &result {
+        state.quarantined_path = Some(q.to_string_lossy().into_owned());
+    }
+    if result.is_err() {
+        state.reason = Some(format!("{}: {}", state.reason.clone().unwrap_or_default(), "recovery_failed"));
+    }
+    let evidence_path = shared
+        .app_data_dir
+        .join("cleanup")
+        .join("index-recovery.json");
+    if let Ok(json) = serde_json::to_string_pretty(&*state) {
+        if let Some(parent) = evidence_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&evidence_path, json);
+    }
+    drop(state);
+    result.map(|_| ())
+}
+
+fn map_index_query_error(shared: &CleanupShared, err: AppError) -> AppError {
+    if muxlayer_index::db::is_corruption_text(&err.message) {
+        match recover_corrupt_index(shared, &err.message) {
+            Ok(()) => AppError::new(
+                "INDEX_RECOVERED",
+                "扫描索引文件损坏，已隔离并重建索引；请重新扫描",
+            ),
+            Err(e) => e,
+        }
+    } else {
+        err
+    }
+}
+
 pub fn index_db_path(shared: &CleanupShared) -> PathBuf {
     shared
         .app_data_dir
@@ -909,8 +1008,22 @@ fn run_index_sync(
     let db = guard
         .as_mut()
         .ok_or_else(|| AppError::internal("索引数据库不可用"))?;
-    let outcome = sync_scope(db, &req, cancel)
-        .map_err(|e| AppError::internal(format!("索引同步失败：{e}")))?;
+    let outcome = match sync_scope(db, &req, cancel) {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = e.to_string();
+            let corrupt = muxlayer_index::db::is_corruption_text(&msg);
+            drop(guard);
+            if corrupt {
+                let _ = recover_corrupt_index(shared, &msg);
+                return Err(AppError::new(
+                    "INDEX_RECOVERED",
+                    "扫描索引文件损坏，已隔离并重建索引；请重新扫描",
+                ));
+            }
+            return Err(AppError::internal(format!("索引同步失败：{msg}")));
+        }
+    };
     Ok(outcome)
 }
 
@@ -989,60 +1102,7 @@ pub struct IndexSyncInfo {
 }
 
 fn merge_changes(target: &mut ChangeSet, other: &ChangeSet) {
-    if other.is_empty() && !other.truncated {
-        return;
-    }
-    target.truncated |= other.truncated;
-    if target.previous_generation == 0
-        || (other.previous_generation > 0 && other.previous_generation < target.previous_generation)
-    {
-        target.previous_generation = other.previous_generation;
-    }
-    target.new_generation = target.new_generation.max(other.new_generation);
-    target.event_cursor = target.event_cursor.max(other.event_cursor);
-    const LIMIT: usize = 8192;
-    let mut truncated = target.truncated;
-    for (dst, src) in [
-        (&mut target.added_entries, &other.added_entries),
-        (&mut target.removed_entries, &other.removed_entries),
-        (&mut target.updated_entries, &other.updated_entries),
-    ] {
-        for e in src {
-            if dst.len() >= LIMIT {
-                truncated = true;
-                break;
-            }
-            dst.push(e.clone());
-        }
-    }
-    for d in &other.changed_directories {
-        if target.changed_directories.len() >= LIMIT {
-            truncated = true;
-            break;
-        }
-        if !target.changed_directories.contains(d) {
-            target.changed_directories.push(d.clone());
-        }
-    }
-    for id in &other.changed_file_identities {
-        if target.changed_file_identities.len() >= LIMIT {
-            truncated = true;
-            break;
-        }
-        if !target.changed_file_identities.contains(id) {
-            target.changed_file_identities.push(id.clone());
-        }
-    }
-    for p in &other.invalidated_subtrees {
-        if target.invalidated_subtrees.len() >= LIMIT {
-            truncated = true;
-            break;
-        }
-        if !target.invalidated_subtrees.contains(p) {
-            target.invalidated_subtrees.push(p.clone());
-        }
-    }
-    target.truncated = truncated;
+    target.merge_bounded(other, 8192);
 }
 
 fn merge_walk(target: &mut WalkSummary, other: &WalkSummary) {
@@ -1766,8 +1826,17 @@ fn size_reaches_threshold(size: u64, threshold: u64) -> bool {
 }
 
 /// True when any changed entry could change the large-file result.
+fn path_related(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
 fn changes_affect_large(changes: &ChangeSet, threshold: u64) -> bool {
-    if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+    if changes.truncated {
+        return true;
+    }
+    if changes.invalidated_subtree_unknown_size
+        || size_reaches_threshold(changes.invalidated_subtree_max_file_bytes, threshold)
+    {
         return true;
     }
     let entries = changes
@@ -1777,15 +1846,24 @@ fn changes_affect_large(changes: &ChangeSet, threshold: u64) -> bool {
         .chain(changes.updated_entries.iter());
     for entry in entries {
         if entry.kind != "file" {
-            // A newly created directory is covered by its own added file
-            // entries. A metadata-only directory update does not change file
-            // paths or sizes. Directory removals/renames (recorded as removed
-            // entries, with subtree invalidation) stay conservative.
-            if entry.kind == "dir"
-                && matches!(entry.change.as_str(), "added" | "updated")
-            {
-                continue;
+            if entry.kind == "dir" {
+                if matches!(entry.change.as_str(), "added" | "updated") {
+                    continue;
+                }
+                // A deleted directory is covered by invalidated_subtree_*
+                // facts above; a removed entry without subtree invalidation
+                // means the directory was moved/renamed, changing paths.
+                let p = PathBuf::from(&entry.path);
+                let covered = changes
+                    .invalidated_subtrees
+                    .iter()
+                    .any(|s| path_related(&p, s));
+                if covered {
+                    continue;
+                }
+                return true;
             }
+            // Symlink/other entry changes are rare; stay conservative.
             return true;
         }
         if entry
@@ -1816,7 +1894,7 @@ fn changes_affect_dupes(changes: &ChangeSet, threshold: u64) -> bool {
 
 /// True when any changed path lies under a directory the smart rules inspect.
 fn changes_affect_smart(shared: &CleanupShared, changes: &ChangeSet) -> bool {
-    if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+    if changes.truncated {
         return true;
     }
     let mut roots: Vec<PathBuf> = vec![
@@ -1828,6 +1906,11 @@ fn changes_affect_smart(shared: &CleanupShared, changes: &ChangeSet) -> bool {
     roots.push(tmp);
     for root in ["/private/tmp", "/private/var/tmp"] {
         roots.push(PathBuf::from(root));
+    }
+    for inval in &changes.invalidated_subtrees {
+        if roots.iter().any(|root| path_related(inval, root)) {
+            return true;
+        }
     }
     let entries = changes
         .added_entries
@@ -2141,10 +2224,14 @@ fn run_coordinator(
             }
         }
         Err(e) => {
+            let corrupt = muxlayer_index::db::is_corruption_text(&e.message);
+            if corrupt {
+                let _ = recover_corrupt_index(&shared, &e.message);
+            }
             // Cancellation keeps the previous snapshot and generation valid.
             // Any other failure invalidates caches but still preserves the
             // previous snapshot for display/rollback.
-            if !cancelled() {
+            if !cancelled() && !corrupt {
                 let _publication = shared.publication_guard();
                 shared.bump_generation_locked();
             }
@@ -2166,68 +2253,158 @@ fn run_coordinator(
             }
         }
     }
-    // Selective business-module reuse (R9-091): when the bounded ChangeSet
-    // proves a module's inputs were unaffected and its cache matches the same
-    // scope/threshold/revisions, rebase it to the new generation and skip it.
+    // Selective business-module reuse (R9-091/R9-097..100): when the bounded
+    // ChangeSet proves a module's inputs were unaffected and its cache matches
+    // the same scope/threshold/revisions, rebase it to the new generation and
+    // skip it. Record the observed reason for every decision so a slow scan
+    // can be explained without guessing.
+    metrics.changeset_added = effective_changes.added_entries.len();
+    metrics.changeset_removed = effective_changes.removed_entries.len();
+    metrics.changeset_updated = effective_changes.updated_entries.len();
+    metrics.changeset_changed_directories = effective_changes.changed_directories.len();
+    metrics.changeset_invalidated_subtrees = effective_changes.invalidated_subtrees.len();
+    metrics.changeset_truncated = effective_changes.truncated;
     let mut selective_skipped: [bool; 5] = [false; 5];
-    if let Some(pg) = published_generation {
-        if !effective_changes.truncated {
-            if let (Ok(prot), Ok(large_rev), Ok(dupes_rev), Ok(smart_rev), Ok(dev_rev)) = (
-                current_protection_revision(&shared),
-                large_configuration_revision(&shared),
-                dupes_configuration_revision(&shared),
-                smart_configuration_revision(&shared),
-                dev_configuration_revision(&shared),
-            ) {
+    let mut reuse_reasons: BTreeMap<String, String> = BTreeMap::new();
+    reuse_reasons.insert("disk".to_string(), "derived_from_index".to_string());
+    let mut mark_reason = |name: &str, skipped: bool, reason: &str| {
+        reuse_reasons.insert(name.to_string(), reason.to_string());
+        let _ = skipped;
+    };
+    if effective_changes.truncated {
+        for name in ["large", "dupes", "dev", "smart"] {
+            mark_reason(name, false, "changeset_truncated");
+        }
+    } else if let Some(pg) = published_generation {
+        match (
+            current_protection_revision(&shared),
+            large_configuration_revision(&shared),
+            dupes_configuration_revision(&shared),
+            smart_configuration_revision(&shared),
+            dev_configuration_revision(&shared),
+        ) {
+            (Ok(prot), Ok(large_rev), Ok(dupes_rev), Ok(smart_rev), Ok(dev_rev)) => {
                 if let Ok(settings) = shared.load_settings() {
                     let large_bytes =
                         u64::from(settings.large_file_threshold_mb).saturating_mul(1024 * 1024);
                     let dupes_bytes =
                         u64::from(settings.duplicate_min_size_mb).saturating_mul(1024 * 1024);
-                    if !changes_affect_large(&effective_changes, large_bytes)
-                        && super::largej::cache_matches_scope(
-                            &shared,
-                            &resolved,
-                            large_bytes,
-                            prot,
-                            large_rev,
-                        )
+                    let large_affected = changes_affect_large(&effective_changes, large_bytes);
+                    let large_cache = super::largej::cache_matches_scope(
+                        &shared,
+                        &resolved,
+                        large_bytes,
+                        prot,
+                        large_rev,
+                    );
+                    if !large_affected
+                        && large_cache
                         && super::largej::rebase_generation(&shared, pg)
                     {
                         selective_skipped[1] = true;
+                        mark_reason("large", true, "unaffected_by_changes");
+                    } else {
+                        mark_reason(
+                            "large",
+                            false,
+                            if large_affected {
+                                "affected_by_changes"
+                            } else if !large_cache {
+                                "cache_or_revision_mismatch"
+                            } else {
+                                "rebase_failed"
+                            },
+                        );
                     }
-                    if !changes_affect_dupes(&effective_changes, dupes_bytes)
-                        && super::dupesj::cache_matches_scope(
-                            &shared,
-                            &resolved,
-                            dupes_bytes,
-                            prot,
-                            dupes_rev,
-                        )
+                    let dupes_affected = changes_affect_dupes(&effective_changes, dupes_bytes);
+                    let dupes_cache = super::dupesj::cache_matches_scope(
+                        &shared,
+                        &resolved,
+                        dupes_bytes,
+                        prot,
+                        dupes_rev,
+                    );
+                    if !dupes_affected
+                        && dupes_cache
                         && super::dupesj::rebase_generation(&shared, pg)
                     {
                         selective_skipped[2] = true;
+                        mark_reason("dupes", true, "unaffected_by_changes");
+                    } else {
+                        mark_reason(
+                            "dupes",
+                            false,
+                            if dupes_affected {
+                                "affected_by_changes"
+                            } else if !dupes_cache {
+                                "cache_or_revision_mismatch"
+                            } else {
+                                "rebase_failed"
+                            },
+                        );
                     }
-                    if !manager.dev_changes_affect(&effective_changes)
-                        && manager.dev_cache_matches_scope(&resolved, prot, dev_rev)
-                    {
+                    let dev_affected = manager.dev_changes_affect(&effective_changes);
+                    let dev_cache = manager.dev_cache_matches_scope(&resolved, prot, dev_rev);
+                    if !dev_affected && dev_cache {
                         selective_skipped[3] = true;
+                        mark_reason("dev", true, "unaffected_by_changes");
+                    } else {
+                        mark_reason(
+                            "dev",
+                            false,
+                            if dev_affected {
+                                "affected_by_changes"
+                            } else if !dev_cache {
+                                "cache_or_revision_mismatch"
+                            } else {
+                                "rebase_failed"
+                            },
+                        );
                     }
-                    if !changes_affect_smart(&shared, &effective_changes)
-                        && super::smart_api::cache_matches_scope(
-                            &shared,
-                            &resolved,
-                            prot,
-                            smart_rev,
-                        )
+                    let smart_affected = changes_affect_smart(&shared, &effective_changes);
+                    let smart_cache = super::smart_api::cache_matches_scope(
+                        &shared,
+                        &resolved,
+                        prot,
+                        smart_rev,
+                    );
+                    if !smart_affected
+                        && smart_cache
                         && super::smart_api::rebase_generation(&shared, pg)
                     {
                         selective_skipped[4] = true;
+                        mark_reason("smart", true, "unaffected_by_changes");
+                    } else {
+                        mark_reason(
+                            "smart",
+                            false,
+                            if smart_affected {
+                                "affected_by_changes"
+                            } else if !smart_cache {
+                                "cache_or_revision_mismatch"
+                            } else {
+                                "rebase_failed"
+                            },
+                        );
+                    }
+                } else {
+                    for name in ["large", "dupes", "dev", "smart"] {
+                        mark_reason(name, false, "settings_unavailable");
                     }
                 }
             }
+            _ => {
+                for name in ["large", "dupes", "dev", "smart"] {
+                    mark_reason(name, false, "revision_unavailable");
+                }
+            }
+        }
+    } else {
+        for name in ["large", "dupes", "dev", "smart"] {
+            mark_reason(name, false, "publication_failed");
         }
     }
+    metrics.module_reuse_reasons = reuse_reasons;
     for (idx, name) in ALL_MODULES.iter().enumerate() {
         if selective_skipped[idx] {
             set_module(
@@ -2241,7 +2418,10 @@ fn run_coordinator(
             runtimes[idx].terminal = true;
         }
     }
-    update_unified(&shared, &job_id, |s| s.phase = "modules".to_string());
+    update_unified(&shared, &job_id, |s| {
+        s.phase = "modules".to_string();
+        s.metrics = metrics.clone();
+    });
     let mut phase_ms_index = 0usize;
 
     let start = |rt: &mut ModuleRuntime,
@@ -2743,10 +2923,12 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
             "summary": null,
         }));
     }
-    let conn = IndexDb::open_reader(&path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scopes = query::list_scopes(&conn)
-        .map_err(|e| AppError::internal(format!("无法读取索引范围：{e}")))?;
+    let conn = IndexDb::open_reader(&path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scopes = query::list_scopes(&conn).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取索引范围：{e}")))
+    })?;
     // Overlapping scopes (e.g. `/` and `/Users`) must not be double counted in
     // global totals: only the outermost canonical scope contributes (R9-042).
     let canonical: std::collections::HashSet<String> =
@@ -2761,7 +2943,9 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
     let mut scope_views = Vec::new();
     let mut updated_ms = 0i64;
     for s in &scopes {
-        let summary = query::summary(&conn, &s.scope_fingerprint).ok().flatten();
+        let summary = query::summary(&conn, &s.scope_fingerprint).map_err(|e| {
+            map_index_query_error(shared, AppError::internal(e.to_string()))
+        })?;
         let included = canonical.contains(&s.scope_fingerprint);
         if included {
             if let Some(sum) = &summary {
@@ -2791,13 +2975,18 @@ pub fn index_status(shared: &CleanupShared) -> Result<serde_json::Value, AppErro
     }))
 }
 
-fn resolve_query_scope(conn: &rusqlite::Connection, requested: Option<&str>) -> Result<ScopeInfo, AppError> {
+fn resolve_query_scope(
+    shared: &CleanupShared,
+    conn: &rusqlite::Connection,
+    requested: Option<&str>,
+) -> Result<ScopeInfo, AppError> {
     if let Some(fp) = requested.filter(|s| !s.trim().is_empty()) {
         return query::load_scope(conn, fp)
-            .map_err(|e| AppError::internal(e.to_string()))?
+            .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?
             .ok_or_else(|| AppError::new("NOT_FOUND", "索引范围不存在"));
     }
-    let scopes = query::list_scopes(conn).map_err(|e| AppError::internal(e.to_string()))?;
+    let scopes = query::list_scopes(conn)
+        .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?;
     if scopes.is_empty() {
         return Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引"));
     }
@@ -2815,9 +3004,11 @@ pub fn index_summary(shared: &CleanupShared) -> Result<AccountingSummary, AppErr
     if !path.exists() {
         return Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引"));
     }
-    let conn = IndexDb::open_reader(&path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scopes = query::list_scopes(&conn).map_err(|e| AppError::internal(e.to_string()))?;
+    let conn = IndexDb::open_reader(&path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scopes = query::list_scopes(&conn)
+        .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?;
     if scopes.is_empty() {
         return Err(AppError::new("NOT_FOUND", "尚无已建立的扫描索引"));
     }
@@ -2828,7 +3019,7 @@ pub fn index_summary(shared: &CleanupShared) -> Result<AccountingSummary, AppErr
     };
     for s in &canonical {
         if let Some(sum) = query::summary(&conn, &s.scope_fingerprint)
-            .map_err(|e| AppError::internal(e.to_string()))?
+            .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?
         {
             merge_accounting(&mut total, &sum);
         }
@@ -2846,20 +3037,21 @@ pub fn index_children(
     sort: String,
 ) -> Result<query::ChildrenPage, AppError> {
     let db_path = index_db_path(shared);
-    let conn = IndexDb::open_reader(&db_path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scope = resolve_query_scope(&conn, scope_fp.as_deref())?;
+    let conn = IndexDb::open_reader(&db_path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scope = resolve_query_scope(shared, &conn, scope_fp.as_deref())?;
     let dir_id = match dir_id {
         Some(id) => id,
         None => match path {
             Some(p) => query::resolve_dir_path(&conn, &scope.scope_fingerprint, Path::new(&p))
-                .map_err(|e| AppError::internal(e.to_string()))?
+                .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?
                 .ok_or_else(|| AppError::new("NOT_FOUND", "目录不在索引中"))?,
             None => scope.root_dir_id,
         },
     };
     query::list_children(&conn, &scope.scope_fingerprint, dir_id, offset, limit.min(500), &sort)
-        .map_err(|e| AppError::internal(e.to_string()))
+        .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))
 }
 
 pub fn index_files(
@@ -2870,11 +3062,12 @@ pub fn index_files(
     min_bytes: u64,
 ) -> Result<query::FilePage, AppError> {
     let db_path = index_db_path(shared);
-    let conn = IndexDb::open_reader(&db_path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scope = resolve_query_scope(&conn, scope_fp.as_deref())?;
+    let conn = IndexDb::open_reader(&db_path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scope = resolve_query_scope(shared, &conn, scope_fp.as_deref())?;
     query::page_files(&conn, &scope.scope_fingerprint, offset, limit.min(500), min_bytes)
-        .map_err(|e| AppError::internal(e.to_string()))
+        .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))
 }
 
 pub fn index_top(
@@ -2884,18 +3077,19 @@ pub fn index_top(
     limit: u32,
 ) -> Result<serde_json::Value, AppError> {
     let db_path = index_db_path(shared);
-    let conn = IndexDb::open_reader(&db_path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scope = resolve_query_scope(&conn, scope_fp.as_deref())?;
+    let conn = IndexDb::open_reader(&db_path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scope = resolve_query_scope(shared, &conn, scope_fp.as_deref())?;
     let limit = limit.min(500);
     if kind == "dirs" {
         let rows: Vec<IndexedDirRow> =
             query::top_directories(&conn, &scope.scope_fingerprint, limit)
-                .map_err(|e| AppError::internal(e.to_string()))?;
+                .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?;
         serde_json::to_value(rows).map_err(|e| AppError::internal(e.to_string()))
     } else {
         let rows: Vec<IndexedFileRow> = query::top_files(&conn, &scope.scope_fingerprint, limit)
-            .map_err(|e| AppError::internal(e.to_string()))?;
+            .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))?;
         serde_json::to_value(rows).map_err(|e| AppError::internal(e.to_string()))
     }
 }
@@ -2907,11 +3101,12 @@ pub fn index_lookup(
     lo: u64,
 ) -> Result<Option<query::IdentityLookup>, AppError> {
     let db_path = index_db_path(shared);
-    let conn = IndexDb::open_reader(&db_path)
-        .map_err(|e| AppError::internal(format!("无法读取扫描索引：{e}")))?;
-    let scope = resolve_query_scope(&conn, scope_fp.as_deref())?;
+    let conn = IndexDb::open_reader(&db_path).map_err(|e| {
+        map_index_query_error(shared, AppError::internal(format!("无法读取扫描索引：{e}")))
+    })?;
+    let scope = resolve_query_scope(shared, &conn, scope_fp.as_deref())?;
     query::lookup_identity(&conn, &scope.scope_fingerprint, hi, lo)
-        .map_err(|e| AppError::internal(e.to_string()))
+        .map_err(|e| map_index_query_error(shared, AppError::internal(e.to_string())))
 }
 
 pub fn refresh_index_explicit(

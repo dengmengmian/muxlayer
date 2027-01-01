@@ -143,7 +143,18 @@ fn assert_states(status: &unified::UnifiedStatus, expected: &[(&str, &str)]) {
     );
     for (module, want) in expected {
         let got = status.modules.get(*module).unwrap_or_else(|| panic!("missing {module}"));
-        assert_eq!(got.state, *want, "module {module}: {got:?}");
+        assert_eq!(
+            got.state, *want,
+            "module {module}: {got:?}; reasons={:?}; changeset=({},{},{},trunc={},inval={},max={},unknown={})",
+            status.metrics.module_reuse_reasons,
+            status.metrics.changeset_added,
+            status.metrics.changeset_removed,
+            status.metrics.changeset_updated,
+            status.metrics.changeset_truncated,
+            status.metrics.changeset_invalidated_subtrees,
+            status.metrics.changes.invalidated_subtree_max_file_bytes,
+            status.metrics.changes.invalidated_subtree_unknown_size,
+        );
     }
 }
 
@@ -291,9 +302,27 @@ fn five_modules_update_incrementally_and_match_full_scan() {
     let inc_large = largej::large_view(manager.shared_state(), None).unwrap();
     let full_large = largej::large_view(fresh.shared_state(), None).unwrap();
     assert_eq!(inc_large.total_found, full_large.total_found, "large parity");
-    let inc_paths: Vec<_> = inc_large.query.items.iter().map(|f| f.path.clone()).collect();
-    let full_paths: Vec<_> = full_large.query.items.iter().map(|f| f.path.clone()).collect();
-    assert_eq!(inc_paths, full_paths, "large path parity");
+    let large_fields = |v: &largej::LargeView| -> Vec<serde_json::Value> {
+        v.query
+            .items
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "path": f.path,
+                    "sizeBytes": f.size_bytes,
+                    "logicalBytes": f.logical_bytes,
+                    "blocks": f.blocks,
+                    "nlink": f.nlink,
+                    "dev": f.dev,
+                    "ino": f.ino,
+                    "inoHi": f.ino_hi,
+                    "protected": f.protected,
+                    "selectable": f.selectable,
+                })
+            })
+            .collect()
+    };
+    assert_eq!(large_fields(&inc_large), large_fields(&full_large), "full large candidate parity");
 
     let inc_dupes = dupesj::dupes_view(manager.shared_state(), 0, 50, None).unwrap();
     let full_dupes = dupesj::dupes_view(fresh.shared_state(), 0, 50, None).unwrap();
@@ -302,6 +331,35 @@ fn five_modules_update_incrementally_and_match_full_scan() {
         inc_dupes.reclaimable_estimated_bytes, full_dupes.reclaimable_estimated_bytes,
         "dupes reclaimable parity"
     );
+    let dupes_fields = |v: &dupesj::DupesView| -> Vec<serde_json::Value> {
+        v.groups
+            .iter()
+            .map(|g| {
+                serde_json::json!({
+                    "sha256": g.sha256,
+                    "sizeBytes": g.size_bytes,
+                    "totalLogicalBytes": g.total_logical_bytes,
+                    "totalAllocatedBytes": g.total_allocated_bytes,
+                    "reclaimable": g.reclaimable_estimated_bytes,
+                    "cloneUncertain": g.clone_uncertain,
+                    "keepIndex": g.keep_index,
+                    "copies": g.copies.iter().map(|c| serde_json::json!({
+                        "path": c.path,
+                        "sizeBytes": c.size_bytes,
+                        "allocatedBytes": c.allocated_bytes,
+                        "dev": c.identity.dev,
+                        "ino": c.identity.ino,
+                        "inoHi": c.identity.ino_hi,
+                        "nlink": c.identity.nlink,
+                        "selectable": c.selectable,
+                        "recommendedKeep": c.recommended_keep,
+                        "hardlinkPaths": c.hardlink_paths,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
+    };
+    assert_eq!(dupes_fields(&inc_dupes), dupes_fields(&full_dupes), "full dupes group/copy parity");
 
     let inc_dev: serde_json::Value =
         serde_json::from_str(&manager.scan_result_json().unwrap()).unwrap();
@@ -328,6 +386,34 @@ fn five_modules_update_incrementally_and_match_full_scan() {
         out
     };
     assert_eq!(asset_kinds(&inc_dev), asset_kinds(&full_dev), "dev asset parity");
+    let asset_fields = |v: &serde_json::Value| -> Vec<serde_json::Value> {
+        let mut rows: Vec<serde_json::Value> = v["assets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "path": a["path"],
+                    "kind": a["kind"],
+                    "ecosystem": a["ecosystem"],
+                    "scope": a["scope"],
+                    "allocatedBytes": a["allocatedBytes"],
+                    "reclaimableBytes": a["reclaimableBytes"],
+                    "sharedHardlinkBytes": a["sharedHardlinkBytes"],
+                    "logicalBytes": a["logicalBytes"],
+                    "files": a["files"],
+                    "cleanable": a["cleanable"],
+                    "defaultSelected": a["defaultSelected"],
+                    "reasons": a["reasons"],
+                    "risk": a["risk"],
+                    "requiresRebuild": a["requiresRebuild"],
+                })
+            })
+            .collect();
+        rows.sort_by_key(|r| r.to_string());
+        rows
+    };
+    assert_eq!(asset_fields(&inc_dev), asset_fields(&full_dev), "full dev asset parity");
 
     let inc_smart = smart_api::smart_view(manager.shared_state()).unwrap();
     let full_smart = smart_api::smart_view(fresh.shared_state()).unwrap();
@@ -341,6 +427,64 @@ fn five_modules_update_incrementally_and_match_full_scan() {
         out
     };
     assert_eq!(rule_counts(&inc_smart), rule_counts(&full_smart), "smart rule parity");
+    let smart_fields = |v: &smart_api::SmartView| -> Vec<serde_json::Value> {
+        let mut rows: Vec<serde_json::Value> = v
+            .scan
+            .as_ref()
+            .map(|s| {
+                s.items
+                    .iter()
+                    .map(|i| {
+                        serde_json::json!({
+                            "ruleId": i.rule_id,
+                            "ruleVersion": i.rule_version,
+                            "path": i.path,
+                            "kind": i.kind,
+                            "category": i.category,
+                            "tier": i.tier,
+                            "risk": i.risk,
+                            "defaultSelected": i.default_selected,
+                            "selectable": i.selectable,
+                            "protected": i.protected,
+                            "blocked": i.blocked,
+                            "blockedReason": i.blocked_reason,
+                            "sizeKnown": i.size_known,
+                            "accessible": i.accessible,
+                            "allocatedBytes": i.allocated_bytes,
+                            "logicalBytes": i.logical_bytes,
+                            "files": i.files,
+                            "scanIdentity": i.scan_identity,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        rows.sort_by_key(|r| r.to_string());
+        rows
+    };
+    assert_eq!(smart_fields(&inc_smart), smart_fields(&full_smart), "full smart candidate parity");
+    let smart_summary = |v: &smart_api::SmartView| {
+        v.scan.as_ref().map(|s| {
+            serde_json::json!({
+                "defaultBytes": s.default_bytes,
+                "selectableBytes": s.selectable_bytes,
+                "totalBytes": s.total_bytes,
+                "protectedCount": s.protected_count,
+                "inaccessibleCount": s.inaccessible_count,
+                "blockedCount": s.blocked_count,
+                "categories": s.categories.iter().map(|c| serde_json::json!({
+                    "category": c.category,
+                    "itemCount": c.item_count,
+                    "selectableCount": c.selectable_count,
+                    "defaultCount": c.default_count,
+                    "defaultBytes": c.default_bytes,
+                    "selectableBytes": c.selectable_bytes,
+                    "totalBytes": c.total_bytes,
+                })).collect::<Vec<_>>(),
+            })
+        })
+    };
+    assert_eq!(smart_summary(&inc_smart), smart_summary(&full_smart), "smart global summary parity");
 }
 
 /// R9-095: configuration changes invalidate only the modules whose inputs
@@ -449,4 +593,84 @@ fn configuration_change_invalidates_only_affected_modules() {
             ("smart", "done"),
         ],
     );
+}
+
+/// R9-101: deleting an unrelated small subtree (outside Developer/global-cache
+/// and Smart roots) must not mark all modules affected; deleting a subtree
+/// containing a large file invalidates only Large/Dupes.
+#[test]
+fn deleted_unrelated_subtree_uses_subtree_facts_for_scope() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fx = setup();
+    let tmp_guard = EnvGuard::capture("TMPDIR");
+    tmp_guard.set(&fx.home.parent().unwrap().join("isolated-tmp"));
+    let scratch = fx.home.join("scratch/sub");
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("note.txt"), b"tiny").unwrap();
+    let manager = manager_for(&fx, &fx.data);
+    let status = scan(&manager, &fx, true);
+    assert_states(
+        &status,
+        &[
+            ("disk", "done"),
+            ("large", "done"),
+            ("dupes", "done"),
+            ("dev", "done"),
+            ("smart", "done"),
+        ],
+    );
+    for _ in 0..5 {
+        let st = scan(&manager, &fx, false);
+        if st.metrics.modules_skipped_unchanged {
+            break;
+        }
+    }
+    unified::ensure_monitor_started(&manager);
+
+    // Delete a small unrelated directory: only Disk is re-derived.
+    fs::remove_dir_all(fx.home.join("scratch")).unwrap();
+    let st = apply_change(&manager, &fx);
+    assert_states(
+        &st,
+        &[
+            ("disk", "done"),
+            ("large", "skipped"),
+            ("dupes", "skipped"),
+            ("dev", "skipped"),
+            ("smart", "skipped"),
+        ],
+    );
+    assert!(st.metrics.changeset_invalidated_subtrees >= 1);
+    assert!(!st.metrics.changeset_truncated, "subtree deletion alone is not truncated");
+
+    // Delete a subtree containing a 1.5MiB file: Large/Dupes re-run, while
+    // unrelated Developer/Smart caches stay valid.
+    let bigdir = fx.home.join("scratch2");
+    fs::create_dir_all(&bigdir).unwrap();
+    fs::write(bigdir.join("big.bin"), vec![11u8; 1536 * 1024]).unwrap();
+    let st = apply_change(&manager, &fx);
+    assert_states(
+        &st,
+        &[
+            ("disk", "done"),
+            ("large", "done"),
+            ("dupes", "done"),
+            ("dev", "skipped"),
+            ("smart", "skipped"),
+        ],
+    );
+    fs::remove_dir_all(&bigdir).unwrap();
+    let st = apply_change(&manager, &fx);
+    assert_states(
+        &st,
+        &[
+            ("disk", "done"),
+            ("large", "done"),
+            ("dupes", "done"),
+            ("dev", "skipped"),
+            ("smart", "skipped"),
+        ],
+    );
+    let large = largej::large_view(manager.shared_state(), None).unwrap();
+    assert!(large.query.items.iter().all(|f| !f.path.contains("scratch2/big.bin")));
 }

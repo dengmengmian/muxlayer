@@ -201,6 +201,16 @@ impl SharedScanSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRecoveryState {
+    pub recovering: bool,
+    pub last_at_ms: Option<i64>,
+    pub reason: Option<String>,
+    pub quarantined_path: Option<String>,
+    pub recovery_count: u64,
+}
+
 pub struct CleanupShared {
     pub db: DbPool,
     pub app_data_dir: PathBuf,
@@ -241,6 +251,10 @@ pub struct CleanupShared {
     /// publication (background watcher + explicit sync). Used to skip modules
     /// whose inputs were provably unaffected (R9-091).
     pending_changes: Mutex<muxlayer_index::incremental::ChangeSet>,
+    /// Runtime deep-corruption recovery state (R9-050). Only one recovery may
+    /// run at a time; the detection paths are read-only and never mutate the
+    /// database on their own.
+    pub index_recovery: Mutex<IndexRecoveryState>,
 }
 
 impl CleanupShared {
@@ -275,6 +289,7 @@ impl CleanupShared {
             index_monitor_started: AtomicBool::new(false),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
             pending_changes: Mutex::new(muxlayer_index::incremental::ChangeSet::default()),
+            index_recovery: Mutex::new(IndexRecoveryState::default()),
         }
     }
 
@@ -356,59 +371,7 @@ impl CleanupShared {
         let Ok(mut pending) = self.pending_changes.lock() else {
             return;
         };
-        pending.truncated |= changes.truncated;
-        pending.previous_generation = pending
-            .previous_generation
-            .min(if changes.previous_generation > 0 {
-                changes.previous_generation
-            } else {
-                pending.previous_generation
-            });
-        pending.new_generation = pending.new_generation.max(changes.new_generation);
-        pending.event_cursor = pending.event_cursor.max(changes.event_cursor);
-        const LIMIT: usize = 8192;
-        let mut truncated = pending.truncated;
-        let mut push_entries = |dst: &mut Vec<muxlayer_index::incremental::ChangeEntry>,
-                                src: &[muxlayer_index::incremental::ChangeEntry]| {
-            for e in src {
-                if dst.len() >= LIMIT {
-                    truncated = true;
-                    break;
-                }
-                dst.push(e.clone());
-            }
-        };
-        push_entries(&mut pending.added_entries, &changes.added_entries);
-        push_entries(&mut pending.removed_entries, &changes.removed_entries);
-        push_entries(&mut pending.updated_entries, &changes.updated_entries);
-        pending.truncated = truncated;
-        for d in &changes.changed_directories {
-            if pending.changed_directories.len() >= LIMIT {
-                pending.truncated = true;
-                break;
-            }
-            if !pending.changed_directories.contains(d) {
-                pending.changed_directories.push(d.clone());
-            }
-        }
-        for id in &changes.changed_file_identities {
-            if pending.changed_file_identities.len() >= LIMIT {
-                pending.truncated = true;
-                break;
-            }
-            if !pending.changed_file_identities.contains(id) {
-                pending.changed_file_identities.push(id.clone());
-            }
-        }
-        for p in &changes.invalidated_subtrees {
-            if pending.invalidated_subtrees.len() >= LIMIT {
-                pending.truncated = true;
-                break;
-            }
-            if !pending.invalidated_subtrees.contains(p) {
-                pending.invalidated_subtrees.push(p.clone());
-            }
-        }
+        pending.merge_bounded(changes, 8192);
     }
 
     pub fn pending_changes_snapshot(&self) -> muxlayer_index::incremental::ChangeSet {

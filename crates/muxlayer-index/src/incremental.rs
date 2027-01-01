@@ -53,8 +53,13 @@ pub struct ChangeSet {
     pub updated_entries: Vec<ChangeEntry>,
     pub changed_directories: Vec<PathBuf>,
     pub changed_file_identities: Vec<String>,
-    pub invalidated_subtrees: Vec<PathBuf>,
     pub truncated: bool,
+    /// Aggregate facts about files removed through deleted subtrees so
+    /// business modules can decide without forcing a global recompute.
+    pub invalidated_subtree_files: u64,
+    pub invalidated_subtree_max_file_bytes: u64,
+    pub invalidated_subtree_unknown_size: bool,
+    pub invalidated_subtrees: Vec<PathBuf>,
     pub previous_generation: i64,
     pub new_generation: i64,
     pub event_cursor: Option<i64>,
@@ -66,6 +71,76 @@ impl ChangeSet {
             && self.removed_entries.is_empty()
             && self.updated_entries.is_empty()
             && self.invalidated_subtrees.is_empty()
+            && self.invalidated_subtree_files == 0
+            && self.invalidated_subtree_max_file_bytes == 0
+            && !self.invalidated_subtree_unknown_size
+    }
+
+    /// Merge another bounded change observation into this set. `limit` caps
+    /// each path/entry list; exceeding it marks the merged set truncated so
+    /// consumers fall back conservatively instead of losing evidence.
+    pub fn merge_bounded(&mut self, other: &Self, limit: usize) {
+        if other.is_empty() && !other.truncated {
+            return;
+        }
+        self.truncated |= other.truncated;
+        if self.previous_generation == 0
+            || (other.previous_generation > 0
+                && other.previous_generation < self.previous_generation)
+        {
+            self.previous_generation = other.previous_generation;
+        }
+        self.new_generation = self.new_generation.max(other.new_generation);
+        self.event_cursor = self.event_cursor.max(other.event_cursor);
+        self.invalidated_subtree_files = self
+            .invalidated_subtree_files
+            .saturating_add(other.invalidated_subtree_files);
+        self.invalidated_subtree_max_file_bytes = self
+            .invalidated_subtree_max_file_bytes
+            .max(other.invalidated_subtree_max_file_bytes);
+        self.invalidated_subtree_unknown_size |= other.invalidated_subtree_unknown_size;
+        let mut truncated = self.truncated;
+        for (dst, src) in [
+            (&mut self.added_entries, &other.added_entries),
+            (&mut self.removed_entries, &other.removed_entries),
+            (&mut self.updated_entries, &other.updated_entries),
+        ] {
+            for e in src {
+                if dst.len() >= limit {
+                    truncated = true;
+                    break;
+                }
+                dst.push(e.clone());
+            }
+        }
+        for d in &other.changed_directories {
+            if self.changed_directories.len() >= limit {
+                truncated = true;
+                break;
+            }
+            if !self.changed_directories.contains(d) {
+                self.changed_directories.push(d.clone());
+            }
+        }
+        for id in &other.changed_file_identities {
+            if self.changed_file_identities.len() >= limit {
+                truncated = true;
+                break;
+            }
+            if !self.changed_file_identities.contains(id) {
+                self.changed_file_identities.push(id.clone());
+            }
+        }
+        for p in &other.invalidated_subtrees {
+            if self.invalidated_subtrees.len() >= limit {
+                truncated = true;
+                break;
+            }
+            if !self.invalidated_subtrees.contains(p) {
+                self.invalidated_subtrees.push(p.clone());
+            }
+        }
+        self.truncated = truncated;
     }
 }
 
@@ -154,6 +229,10 @@ struct ObjectSnapshot {
     clone_known: i64,
     ext_flags: i64,
     clone_ref_count: i64,
+    mtime_ns: Option<i64>,
+    ctime_ns: Option<i64>,
+    flags: i64,
+    dataless: i64,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -322,7 +401,8 @@ impl<'a> IncrementalWriter<'a> {
         self.tx
             .prepare_cached(
                 "SELECT kind, nlink_known, nlink, allocated_known, allocated_bytes,
-                        logical_bytes, clone_known, ext_flags, clone_ref_count
+                        logical_bytes, clone_known, ext_flags, clone_ref_count,
+                        mtime_ns, ctime_ns, flags, dataless
                  FROM index_file_objects WHERE id = ?1 AND scope_fingerprint = ?2",
             )?
             .query_row(params![id, self.data_scope], |r| {
@@ -336,6 +416,10 @@ impl<'a> IncrementalWriter<'a> {
                     clone_known: r.get(6)?,
                     ext_flags: r.get(7)?,
                     clone_ref_count: r.get(8)?,
+                    mtime_ns: r.get(9)?,
+                    ctime_ns: r.get(10)?,
+                    flags: r.get(11)?,
+                    dataless: r.get(12)?,
                 })
             })
             .optional()
@@ -1153,35 +1237,52 @@ impl<'a> IncrementalWriter<'a> {
                             self.report.entries_added += 1;
                         }
                     }
-                    let path = dir_path.join(&entry.name);
-                    self.record_changed_dir(dir_path);
-                    let change = if old.is_none() {
-                        "added"
-                    } else {
-                        "updated"
-                    };
-                    let identity = if entry.identity_known {
-                        Some(format!("{}:{}", entry.ino_hi, entry.ino))
-                    } else {
-                        None
-                    };
-                    self.record_change(ChangeEntry {
-                        path: path.to_string_lossy().into_owned(),
-                        kind: "file".to_string(),
-                        change: change.to_string(),
-                        old_size: old_fact.as_ref().map(|f| f.logical.max(0) as u64),
-                        new_size: Some(entry.logical_bytes),
-                        old_allocated: old_fact
-                            .as_ref()
-                            .filter(|f| f.allocated_known == 1)
-                            .map(|f| f.allocated.max(0) as u64),
-                        new_allocated: if entry.allocated_known {
-                            Some(entry.allocated_bytes)
+                    let same_object = old_fact.as_ref().map(|f| {
+                        f.kind == EntryKind::File.as_u8() as i64
+                            && f.nlink_known == entry.nlink_known as i64
+                            && f.nlink == entry.nlink as i64
+                            && f.allocated_known == entry.allocated_known as i64
+                            && f.allocated == entry.allocated_bytes as i64
+                            && f.logical == entry.logical_bytes as i64
+                            && f.clone_known == entry.clone_known as i64
+                            && f.ext_flags == entry.ext_flags as i64
+                            && f.clone_ref_count == entry.clone_ref_count as i64
+                            && f.mtime_ns == entry.mtime_ns
+                            && f.ctime_ns == entry.ctime_ns
+                            && f.flags == entry.flags as i64
+                            && f.dataless == entry.dataless as i64
+                    });
+                    if old.is_none() || same_object != Some(true) {
+                        let path = dir_path.join(&entry.name);
+                        self.record_changed_dir(dir_path);
+                        let change = if old.is_none() {
+                            "added"
+                        } else {
+                            "updated"
+                        };
+                        let identity = if entry.identity_known {
+                            Some(format!("{}:{}", entry.ino_hi, entry.ino))
                         } else {
                             None
-                        },
-                        identity,
-                    });
+                        };
+                        self.record_change(ChangeEntry {
+                            path: path.to_string_lossy().into_owned(),
+                            kind: "file".to_string(),
+                            change: change.to_string(),
+                            old_size: old_fact.as_ref().map(|f| f.logical.max(0) as u64),
+                            new_size: Some(entry.logical_bytes),
+                            old_allocated: old_fact
+                                .as_ref()
+                                .filter(|f| f.allocated_known == 1)
+                                .map(|f| f.allocated.max(0) as u64),
+                            new_allocated: if entry.allocated_known {
+                                Some(entry.allocated_bytes)
+                            } else {
+                                None
+                            },
+                            identity,
+                        });
+                    }
                 }
                 EntryKind::Symlink | EntryKind::Other => {
                     let old = existing.get(&name_bytes).cloned();
@@ -1664,10 +1765,13 @@ impl<'a> IncrementalWriter<'a> {
     fn delete_subtree(&mut self, root_dir_id: i64) -> Result<()> {
         if let Ok(path) = path_for_dir(&self.tx, &self.scope, root_dir_id) {
             if !self.changes.invalidated_subtrees.contains(&path) {
-                self.changes.invalidated_subtrees.push(path);
+                if self.changes.invalidated_subtrees.len() >= 4096 {
+                    self.changes.truncated = true;
+                } else {
+                    self.changes.invalidated_subtrees.push(path);
+                }
             }
         }
-        self.changes.truncated = true;
         let mut ids: Vec<i64> = Vec::new();
         {
             let mut stmt = self.tx.prepare_cached(
@@ -1685,19 +1789,38 @@ impl<'a> IncrementalWriter<'a> {
             }
         }
         for dir_id in &ids {
-            let rows: Vec<(i64, Option<i64>)> = {
+            let rows: Vec<(i64, Option<i64>, Option<i64>)> = {
                 let mut stmt = self.tx.prepare_cached(
-                    "SELECT kind, file_object_id FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
+                    "SELECT e.kind, e.file_object_id, f.logical_bytes
+                     FROM index_directory_entries e
+                     LEFT JOIN index_file_objects f ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
+                     WHERE e.scope_fingerprint = ?1 AND e.dir_id = ?2",
                 )?;
                 let mapped = stmt
                     .query_map(params![self.data_scope, dir_id], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                     })?
                     .collect::<std::result::Result<Vec<_>, _>>()?;
                 mapped
             };
-            for (kind, obj) in &rows {
+            for (kind, obj, logical) in &rows {
                 self.track_entry_kind(*kind, -1);
+                if *kind == 0 {
+                    self.changes.invalidated_subtree_files = self
+                        .changes
+                        .invalidated_subtree_files
+                        .saturating_add(1);
+                    match logical {
+                        Some(bytes) => {
+                            let bytes = (*bytes).max(0) as u64;
+                            self.changes.invalidated_subtree_max_file_bytes = self
+                                .changes
+                                .invalidated_subtree_max_file_bytes
+                                .max(bytes);
+                        }
+                        None => self.changes.invalidated_subtree_unknown_size = true,
+                    }
+                }
                 if let Some(obj) = obj {
                     self.track_object(*obj)?;
                 }
@@ -1706,7 +1829,7 @@ impl<'a> IncrementalWriter<'a> {
                 "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
                 params![self.data_scope, dir_id],
             )?;
-            for (_, obj) in rows {
+            for (_, obj, _) in rows {
                 if let Some(obj) = obj {
                     self.delete_orphan_object(obj)?;
                 }
