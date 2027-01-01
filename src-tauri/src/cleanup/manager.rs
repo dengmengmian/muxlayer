@@ -1643,13 +1643,26 @@ impl CleanupManager {
             .chain(worktree_roots.iter())
             .chain(global_roots.iter())
             .collect();
-        let related = |path: &Path| {
+        // A changed path affects a Developer input when it is inside (or is)
+        // one of the cached project/worktree/global-cache roots. An ancestor
+        // directory's metadata update (for example $HOME or /Users) does NOT
+        // change the contents of every descendant project; only deleted
+        // subtrees are checked against overlap (handled below).
+        let inside = |path: &Path| {
             all_roots
                 .iter()
-                .any(|root| !root.as_os_str().is_empty() && (path == root.as_path() || path.starts_with(root) || root.starts_with(path)))
+                .any(|root| !root.as_os_str().is_empty() && (path == root.as_path() || path.starts_with(root)))
+        };
+        let overlaps = |path: &Path| {
+            all_roots.iter().any(|root| {
+                !root.as_os_str().is_empty()
+                    && (path == root.as_path()
+                        || path.starts_with(root)
+                        || root.starts_with(path))
+            })
         };
         for subtree in &changes.invalidated_subtrees {
-            if related(subtree) {
+            if overlaps(subtree) {
                 return true;
             }
         }
@@ -1688,8 +1701,9 @@ impl CleanupManager {
                     }
                     // A deleted directory is handled through invalidated
                     // subtrees above; a moved/renamed or metadata-updated
-                    // directory only matters when related to a dev root.
-                    if related(&path) {
+                    // directory only matters when it is inside a dev root
+                    // (ancestor metadata updates do not change project data).
+                    if inside(&path) {
                         return true;
                     }
                     if entry.change == "removed" {
@@ -1716,7 +1730,7 @@ impl CleanupManager {
                     return true;
                 }
             }
-            if related(&path) {
+            if inside(&path) {
                 return true;
             }
         }

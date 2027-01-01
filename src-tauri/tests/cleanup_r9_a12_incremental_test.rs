@@ -674,3 +674,51 @@ fn deleted_unrelated_subtree_uses_subtree_facts_for_scope() {
     let large = largej::large_view(manager.shared_state(), None).unwrap();
     assert!(large.query.items.iter().all(|f| !f.path.contains("scratch2/big.bin")));
 }
+
+
+/// An ancestor directory metadata update must not invalidate every Developer
+/// project; a directory inside a project still does.
+#[test]
+fn ancestor_directory_update_does_not_invalidate_developer_scope() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fx = setup();
+    let tmp_guard = EnvGuard::capture("TMPDIR");
+    tmp_guard.set(&fx.home.parent().unwrap().join("isolated-tmp"));
+    let manager = manager_for(&fx, &fx.data);
+    let st = scan(&manager, &fx, true);
+    assert_eq!(st.state, "completed");
+
+    use muxlayer_index::incremental::{ChangeEntry, ChangeSet};
+    let entry = |path: String, kind: &str| ChangeEntry {
+        path,
+        kind: kind.to_string(),
+        change: "updated".to_string(),
+        old_size: None,
+        new_size: None,
+        old_allocated: None,
+        new_allocated: None,
+        identity: None,
+    };
+    let ancestor = ChangeSet {
+        updated_entries: vec![entry(
+            fx.home.parent().unwrap().to_string_lossy().into_owned(),
+            "dir",
+        )],
+        ..Default::default()
+    };
+    assert!(
+        !manager.dev_changes_affect(&ancestor),
+        "ancestor directory metadata update must not affect descendant projects"
+    );
+    let inside = ChangeSet {
+        updated_entries: vec![entry(
+            fx.home.join("work/app/src").to_string_lossy().into_owned(),
+            "dir",
+        )],
+        ..Default::default()
+    };
+    assert!(
+        manager.dev_changes_affect(&inside),
+        "directory inside project root must still affect Developer"
+    );
+}
