@@ -1,0 +1,52 @@
+{
+  "date": "2027-01-01",
+  "branch": "cleanup-engine-r9",
+  "baseline": "c136424",
+  "cleanup": {
+    "binaries": 32,
+    "passed": 231,
+    "failed": 0,
+    "skipped": 0
+  },
+  "index": {
+    "binaries": 7,
+    "passed": 62,
+    "failed": 0,
+    "skipped": 0
+  },
+  "tauri_lib": {
+    "passed": 2248,
+    "failed": 0
+  },
+  "tauri_cleanup_integration": {
+    "binaries": 5,
+    "passed": 30,
+    "failed": 0
+  },
+  "frontend": {
+    "vitest_files": 82,
+    "vitest_passed": 1144,
+    "tsc": "PASS",
+    "vite_build": "PASS"
+  },
+  "index_5m_crash": {
+    "files": 5002499,
+    "write_total_ms": 59681.38,
+    "finish_ms": 15961.91,
+    "db_bytes": 1538428928,
+    "wal_peak_bytes": 22326312,
+    "peak_rss_kb": 527888,
+    "crash_recovery_ms": 0.9625,
+    "crash_child_exit_code": 99,
+    "verify_healthy": "PASS",
+    "previous_generation_preserved": "PASS"
+  },
+  "windows_cleanup_cross_check": "PASS",
+  "windows_index_cross_check": "BLOCKED_MSVC_SDK (stdlib.h not found in libsqlite3-sys cc build)",
+  "windows_native_runtime": "BLOCKED",
+  "desktop_real_gui": "NOT_EXECUTED",
+  "notes": [
+    "cleanup tests run with RUSTC_WRAPPER= and CARGO_INCREMENTAL=0 (sccache incremental conflict in local cargo config).",
+    "index_5m_crash is a fresh release run on 2027-01-01; crash child exits via process::exit(99), parent asserts exit code before reopening."
+  ]
+}

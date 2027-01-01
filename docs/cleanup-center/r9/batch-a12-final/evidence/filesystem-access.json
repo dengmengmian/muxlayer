@@ -1,0 +1,195 @@
+{
+  "date": "2027-01-01",
+  "note": "Observed release benchmark access counters; processNames breaks down external subprocesses.",
+  "results": {
+    "dataset_a_multi_ecosystem_fixture": {
+      "first_full": {
+        "external_subprocesses": 13,
+        "process_names": {
+          "cargo": 1,
+          "git": 1,
+          "go": 2,
+          "mount": 1,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 17,
+        "unique_directory_objects": 17,
+        "base_enumeration_factor": 1.0,
+        "content_reads": 3,
+        "content_sample_reads": 3,
+        "full_content_hashes": 3,
+        "bytes_read": 14716944,
+        "bytes_hashed": 6291456,
+        "manifest_reads": 2,
+        "verification_reads": 2
+      },
+      "no_change": {
+        "external_subprocesses": 0,
+        "process_names": {},
+        "directory_enumeration_sessions": 0,
+        "unique_directory_objects": 0,
+        "content_reads": 0,
+        "full_content_hashes": 0
+      }
+    },
+    "dataset_b_100k_files": {
+      "first_full": {
+        "external_subprocesses": 13,
+        "process_names": {
+          "cargo": 1,
+          "git": 1,
+          "go": 2,
+          "mount": 1,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 101,
+        "unique_directory_objects": 101,
+        "base_enumeration_factor": 1.0,
+        "content_reads": 0,
+        "content_sample_reads": 0,
+        "full_content_hashes": 0,
+        "bytes_read": 218,
+        "bytes_hashed": 0,
+        "manifest_reads": 1,
+        "verification_reads": 0
+      },
+      "no_change": {
+        "external_subprocesses": 0,
+        "process_names": {},
+        "directory_enumeration_sessions": 0,
+        "unique_directory_objects": 0,
+        "content_reads": 0,
+        "full_content_hashes": 0
+      }
+    },
+    "real_develop_dir": {
+      "first_full": {
+        "external_subprocesses": 110,
+        "process_names": {
+          "cargo": 64,
+          "git": 34,
+          "go": 2,
+          "mount": 2,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 65974,
+        "unique_directory_objects": 65966,
+        "base_enumeration_factor": 1.000121274596004,
+        "content_reads": 21,
+        "content_sample_reads": 21,
+        "full_content_hashes": 11,
+        "bytes_read": 119613545,
+        "bytes_hashed": 65093763,
+        "manifest_reads": 883,
+        "verification_reads": 5
+      },
+      "no_change": {
+        "external_subprocesses": 0,
+        "process_names": {},
+        "directory_enumeration_sessions": 0,
+        "unique_directory_objects": 0,
+        "content_reads": 0,
+        "full_content_hashes": 0
+      }
+    },
+    "real_home": {
+      "first_full": {
+        "external_subprocesses": 136,
+        "process_names": {
+          "cargo": 75,
+          "git": 48,
+          "go": 2,
+          "mount": 3,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 378411,
+        "unique_directory_objects": 378370,
+        "base_enumeration_factor": 1.000108359542247,
+        "content_reads": 33,
+        "content_sample_reads": 33,
+        "full_content_hashes": 23,
+        "bytes_read": 291227103,
+        "bytes_hashed": 144892484,
+        "manifest_reads": 1018,
+        "verification_reads": 12
+      },
+      "no_change": {
+        "external_subprocesses": 2,
+        "process_names": {
+          "mount": 1,
+          "pkgutil": 1
+        },
+        "directory_enumeration_sessions": 21,
+        "unique_directory_objects": 21,
+        "content_reads": 33,
+        "full_content_hashes": 23
+      }
+    },
+    "real_internal_disk": {
+      "first_full": {
+        "external_subprocesses": 207,
+        "process_names": {
+          "cargo": 145,
+          "git": 48,
+          "go": 2,
+          "mount": 4,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 741531,
+        "unique_directory_objects": 741403,
+        "base_enumeration_factor": 1.0001726456461602,
+        "content_reads": 367,
+        "content_sample_reads": 367,
+        "full_content_hashes": 105,
+        "bytes_read": 3969735205,
+        "bytes_hashed": 1894987910,
+        "manifest_reads": 1053,
+        "verification_reads": 19
+      },
+      "no_change": {
+        "external_subprocesses": 135,
+        "process_names": {
+          "cargo": 75,
+          "git": 47,
+          "go": 2,
+          "mount": 3,
+          "npm": 1,
+          "pkgutil": 1,
+          "pnpm": 1,
+          "python3": 2,
+          "uv": 2,
+          "yarn": 1
+        },
+        "directory_enumeration_sessions": 113,
+        "unique_directory_objects": 113,
+        "content_reads": 367,
+        "full_content_hashes": 105
+      }
+    }
+  }
+}
