@@ -434,3 +434,54 @@ fn real_git_worktree_discovery_status_integration_and_read_only() {
     assert_eq!(fs::read(dirty.join(".env")).unwrap(), env_before);
     assert!(dirty.join("untracked.txt").exists());
 }
+
+#[test]
+fn main_only_repository_worktree_discovery_uses_no_git_subprocess() {
+    let tmp = TempDir::new().unwrap();
+    let base_dir = base(&tmp);
+    let repo = base_dir.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    write_project(&repo, "fn main() {}\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "init"]);
+    let expected_head = git(&repo, &["rev-parse", "HEAD"]);
+
+    let policy = muxlayer_cleanup::protection::ProtectionPolicy::new(&[], &[]);
+    let cancel = || false;
+    // Warm the process-wide git version cache with a first call.
+    let mut errs = Vec::new();
+    let first = muxlayer_cleanup::worktree::discover_worktrees(
+        std::slice::from_ref(&repo),
+        std::slice::from_ref(&repo),
+        &policy,
+        &[],
+        &cancel,
+        &mut errs,
+    );
+    assert_eq!(first.len(), 1);
+    assert!(errs.is_empty(), "errors: {errs:?}");
+
+    let before = muxlayer_cleanup::proc::commands_executed();
+    let mut errs = Vec::new();
+    let repos = muxlayer_cleanup::worktree::discover_worktrees(
+        std::slice::from_ref(&repo),
+        std::slice::from_ref(&repo),
+        &policy,
+        &[],
+        &cancel,
+        &mut errs,
+    );
+    let spawned = muxlayer_cleanup::proc::commands_executed() - before;
+    assert_eq!(spawned, 0, "main-only repository must not spawn git");
+    assert!(errs.is_empty(), "errors: {errs:?}");
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].worktrees.len(), 1);
+    let wt = &repos[0].worktrees[0];
+    assert!(wt.is_main);
+    assert_eq!(wt.branch.as_deref(), Some("main"));
+    assert_eq!(wt.branch_full.as_deref(), Some("refs/heads/main"));
+    assert_eq!(wt.head.as_deref(), Some(expected_head.as_str()));
+    assert!(!wt.detached);
+    assert_eq!(wt.integration, IntegrationLevel::NotApplicable);
+}

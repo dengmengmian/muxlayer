@@ -54,6 +54,8 @@ fn derive_for(root: &std::path::Path, db: &IndexDb, spec: &ScopeSpec, min_bytes:
         coverage_partial: false,
         permission_denied: 0,
         partial_reason: None,
+        protection_revision: 0,
+        configuration_revision: 0,
     };
     let scopes = vec![DeriveScope {
         scope_fingerprint: spec.scope_fingerprint.clone(),
@@ -247,6 +249,8 @@ fn derive_multi(
         coverage_partial: false,
         permission_denied: 0,
         partial_reason: None,
+        protection_revision: 0,
+        configuration_revision: 0,
     };
     let ds: Vec<_> = scopes
         .iter()

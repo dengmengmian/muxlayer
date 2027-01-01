@@ -129,6 +129,18 @@ impl IndexInventorySource {
     /// listed published scopes. `scopes` must be the smallest representation
     /// of the requested roots (usually the coordinator's active scopes).
     pub fn new(conn: Connection, scope_fingerprints: &[String]) -> Result<Self, IndexError> {
+        Self::new_with_revisions(conn, scope_fingerprints, 0, 0)
+    }
+
+    /// Open a consistent read transaction and bind the caller's current
+    /// protection/configuration revisions to the returned inventory version
+    /// (R9-095).
+    pub fn new_with_revisions(
+        conn: Connection,
+        scope_fingerprints: &[String],
+        protection_revision: u64,
+        configuration_revision: u64,
+    ) -> Result<Self, IndexError> {
         conn.execute_batch("BEGIN DEFERRED")?;
         let mut scopes = Vec::new();
         let mut versions = Vec::new();
@@ -166,8 +178,8 @@ impl IndexInventorySource {
             scopes,
             version: InventoryVersion {
                 scopes: versions,
-                protection_revision: 0,
-                configuration_revision: 0,
+                protection_revision,
+                configuration_revision,
             },
             dir_cache: Mutex::new(HashMap::new()),
             partial_keys,

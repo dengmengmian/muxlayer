@@ -12,7 +12,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use muxlayer_cleanup::access::{self, ScanConsumer};
+use muxlayer_cleanup::access;
 use muxlayer_cleanup::disk::{self, DiskNode, DiskScanSnapshot, CATEGORY_COUNT};
 use muxlayer_cleanup::scope::is_system_metadata_dir;
 use muxlayer_cleanup::types::{InventoryScopeVersion, InventoryVersion};
@@ -51,6 +51,14 @@ pub struct DeriveOptions {
     pub coverage_partial: bool,
     pub permission_denied: u64,
     pub partial_reason: Option<String>,
+    /// Revision of protection rules/authorization inputs captured by the
+    /// caller when derivation started (R9-095). Non-zero in production.
+    #[serde(default)]
+    pub protection_revision: u64,
+    /// Revision of scan/cleanup configuration inputs captured by the caller
+    /// (thresholds, keep days, scope settings, algorithm versions).
+    #[serde(default)]
+    pub configuration_revision: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -493,6 +501,9 @@ fn derive_views_inner(
             } else {
                 true
             };
+            if counted {
+                stats.unique_file_objects += 1;
+            }
             let name = display_name(&name_bytes);
             if counted {
                 let cat = if local[owner_li].is_pkg {
@@ -554,11 +565,7 @@ fn derive_views_inner(
             }
         }
         stats.file_entries += scope_files;
-        stats.unique_file_objects += scope_files;
-        access::record_index_read(
-            ScanConsumer::Disk as u64,
-            raw.len() as u64 + scope_files,
-        );
+        access::record_index_read(3, raw.len() as u64 + scope_files);
         let _ = &raw;
         let _ = &local;
     }
@@ -760,8 +767,8 @@ fn derive_views_inner(
     let recorded_logical: u64 = snap_files.iter().map(|f| f.size).sum();
     let inventory_version = InventoryVersion {
         scopes: inventory_scopes,
-        protection_revision: 0,
-        configuration_revision: 0,
+        protection_revision: opts.protection_revision,
+        configuration_revision: opts.configuration_revision,
     };
     let meta = ScanSnapshotMeta {
         snapshot_id: opts.snapshot_id.clone(),

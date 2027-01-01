@@ -75,9 +75,13 @@ fn scan_emits_skeletons_before_ready_projects_and_finishes_consistently() {
     );
     assert!(snap.stats.discovery_ms <= snap.stats.total_ms);
     assert!(snap.stats.entries_discovered > 0);
+    // This fixture has no Git repository and no global cache env, so after
+    // the static worktree fast path and batched node_modules check no
+    // external probe is required. The counter must still never exceed the
+    // process-wide observed spawn count.
     assert!(
-        snap.stats.subprocess_commands > 0,
-        "global probes/commands counted"
+        snap.stats.subprocess_commands <= muxlayer_cleanup::proc::commands_executed(),
+        "subprocess counter must reflect observed spawns"
     );
     assert!(!snap.historical && !snap.stale);
 }

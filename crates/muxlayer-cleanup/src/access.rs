@@ -60,9 +60,20 @@ pub enum AccessKind {
     FileMetadata,
     MetadataFallback,
     ManifestRead,
+    /// Full file content read for duplicate confirmation.
     ContentRead,
+    /// Partial content sample read (quick fingerprint).
+    ContentSampleRead,
+    /// Full SHA-256 content hash.
     ContentHash,
+    ContentReadBytes,
+    ContentSampleReadBytes,
+    ContentHashBytes,
+    /// Read performed only to re-verify identity/content safety.
+    VerificationRead,
     SecurityVerification,
+    HashCacheHit,
+    HashCacheMiss,
     ExternalProbe,
     IndexRead,
     IndexWrite,
@@ -72,7 +83,7 @@ impl AccessKind {
     fn idx(self) -> usize {
         self as usize
     }
-    const COUNT: usize = 11;
+    const COUNT: usize = 18;
 }
 
 const COUNTER_SLOTS: usize = ScanConsumer::COUNT * AccessKind::COUNT;
@@ -130,6 +141,52 @@ pub fn record_for(consumer: ScanConsumer, kind: AccessKind, n: u64) {
     bump(consumer, kind, n);
 }
 
+/// Record one full content read of `bytes` (duplicate comparison/confirmation).
+pub fn record_content_read(consumer: ScanConsumer, bytes: u64) {
+    bump(consumer, AccessKind::ContentRead, 1);
+    bump(consumer, AccessKind::ContentReadBytes, bytes);
+}
+
+/// Record one partial content sample read (quick fingerprint).
+pub fn record_content_sample_read(consumer: ScanConsumer, bytes: u64) {
+    bump(consumer, AccessKind::ContentSampleRead, 1);
+    bump(consumer, AccessKind::ContentSampleReadBytes, bytes);
+}
+
+/// Record one full SHA-256 hash pass of `bytes`.
+pub fn record_content_hash(consumer: ScanConsumer, bytes: u64) {
+    bump(consumer, AccessKind::ContentHash, 1);
+    bump(consumer, AccessKind::ContentHashBytes, bytes);
+}
+
+/// Record one manifest/config content read.
+pub fn record_manifest_read(consumer: ScanConsumer, bytes: u64) {
+    bump(consumer, AccessKind::ManifestRead, 1);
+    bump(consumer, AccessKind::ContentReadBytes, bytes);
+}
+
+/// Record one read performed for safety/identity re-verification.
+pub fn record_verification_read(consumer: ScanConsumer, bytes: u64) {
+    bump(consumer, AccessKind::VerificationRead, 1);
+    bump(consumer, AccessKind::ContentReadBytes, bytes);
+}
+
+pub fn record_security_verification(consumer: ScanConsumer) {
+    bump(consumer, AccessKind::SecurityVerification, 1);
+}
+
+pub fn record_hash_cache(consumer: ScanConsumer, hit: bool) {
+    bump(
+        consumer,
+        if hit {
+            AccessKind::HashCacheHit
+        } else {
+            AccessKind::HashCacheMiss
+        },
+        1,
+    );
+}
+
 fn diag_visits() -> &'static Mutex<HashMap<PathBuf, HashMap<ScanConsumer, u64>>> {
     static MAP: OnceLock<Mutex<HashMap<PathBuf, HashMap<ScanConsumer, u64>>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
@@ -158,9 +215,14 @@ pub fn record_derived_directory(consumer: ScanConsumer, n: u64) {
 }
 
 static PROCESS_KINDS: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+static PROCESS_NAMES: OnceLock<Mutex<BTreeMap<String, u64>>> = OnceLock::new();
 
 fn process_kinds() -> &'static Mutex<HashMap<String, u64>> {
     PROCESS_KINDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn process_names() -> &'static Mutex<BTreeMap<String, u64>> {
+    PROCESS_NAMES.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 pub fn record_process(program: &str) {
@@ -175,6 +237,13 @@ pub fn record_process(program: &str) {
     };
     if let Ok(mut m) = process_kinds().lock() {
         *m.entry(key.to_string()).or_insert(0) += 1;
+    }
+    let name = std::path::Path::new(&lower)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| lower.clone());
+    if let Ok(mut names) = process_names().lock() {
+        *names.entry(name).or_insert(0) += 1;
     }
 }
 
@@ -209,6 +278,9 @@ pub fn reset() {
     if let Ok(mut m) = process_kinds().lock() {
         m.clear();
     }
+    if let Ok(mut m) = process_names().lock() {
+        m.clear();
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -221,15 +293,29 @@ pub struct AccessSnapshot {
     pub base_enumeration_factor: f64,
     pub metadata_lookups: u64,
     pub metadata_fallback_lookups: u64,
+    /// Full content reads + sample reads (total file-content reads).
     pub content_reads: u64,
+    pub file_content_reads: u64,
+    pub content_sample_reads: u64,
+    /// Full SHA-256 hashes.
     pub content_hashes: u64,
+    pub full_content_hashes: u64,
+    pub bytes_read: u64,
+    pub bytes_hashed: u64,
     pub manifest_reads: u64,
+    pub verification_reads: u64,
+    pub security_revalidation_reads: u64,
+    pub hash_cache_hits: u64,
+    pub hash_cache_misses: u64,
+    pub consumer_content_reads: BTreeMap<String, u64>,
+    pub consumer_content_hashes: BTreeMap<String, u64>,
     pub index_queries: u64,
     pub index_rows_read: u64,
     pub external_processes: u64,
     pub cargo_processes: u64,
     pub git_processes: u64,
     pub other_processes: u64,
+    pub process_names: BTreeMap<String, u64>,
     pub consumer_directory_visits: BTreeMap<String, u64>,
     pub consumer_metadata_lookups: BTreeMap<String, u64>,
     pub consumer_native_bulk: BTreeMap<String, u64>,
@@ -265,9 +351,27 @@ pub fn snapshot() -> AccessSnapshot {
         out.consumer_native_bulk.insert(consumer.key().to_string(), bulk);
         out.metadata_lookups += meta;
         out.metadata_fallback_lookups += fallback;
-        out.content_reads += get(AccessKind::ContentRead);
-        out.content_hashes += get(AccessKind::ContentHash);
+        let full_reads = get(AccessKind::ContentRead);
+        let sample_reads = get(AccessKind::ContentSampleRead);
+        let full_hashes = get(AccessKind::ContentHash);
+        out.file_content_reads += full_reads;
+        out.content_sample_reads += sample_reads;
+        out.content_reads += full_reads + sample_reads;
+        out.full_content_hashes += full_hashes;
+        out.content_hashes += full_hashes;
+        out.bytes_read += get(AccessKind::ContentReadBytes)
+            + get(AccessKind::ContentSampleReadBytes)
+            + get(AccessKind::ContentHashBytes);
+        out.bytes_hashed += get(AccessKind::ContentHashBytes);
         out.manifest_reads += get(AccessKind::ManifestRead);
+        out.verification_reads += get(AccessKind::VerificationRead);
+        out.security_revalidation_reads += get(AccessKind::SecurityVerification);
+        out.hash_cache_hits += get(AccessKind::HashCacheHit);
+        out.hash_cache_misses += get(AccessKind::HashCacheMiss);
+        out.consumer_content_reads
+            .insert(consumer.key().to_string(), full_reads + sample_reads);
+        out.consumer_content_hashes
+            .insert(consumer.key().to_string(), full_hashes);
         out.external_processes += get(AccessKind::ExternalProbe);
     }
     out.directory_enumeration_sessions = total_dir;
@@ -296,6 +400,9 @@ pub fn snapshot() -> AccessSnapshot {
         out.cargo_processes = *m.get("cargo").unwrap_or(&0);
         out.git_processes = *m.get("git").unwrap_or(&0);
         out.other_processes = *m.get("other").unwrap_or(&0);
+    }
+    if let Ok(m) = process_names().lock() {
+        out.process_names = m.clone();
     }
     out
 }

@@ -2761,6 +2761,7 @@ mod closure_fault_tests {
         let scan_ident = ScanIdentity {
             dev: ident.dev,
             ino: ident.ino,
+            ino_hi: ident.ino_hi,
             size: ident.size,
             blocks: ident.blocks,
             mtime_ms: ident.mtime_ns.div_euclid(1_000_000),

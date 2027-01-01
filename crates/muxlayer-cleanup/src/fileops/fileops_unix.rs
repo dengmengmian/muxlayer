@@ -172,6 +172,7 @@ fn stat_abs_nofollow_chain(path: &Path) -> Result<(Stat, PathBuf, OsString, Owne
 /// Capture an exact identity snapshot (and content snapshot for directories)
 /// of a regular file or directory. Symlinks and special files are rejected.
 pub fn capture_target(path: &Path) -> Result<(PlanTarget, CapturedMeta), FsError> {
+    crate::access::record_security_verification(crate::access::ScanConsumer::Verification);
     let norm = normalize_absolute(path).map_err(|m| FsError::new("invalid_path", m))?;
     // Resolve ancestor symlinks once so subsequent fd-chain opens work for
     // roots such as macOS `/var/folders` -> `/private/var/folders` and /tmp.
@@ -262,6 +263,7 @@ pub fn stat_target_identity(path: &Path) -> Option<FileIdentity> {
 }
 
 pub fn verify_target(target: &PlanTarget) -> Result<(), FsError> {
+    crate::access::record_security_verification(crate::access::ScanConsumer::Verification);
     let path = Path::new(&target.path);
     let norm = normalize_absolute(path).map_err(|m| FsError::new("invalid_path", m))?;
     if norm.to_string_lossy() != target.path {

@@ -692,7 +692,13 @@ pub fn resolve_pinned_toolchain(
         return Some(pin);
     }
     let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
+        Ok(t) => {
+            crate::access::record_manifest_read(
+                crate::access::current_consumer(),
+                t.len() as u64,
+            );
+            t
+        }
         Err(_) => {
             pin.error = Some("工具链配置文件无法读取".to_string());
             return Some(pin);
@@ -1013,7 +1019,13 @@ fn probe_project_into(
         .map(|p| p.len() > 1)
         .unwrap_or(false)
         || fs::read_to_string(base.workspace_root.join("Cargo.toml"))
-            .map(|text| text.lines().any(|l| l.trim().starts_with("[workspace")))
+            .map(|text| {
+                crate::access::record_manifest_read(
+                    crate::access::current_consumer(),
+                    text.len() as u64,
+                );
+                text.lines().any(|l| l.trim().starts_with("[workspace"))
+            })
             .unwrap_or(false);
 }
 pub struct AnalyzeContext<'a> {

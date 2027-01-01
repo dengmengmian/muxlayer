@@ -28,14 +28,86 @@ pub enum WatchEventKind {
     Other,
 }
 
+/// The kind of filesystem object an event refers to. Kept separate from
+/// refresh scope: a directory event does not automatically mean "re-walk the
+/// whole subtree" (R9-086..R9-089).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Directory,
+    Symlink,
+    Other,
+    #[default]
+    Unknown,
+}
+
+/// What part of the index must be reconciled for an event. The queue folds
+/// entry events into a direct-children refresh of the parent directory; only
+/// explicit subtree/scope requests escalate to recursive work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RefreshIntent {
+    /// Reconcile the entry itself in its parent listing.
+    RefreshEntry,
+    /// Re-enumerate a directory's direct children only (new child
+    /// directories are still walked recursively by the index writer).
+    #[default]
+    RefreshDirectChildren,
+    /// Re-walk the directory and every indexed descendant.
+    RefreshSubtree,
+    /// Continuity cannot be proven for this scope: full recalibration.
+    ReconcileScope,
+}
+
+impl RefreshIntent {
+    pub fn merge(self, other: Self) -> Self {
+        use RefreshIntent::*;
+        match (self, other) {
+            (ReconcileScope, _) | (_, ReconcileScope) => ReconcileScope,
+            (RefreshSubtree, _) | (_, RefreshSubtree) => RefreshSubtree,
+            (RefreshDirectChildren, _) | (_, RefreshDirectChildren) => RefreshDirectChildren,
+            _ => RefreshEntry,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchEvent {
+    /// Target path of the hint. For queued batches this is the directory to
+    /// reconcile; platform events carry the changed entry path.
     pub path: PathBuf,
+    /// Original changed path before folding (diagnostics only).
+    #[serde(default)]
+    pub original_path: Option<PathBuf>,
     pub kind: WatchEventKind,
-    pub is_dir: bool,
+    pub entry_kind: EntryKind,
+    pub refresh_intent: RefreshIntent,
     /// Platform cursor (FSEvents event id / USN) at or after this event.
     pub cursor: i64,
+}
+
+impl WatchEvent {
+    pub fn platform(
+        path: PathBuf,
+        kind: WatchEventKind,
+        entry_kind: EntryKind,
+        cursor: i64,
+    ) -> Self {
+        Self {
+            path,
+            original_path: None,
+            kind,
+            entry_kind,
+            refresh_intent: RefreshIntent::RefreshEntry,
+            cursor,
+        }
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.entry_kind == EntryKind::Directory
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -48,6 +120,13 @@ pub struct EventBatch {
     /// wrap/id mismatch, ReadDirectoryChangesW overflow).
     pub lost_continuity: bool,
     pub reason: Option<String>,
+    /// Queue accounting for the drained window (observed, never estimated).
+    #[serde(default)]
+    pub events_received: u64,
+    #[serde(default)]
+    pub events_merged: u64,
+    #[serde(default)]
+    pub events_coalesced: u64,
 }
 
 impl EventBatch {
@@ -59,21 +138,36 @@ impl EventBatch {
     }
 }
 
-/// Bounded, debounced event queue with parent-directory folding.
+#[derive(Debug, Clone)]
+struct PendingDirty {
+    intent: RefreshIntent,
+    kind: WatchEventKind,
+    original_path: PathBuf,
+    cursor: i64,
+}
+
+/// Bounded, debounced event queue with explicit refresh-intent folding.
 ///
-/// A burst of thousands of events under the same directory collapses into a
-/// small set of dirty roots before triggering a refresh.
+/// - Entry events (files/symlinks/directories) fold to a direct-children
+///   refresh of their parent directory.
+/// - A direct refresh of a parent never swallows a descendant's subtree
+///   request.
+/// - A subtree request covers descendants, but not siblings.
+/// - Capacity overflow or a scope reconciliation marks lost continuity so the
+///   caller recalibrates instead of silently dropping changes.
 pub struct EventQueue {
     capacity: usize,
     debounce: Duration,
     max_wait: Duration,
     first_at: Option<Instant>,
     last_event_at: Option<Instant>,
-    dirty: std::collections::BTreeSet<PathBuf>,
+    dirty: std::collections::BTreeMap<PathBuf, PendingDirty>,
     fold_to_dirs: bool,
-    dropped: bool,
+    lost_reason: Option<String>,
     cursor: i64,
     events_seen: u64,
+    events_merged: u64,
+    events_coalesced: u64,
 }
 
 impl EventQueue {
@@ -84,11 +178,58 @@ impl EventQueue {
             max_wait: max_wait.max(debounce),
             first_at: None,
             last_event_at: None,
-            dirty: std::collections::BTreeSet::new(),
+            dirty: std::collections::BTreeMap::new(),
             fold_to_dirs,
-            dropped: false,
+            lost_reason: None,
             cursor: 0,
             events_seen: 0,
+            events_merged: 0,
+            events_coalesced: 0,
+        }
+    }
+
+    fn parent_dir(path: &std::path::Path) -> PathBuf {
+        path.parent()
+            .map(|p| {
+                if p.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    p.to_path_buf()
+                }
+            })
+            .unwrap_or_else(|| path.to_path_buf())
+    }
+
+    fn target_for(&self, event: &WatchEvent) -> Vec<(PathBuf, RefreshIntent)> {
+        match event.refresh_intent {
+            RefreshIntent::ReconcileScope => {
+                vec![(event.path.clone(), RefreshIntent::ReconcileScope)]
+            }
+            RefreshIntent::RefreshSubtree => {
+                vec![(event.path.clone(), RefreshIntent::RefreshSubtree)]
+            }
+            RefreshIntent::RefreshDirectChildren => {
+                vec![(event.path.clone(), RefreshIntent::RefreshDirectChildren)]
+            }
+            RefreshIntent::RefreshEntry if !self.fold_to_dirs => {
+                vec![(event.path.clone(), RefreshIntent::RefreshDirectChildren)]
+            }
+            RefreshIntent::RefreshEntry => {
+                let parent = Self::parent_dir(&event.path);
+                let mut targets = Vec::with_capacity(2);
+                // A directory whose own metadata changed may also have gained
+                // or lost children; reconcile its direct children in addition
+                // to updating its entry in the parent. Never walk its subtree.
+                if event.entry_kind == EntryKind::Directory
+                    && matches!(event.kind, WatchEventKind::Modified | WatchEventKind::Other)
+                {
+                    targets.push((event.path.clone(), RefreshIntent::RefreshDirectChildren));
+                }
+                // Creation/removal/rename of an entry (and any file change) is
+                // reconciled by re-enumerating the parent's direct children.
+                targets.push((parent, RefreshIntent::RefreshDirectChildren));
+                targets
+            }
         }
     }
 
@@ -100,34 +241,76 @@ impl EventQueue {
         self.last_event_at = Some(now);
         self.events_seen += 1;
         self.cursor = self.cursor.max(event.cursor);
-        let mut path = event.path.clone();
-        if self.fold_to_dirs && !event.is_dir {
-            if let Some(parent) = path.parent() {
-                path = parent.to_path_buf();
-            }
-        }
-        // Folding: if an ancestor directory is already dirty, skip children
-        // before applying the capacity check.
-        if self
-            .dirty
+
+        let targets = self.target_for(event);
+        if targets
             .iter()
-            .any(|existing| path.starts_with(existing))
+            .any(|(_, intent)| *intent == RefreshIntent::ReconcileScope)
         {
+            // Scope-level reconciliation is a full-rebuild request; keep the
+            // hint so the caller sees lost continuity even with no path list.
+            if self.lost_reason.is_none() {
+                self.lost_reason = Some("scope_reconcile_requested".to_string());
+            }
+            self.events_coalesced += 1;
             return;
         }
-        self.dirty
-            .retain(|existing| !existing.starts_with(&path));
-        if self.dirty.len() >= self.capacity {
-            // Over capacity after folding: mark loss so the caller
-            // recalibrates instead of silently discarding a change.
-            self.dropped = true;
+        if self.lost_reason.is_some() {
+            // Once continuity is lost, accumulating more hints is pointless;
+            // count them but let the caller recalibrate.
+            self.events_coalesced += 1;
             return;
         }
-        self.dirty.insert(path);
+        let original_path = event
+            .original_path
+            .clone()
+            .unwrap_or_else(|| event.path.clone());
+        for (path, intent) in targets {
+            // Covered by an already-pending ancestor subtree refresh.
+            if self.dirty.iter().any(|(existing, p)| {
+                p.intent == RefreshIntent::RefreshSubtree && path.starts_with(existing)
+            }) {
+                self.events_coalesced += 1;
+                continue;
+            }
+            // A new subtree refresh subsumes pending descendants. A direct
+            // refresh only merges the same directory.
+            if intent == RefreshIntent::RefreshSubtree {
+                self.dirty
+                    .retain(|existing, _| existing == &path || !existing.starts_with(&path));
+            }
+            if let Some(existing) = self.dirty.get_mut(&path) {
+                existing.intent = existing.intent.merge(intent);
+                // Preserve the most recent action and cursor for diagnostics.
+                existing.kind = event.kind;
+                existing.original_path = original_path.clone();
+                existing.cursor = existing.cursor.max(event.cursor);
+                self.events_merged += 1;
+                continue;
+            }
+            if self.dirty.len() >= self.capacity {
+                // Over capacity: mark loss so the caller recalibrates instead
+                // of silently discarding a change.
+                self.lost_reason = Some("event_queue_overflow".to_string());
+                self.events_coalesced += 1;
+                continue;
+            }
+            self.dirty.insert(
+                path,
+                PendingDirty {
+                    intent,
+                    kind: event.kind,
+                    original_path: original_path.clone(),
+                    cursor: event.cursor,
+                },
+            );
+        }
     }
 
     pub fn mark_lost(&mut self) {
-        self.dropped = true;
+        if self.lost_reason.is_none() {
+            self.lost_reason = Some("event_continuity_lost".to_string());
+        }
         // Ensure the queue becomes eligible for `ready()` / `take()` even
         // when the loss signal carried no path events.
         let now = Instant::now();
@@ -145,6 +328,10 @@ impl EventQueue {
         self.events_seen
     }
 
+    pub fn events_merged(&self) -> u64 {
+        self.events_merged
+    }
+
     /// True when the queue may be flushed (debounce elapsed or max wait hit).
     pub fn ready(&self, now: Instant) -> bool {
         let Some(last) = self.last_event_at else {
@@ -160,25 +347,30 @@ impl EventQueue {
 
     /// Drain the dirty set as a batch.
     pub fn take(&mut self) -> EventBatch {
+        let lost_reason = self.lost_reason.take();
         let mut batch = EventBatch {
             events: Vec::new(),
             cursor: self.cursor,
-            lost_continuity: self.dropped,
-            reason: if self.dropped {
-                Some("event_queue_overflow".to_string())
-            } else {
-                None
-            },
+            lost_continuity: lost_reason.is_some(),
+            reason: lost_reason,
+            events_received: self.events_seen,
+            events_merged: self.events_merged,
+            events_coalesced: self.events_coalesced,
         };
         self.first_at = None;
         self.last_event_at = None;
-        self.dropped = false;
-        for path in std::mem::take(&mut self.dirty) {
+        self.events_seen = 0;
+        self.events_merged = 0;
+        self.events_coalesced = 0;
+        for (path, pending) in std::mem::take(&mut self.dirty) {
             batch.events.push(WatchEvent {
                 path,
-                kind: WatchEventKind::Other,
-                is_dir: true,
-                cursor: self.cursor,
+                original_path: Some(pending.original_path),
+                kind: pending.kind,
+                // The folded target is a directory to reconcile.
+                entry_kind: EntryKind::Directory,
+                refresh_intent: pending.intent,
+                cursor: pending.cursor,
             });
         }
         batch
@@ -487,6 +679,7 @@ mod macos {
                 cursor: latest as i64,
                 lost_continuity: lost.is_some(),
                 reason: lost,
+                ..Default::default()
             }
         }
 
@@ -571,12 +764,14 @@ mod macos {
             } else {
                 WatchEventKind::Other
             };
-            collected.push(WatchEvent {
-                path,
-                kind,
-                is_dir: flags & FLAG_ITEM_IS_DIR != 0 || flags & FLAG_MUST_SCAN_SUBDIRS != 0,
-                cursor: id as i64,
-            });
+            let entry_kind = if flags & FLAG_ITEM_IS_DIR != 0 {
+                EntryKind::Directory
+            } else if flags & (FLAG_ITEM_MODIFIED | FLAG_ITEM_CREATED | FLAG_ITEM_REMOVED) != 0 {
+                EntryKind::File
+            } else {
+                EntryKind::Unknown
+            };
+            collected.push(WatchEvent::platform(path, kind, entry_kind, id as i64));
         }
         if !collected.is_empty() {
             state.events.lock().unwrap().extend(collected);
@@ -756,21 +951,30 @@ mod windows_watch {
                                             }
                                             notify::NotifyAction::Other(_) => WatchEventKind::Other,
                                         };
-                                        // Directory events invalidate their parent
-                                        // folder (same folding semantics as FSEvents).
-                                        let path = if rec.relative_name.contains('\\')
-                                            || rec.relative_name.contains('/')
-                                        {
-                                            root_thread.join(&rec.relative_name)
-                                        } else {
+                                        // Keep the exact relative path for
+                                        // single-component entries too: a
+                                        // new file directly in the root must
+                                        // reconcile the root's direct
+                                        // children, not be lost as a bare
+                                        // directory event.
+                                        let path = if rec.relative_name.is_empty() {
                                             root_thread.clone()
+                                        } else {
+                                            root_thread.join(&rec.relative_name)
                                         };
-                                        tick_events.push(WatchEvent {
+                                        let entry_kind = if path.is_dir() {
+                                            EntryKind::Directory
+                                        } else if path.is_file() {
+                                            EntryKind::File
+                                        } else {
+                                            EntryKind::Unknown
+                                        };
+                                        tick_events.push(WatchEvent::platform(
                                             path,
                                             kind,
-                                            is_dir: false,
-                                            cursor: state_thread.cursor.load(Ordering::SeqCst).max(0),
-                                        });
+                                            entry_kind,
+                                            state_thread.cursor.load(Ordering::SeqCst).max(0),
+                                        ));
                                     }
                                 }
                             }
@@ -916,6 +1120,7 @@ mod windows_watch {
                 cursor: self.latest_event_id() as i64,
                 lost_continuity: lost.is_some(),
                 reason: lost,
+                ..Default::default()
             }
         }
     }
@@ -985,35 +1190,132 @@ mod tests {
     fn event_queue_coalesces_and_folds_parents() {
         let mut q = EventQueue::new(64, Duration::from_millis(50), Duration::from_secs(1), true);
         for i in 0..1000 {
-            q.push(&WatchEvent {
-                path: PathBuf::from(format!("/tmp/proj/node_modules/f{i}.js")),
-                kind: WatchEventKind::Modified,
-                is_dir: false,
-                cursor: i as i64,
-            });
+            q.push(&WatchEvent::platform(
+                PathBuf::from(format!("/tmp/proj/node_modules/f{i}.js")),
+                WatchEventKind::Modified,
+                EntryKind::File,
+                i as i64,
+            ));
         }
         assert_eq!(q.pending(), 1, "thousands of child events fold into one parent dir");
         let batch = q.take();
         assert_eq!(batch.events.len(), 1);
         assert_eq!(batch.events[0].path, PathBuf::from("/tmp/proj/node_modules"));
+        assert_eq!(batch.events[0].refresh_intent, RefreshIntent::RefreshDirectChildren);
+        assert_eq!(batch.events[0].entry_kind, EntryKind::Directory);
         assert_eq!(batch.cursor, 999);
         assert!(!batch.lost_continuity);
+        assert_eq!(batch.events_received, 1000);
+        assert!(batch.events_merged > 0);
     }
 
     #[test]
     fn event_queue_overflow_marks_lost_continuity() {
         let mut q = EventQueue::new(2, Duration::from_millis(10), Duration::from_millis(50), false);
         for i in 0..5 {
-            q.push(&WatchEvent {
-                path: PathBuf::from(format!("/tmp/d{i}")),
-                kind: WatchEventKind::Created,
-                is_dir: true,
-                cursor: i,
-            });
+            q.push(&WatchEvent::platform(
+                PathBuf::from(format!("/tmp/d{i}")),
+                WatchEventKind::Created,
+                EntryKind::Directory,
+                i,
+            ));
         }
         let batch = q.take();
         assert!(batch.lost_continuity);
         assert_eq!(batch.reason.as_deref(), Some("event_queue_overflow"));
+    }
+
+    #[test]
+    fn file_event_folds_to_direct_parent_refresh_not_subtree() {
+        let mut q = EventQueue::new(64, Duration::from_millis(50), Duration::from_secs(1), true);
+        q.push(&WatchEvent::platform(
+            PathBuf::from("/home/u/.zsh_history"),
+            WatchEventKind::Modified,
+            EntryKind::File,
+            7,
+        ));
+        let batch = q.take();
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].path, PathBuf::from("/home/u"));
+        assert_eq!(
+            batch.events[0].refresh_intent,
+            RefreshIntent::RefreshDirectChildren
+        );
+        assert_eq!(batch.events[0].original_path.as_deref(), Some(std::path::Path::new("/home/u/.zsh_history")));
+        assert!(!batch.lost_continuity);
+    }
+
+    #[test]
+    fn parent_direct_refresh_does_not_swallow_child_subtree_intent() {
+        let mut q = EventQueue::new(64, Duration::from_millis(50), Duration::from_secs(1), true);
+        q.push(&WatchEvent::platform(
+            PathBuf::from("/home/u/a/file.txt"),
+            WatchEventKind::Modified,
+            EntryKind::File,
+            1,
+        ));
+        q.push(&WatchEvent {
+            path: PathBuf::from("/home/u/a/deep"),
+            original_path: None,
+            kind: WatchEventKind::Renamed,
+            entry_kind: EntryKind::Directory,
+            refresh_intent: RefreshIntent::RefreshSubtree,
+            cursor: 2,
+        });
+        let batch = q.take();
+        assert_eq!(batch.events.len(), 2, "parent direct must not cover child subtree");
+        assert!(batch.events.iter().any(|e| e.path == PathBuf::from("/home/u/a") && e.refresh_intent == RefreshIntent::RefreshDirectChildren));
+        assert!(batch.events.iter().any(|e| e.path == PathBuf::from("/home/u/a/deep") && e.refresh_intent == RefreshIntent::RefreshSubtree));
+    }
+
+    #[test]
+    fn parent_subtree_refresh_subsumes_child_hints() {
+        let mut q = EventQueue::new(64, Duration::from_millis(50), Duration::from_secs(1), true);
+        q.push(&WatchEvent {
+            path: PathBuf::from("/home/u/a"),
+            original_path: None,
+            kind: WatchEventKind::Modified,
+            entry_kind: EntryKind::File,
+            refresh_intent: RefreshIntent::RefreshDirectChildren,
+            cursor: 1,
+        });
+        q.push(&WatchEvent {
+            path: PathBuf::from("/home/u"),
+            original_path: None,
+            kind: WatchEventKind::Renamed,
+            entry_kind: EntryKind::Directory,
+            refresh_intent: RefreshIntent::RefreshSubtree,
+            cursor: 2,
+        });
+        q.push(&WatchEvent {
+            path: PathBuf::from("/home/u/a/deep/file"),
+            original_path: None,
+            kind: WatchEventKind::Created,
+            entry_kind: EntryKind::File,
+            refresh_intent: RefreshIntent::RefreshEntry,
+            cursor: 3,
+        });
+        let batch = q.take();
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.events[0].path, PathBuf::from("/home/u"));
+        assert_eq!(batch.events[0].refresh_intent, RefreshIntent::RefreshSubtree);
+    }
+
+    #[test]
+    fn scope_reconcile_marks_lost_continuity() {
+        let mut q = EventQueue::new(64, Duration::from_millis(50), Duration::from_secs(1), true);
+        q.push(&WatchEvent {
+            path: PathBuf::from("/home/u"),
+            original_path: None,
+            kind: WatchEventKind::RootChanged,
+            entry_kind: EntryKind::Directory,
+            refresh_intent: RefreshIntent::ReconcileScope,
+            cursor: 1,
+        });
+        let batch = q.take();
+        assert!(batch.lost_continuity);
+        assert_eq!(batch.reason.as_deref(), Some("scope_reconcile_requested"));
+        assert!(batch.events.is_empty());
     }
 
     #[test]

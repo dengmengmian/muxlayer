@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use tauri_specta::Event;
 
 use muxlayer_index::db::{open_or_recover, IndexDb};
-use muxlayer_index::incremental::{load_cursor, DirtyDir};
+use muxlayer_index::incremental::{load_cursor, ChangeSet, DirtyDir};
+use muxlayer_index::watcher::RefreshIntent;
 use muxlayer_index::names::fnv1a_hex;
 use muxlayer_index::query::{
     self, IndexedDirRow, IndexedFileRow, ScopeInfo,
@@ -84,6 +85,35 @@ pub struct ScanMetrics {
     pub module_ms: BTreeMap<String, u64>,
     pub filesystem_access: Option<serde_json::Value>,
     pub phase_ms: BTreeMap<String, i64>,
+    /// Event-queue / incremental refresh accounting (observed).
+    #[serde(default)]
+    pub events_received: u64,
+    #[serde(default)]
+    pub events_merged: u64,
+    #[serde(default)]
+    pub events_coalesced: u64,
+    #[serde(default)]
+    pub events_ignored_internal: u64,
+    #[serde(default)]
+    pub events_ignored_excluded: u64,
+    #[serde(default)]
+    pub directories_refreshed: u64,
+    #[serde(default)]
+    pub subtrees_refreshed: u64,
+    #[serde(default)]
+    pub entries_refreshed: u64,
+    #[serde(default)]
+    pub scope_reconciliations: u64,
+    #[serde(default)]
+    pub full_rebuilds: u64,
+    #[serde(default)]
+    pub fallback_reasons: Vec<String>,
+    #[serde(default)]
+    pub accounting_mode: Option<String>,
+    /// Aggregated bounded change set for this sync (for selective business
+    /// module invalidation).
+    #[serde(default)]
+    pub changes: ChangeSet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -304,10 +334,82 @@ fn prune_stale_scopes(shared: &CleanupShared, keep: &ScopeSpec, current_roots: &
     }
 }
 
-/// Check the persisted index still matches an exact inventory version. Opens
-/// a fresh read-only connection so a cached snapshot cannot validate against
-/// stale in-memory state after a background index update.
-pub(crate) fn verify_inventory_version_for(
+/// Revision schema for configuration/protection hashes. Bump when the meaning
+/// of an input changes so old cached results cannot be reused.
+const REVISION_SCHEMA: &str = "cleanup-r9-a12-rev1";
+const DERIVE_ALGORITHM_VERSION: &str = "derive-v1";
+const LARGE_ALGORITHM_VERSION: &str = "large-v1";
+const DEVELOPER_ALGORITHM_VERSION: &str = "developer-v1";
+const SMART_ALGORITHM_VERSION: &str = "smart-rules-v1";
+const DUPLICATE_ALGORITHM_VERSION: &str = "dupes-v1";
+
+fn revision_hash(parts: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for b in (part.len() as u64).to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        for b in part.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    // Never emit 0: it is reserved for legacy/unpopulated versions.
+    h.max(1)
+}
+
+/// Current protection and configuration revisions derived from the single
+/// authoritative stores (settings/protection rules) plus algorithm versions.
+/// Changing a threshold, rule toggle, protection rule or tool environment
+/// invalidates derived results without re-walking the filesystem (R9-095).
+pub(crate) fn current_inventory_revisions(
+    shared: &CleanupShared,
+) -> Result<(u64, u64), AppError> {
+    let settings = shared.load_settings()?;
+    let rules = shared.load_rules()?;
+    let mut protection_parts: Vec<String> = vec![
+        REVISION_SCHEMA.to_string(),
+        "protection".to_string(),
+        format!("builtin:{}", muxlayer_cleanup::protection::builtin_rules().len()),
+    ];
+    for rule in &rules {
+        let serialized = serde_json::to_string(rule)
+            .map_err(|e| AppError::internal(format!("序列化保护规则失败：{e}")))?;
+        protection_parts.push(format!("{}:{}:{}:{:?}", rule.id, rule.kind, rule.value, rule.note));
+        protection_parts.push(serialized);
+    }
+    for path in &shared.extra_protected {
+        protection_parts.push(format!("extra:{}", path.to_string_lossy()));
+    }
+
+    let mut configuration_parts: Vec<String> = vec![
+        REVISION_SCHEMA.to_string(),
+        "configuration".to_string(),
+        format!("derive={DERIVE_ALGORITHM_VERSION}"),
+        format!("developer={DEVELOPER_ALGORITHM_VERSION}"),
+        format!("smart={SMART_ALGORITHM_VERSION}"),
+        format!("dupes={DUPLICATE_ALGORITHM_VERSION}"),
+        format!("keep_days={}", settings.keep_days),
+        format!("large_mb={}", settings.large_file_threshold_mb),
+        format!("dupes_mb={}", settings.duplicate_min_size_mb),
+        format!("scan_scope={}", settings.scan_scope_json),
+        format!("smart_scope={}", settings.smart_scope_json),
+        format!("dev_roots={}", settings.dev_roots.join("\u{1f}")),
+        format!("app_extra_dirs={}", settings.app_extra_dirs.join("\u{1f}")),
+    ];
+    for key in ["PATH", "CARGO", "RUSTC", "GIT_EXEC_PATH", "CARGO_BUILD_TARGET_DIR"] {
+        let value = std::env::var(key).unwrap_or_default();
+        configuration_parts.push(format!("env:{key}={value}"));
+    }
+    Ok((
+        revision_hash(&protection_parts),
+        revision_hash(&configuration_parts),
+    ))
+}
+
+/// Verify only the persisted index rows (small indexed lookups per scope).
+fn verify_persisted_inventory_version_for(
     shared: &CleanupShared,
     version: &muxlayer_cleanup::types::InventoryVersion,
 ) -> bool {
@@ -316,6 +418,117 @@ pub(crate) fn verify_inventory_version_for(
         return false;
     };
     verify_inventory_version(&conn, version).unwrap_or(false)
+}
+
+fn revisions_match(
+    version: &muxlayer_cleanup::types::InventoryVersion,
+    revisions: &Result<(u64, u64), AppError>,
+) -> bool {
+    match revisions {
+        Ok((protection_revision, configuration_revision)) => {
+            version.protection_revision == *protection_revision
+                && version.configuration_revision == *configuration_revision
+        }
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn current_protection_revision(shared: &CleanupShared) -> Result<u64, AppError> {
+    current_inventory_revisions(shared).map(|(p, _)| p)
+}
+
+pub(crate) fn large_configuration_revision(shared: &CleanupShared) -> Result<u64, AppError> {
+    let settings = shared.load_settings()?;
+    Ok(revision_hash(&[
+        REVISION_SCHEMA.to_string(),
+        "large".to_string(),
+        format!("large_mb={}", settings.large_file_threshold_mb),
+        format!("alg={LARGE_ALGORITHM_VERSION}"),
+    ]))
+}
+
+pub(crate) fn dupes_configuration_revision(shared: &CleanupShared) -> Result<u64, AppError> {
+    let settings = shared.load_settings()?;
+    Ok(revision_hash(&[
+        REVISION_SCHEMA.to_string(),
+        "dupes".to_string(),
+        format!("dupes_mb={}", settings.duplicate_min_size_mb),
+        format!("alg={DUPLICATE_ALGORITHM_VERSION}"),
+    ]))
+}
+
+pub(crate) fn smart_configuration_revision(shared: &CleanupShared) -> Result<u64, AppError> {
+    let settings = shared.load_settings()?;
+    let (running, running_known) = super::platform::running_apps();
+    let mut running_names: Vec<String> = running
+        .iter()
+        .map(|a| {
+            format!(
+                "{}|{}",
+                a.bundle_id.as_deref().unwrap_or(""),
+                a.path.as_deref().unwrap_or("")
+            )
+        })
+        .collect();
+    running_names.sort();
+    Ok(revision_hash(&[
+        REVISION_SCHEMA.to_string(),
+        "smart".to_string(),
+        format!("keep_days={}", settings.keep_days),
+        format!("smart_scope={}", settings.smart_scope_json),
+        format!("alg={SMART_ALGORITHM_VERSION}"),
+        format!("apps={}", super::apps_api::apps_signature(shared)),
+        format!("running_known={running_known}"),
+        format!("running={}", running_names.join("\u{1f}")),
+    ]))
+}
+
+pub(crate) fn dev_configuration_revision(shared: &CleanupShared) -> Result<u64, AppError> {
+    let settings = shared.load_settings()?;
+    let mut parts = vec![
+        REVISION_SCHEMA.to_string(),
+        "developer".to_string(),
+        format!("keep_days={}", settings.keep_days),
+        format!("dev_roots={}", settings.dev_roots.join("\u{1f}")),
+        format!("scan_scope={}", settings.scan_scope_json),
+        format!("alg={DEVELOPER_ALGORITHM_VERSION}"),
+    ];
+    for key in ["PATH", "CARGO", "RUSTC", "GIT_EXEC_PATH", "CARGO_BUILD_TARGET_DIR"] {
+        parts.push(format!("env:{key}={}", std::env::var(key).unwrap_or_default()));
+    }
+    Ok(revision_hash(&parts))
+}
+
+/// Verify an inventory version bound to module-specific configuration
+/// revisions (Smart / Developer index sources) against the persisted index.
+pub(crate) fn verify_inventory_version_for_module(
+    shared: &CleanupShared,
+    version: &muxlayer_cleanup::types::InventoryVersion,
+    protection_revision: u64,
+    configuration_revision: u64,
+) -> bool {
+    if version.protection_revision != protection_revision
+        || version.configuration_revision != configuration_revision
+    {
+        return false;
+    }
+    verify_persisted_inventory_version_for(shared, version)
+}
+
+/// Check the persisted index still matches an exact inventory version and
+/// that the protection/configuration revisions captured at derive time still
+/// match the current authoritative configuration. Opens a fresh read-only
+/// connection so a cached snapshot cannot validate against stale in-memory
+/// state after a background index update.
+pub(crate) fn verify_inventory_version_for(
+    shared: &CleanupShared,
+    version: &muxlayer_cleanup::types::InventoryVersion,
+) -> bool {
+    let revisions = current_inventory_revisions(shared);
+    if !revisions_match(version, &revisions) {
+        return false;
+    }
+    verify_persisted_inventory_version_for(shared, version)
 }
 
 pub fn index_db_path(shared: &CleanupShared) -> PathBuf {
@@ -575,21 +788,69 @@ fn path_is_excluded(shared: &CleanupShared, exclude_paths: &[PathBuf], path: &st
             .any(|ex| path == ex.as_path() || path.starts_with(ex))
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DirtyBatchStats {
+    pub received: u64,
+    pub merged: u64,
+    pub coalesced: u64,
+    pub ignored_internal: u64,
+    pub ignored_excluded: u64,
+}
+
+fn merge_dirty_stats(info: &mut IndexSyncInfo, stats: DirtyBatchStats) {
+    info.events_received = info.events_received.saturating_add(stats.received);
+    info.events_merged = info.events_merged.saturating_add(stats.merged);
+    info.events_coalesced = info.events_coalesced.saturating_add(stats.coalesced);
+    info.events_ignored_internal = info
+        .events_ignored_internal
+        .saturating_add(stats.ignored_internal);
+    info.events_ignored_excluded = info
+        .events_ignored_excluded
+        .saturating_add(stats.ignored_excluded);
+}
+
 fn dirty_from_batch(
     shared: &CleanupShared,
     batch: &muxlayer_index::watcher::EventBatch,
     exclude_paths: &[PathBuf],
-) -> Vec<DirtyDir> {
-    batch
-        .events
-        .iter()
-        .filter(|e| !path_is_excluded(shared, exclude_paths, &e.path))
-        .map(|e| DirtyDir {
-            path: e.path.clone(),
-            reason: "watcher".to_string(),
-            recursive: e.is_dir,
-        })
-        .collect()
+) -> (Vec<DirtyDir>, DirtyBatchStats) {
+    let mut out = Vec::with_capacity(batch.events.len());
+    let mut stats = DirtyBatchStats {
+        received: batch.events_received,
+        merged: batch.events_merged,
+        coalesced: batch.events_coalesced,
+        ..Default::default()
+    };
+    for e in &batch.events {
+        // The queue has already folded entry events into a direct-children
+        // refresh of the parent directory and preserved explicit subtree
+        // requests. Keep that intent instead of re-deriving recursion from a
+        // boolean "is directory" flag (R9-086..R9-089).
+        let (path, intent) = match e.refresh_intent {
+            RefreshIntent::RefreshEntry => {
+                let parent = e
+                    .path
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| e.path.clone());
+                (parent, RefreshIntent::RefreshDirectChildren)
+            }
+            other => (e.path.clone(), other),
+        };
+        if is_self_index_path(shared, &path) {
+            stats.ignored_internal += 1;
+            continue;
+        }
+        if exclude_paths
+            .iter()
+            .any(|ex| path == ex.as_path() || path.starts_with(ex))
+        {
+            stats.ignored_excluded += 1;
+            continue;
+        }
+        out.push(DirtyDir::with_intent(path, "watcher", intent));
+    }
+    (out, stats)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -699,6 +960,89 @@ pub struct IndexSyncInfo {
     pub elapsed_ms: u64,
     #[serde(default)]
     pub walk: Option<WalkSummary>,
+    #[serde(default)]
+    pub events_received: u64,
+    #[serde(default)]
+    pub events_merged: u64,
+    #[serde(default)]
+    pub events_coalesced: u64,
+    #[serde(default)]
+    pub events_ignored_internal: u64,
+    #[serde(default)]
+    pub events_ignored_excluded: u64,
+    #[serde(default)]
+    pub directories_refreshed: u64,
+    #[serde(default)]
+    pub subtrees_refreshed: u64,
+    #[serde(default)]
+    pub entries_refreshed: u64,
+    #[serde(default)]
+    pub scope_reconciliations: u64,
+    #[serde(default)]
+    pub full_rebuilds: u64,
+    #[serde(default)]
+    pub fallback_reasons: Vec<String>,
+    #[serde(default)]
+    pub accounting_mode: Option<String>,
+    #[serde(default)]
+    pub changes: ChangeSet,
+}
+
+fn merge_changes(target: &mut ChangeSet, other: &ChangeSet) {
+    if other.is_empty() && !other.truncated {
+        return;
+    }
+    target.truncated |= other.truncated;
+    if target.previous_generation == 0
+        || (other.previous_generation > 0 && other.previous_generation < target.previous_generation)
+    {
+        target.previous_generation = other.previous_generation;
+    }
+    target.new_generation = target.new_generation.max(other.new_generation);
+    target.event_cursor = target.event_cursor.max(other.event_cursor);
+    const LIMIT: usize = 8192;
+    let mut truncated = target.truncated;
+    for (dst, src) in [
+        (&mut target.added_entries, &other.added_entries),
+        (&mut target.removed_entries, &other.removed_entries),
+        (&mut target.updated_entries, &other.updated_entries),
+    ] {
+        for e in src {
+            if dst.len() >= LIMIT {
+                truncated = true;
+                break;
+            }
+            dst.push(e.clone());
+        }
+    }
+    for d in &other.changed_directories {
+        if target.changed_directories.len() >= LIMIT {
+            truncated = true;
+            break;
+        }
+        if !target.changed_directories.contains(d) {
+            target.changed_directories.push(d.clone());
+        }
+    }
+    for id in &other.changed_file_identities {
+        if target.changed_file_identities.len() >= LIMIT {
+            truncated = true;
+            break;
+        }
+        if !target.changed_file_identities.contains(id) {
+            target.changed_file_identities.push(id.clone());
+        }
+    }
+    for p in &other.invalidated_subtrees {
+        if target.invalidated_subtrees.len() >= LIMIT {
+            truncated = true;
+            break;
+        }
+        if !target.invalidated_subtrees.contains(p) {
+            target.invalidated_subtrees.push(p.clone());
+        }
+    }
+    target.truncated = truncated;
 }
 
 fn merge_walk(target: &mut WalkSummary, other: &WalkSummary) {
@@ -853,14 +1197,15 @@ pub fn sync_index_for_scope(
                             .and_then(|w| w.take_dirty(false))
                     })
                     .map(|batch| {
-                        let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
-                        (dirty, batch)
+                        let (dirty, stats) = dirty_from_batch(shared, &batch, &exclude_paths);
+                        (dirty, batch, stats)
                     })
             } else {
                 None
             };
             match post {
-                Some((dirty, batch)) if !dirty.is_empty() || batch.lost_continuity => {
+                Some((dirty, batch, stats)) if !dirty.is_empty() || batch.lost_continuity => {
+                    merge_dirty_stats(&mut info, stats);
                     let latest = batch.cursor.max(baseline);
                     let cursor_update = if latest > 0 { Some(latest) } else { None };
                     let mut inc = run_index_sync(
@@ -918,12 +1263,13 @@ pub fn sync_index_for_scope(
                             .and_then(|w| w.take_dirty(false))
                     })
                     .map(|batch| {
-                        let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
-                        (dirty, batch)
+                        let (dirty, stats) = dirty_from_batch(shared, &batch, &exclude_paths);
+                        (dirty, batch, stats)
                     })
             };
             match pending {
-                Some((dirty, batch)) => {
+                Some((dirty, batch, stats)) => {
+                    merge_dirty_stats(&mut info, stats);
                     let value = batch.cursor.max(baseline);
                     let cursor = if value > 0 { Some(value) } else { None };
                     run_index_sync(
@@ -973,12 +1319,37 @@ pub fn sync_index_for_scope(
                 .saturating_add(report.entries_removed);
             info.entries_changed = info.entries_changed.saturating_add(n);
             info.unreadable_dirs = info.unreadable_dirs.saturating_add(report.unreadable_dirs);
+            info.directories_refreshed = info
+                .directories_refreshed
+                .saturating_add(report.dirs_refreshed);
+            info.subtrees_refreshed = info
+                .subtrees_refreshed
+                .saturating_add(report.subtree_refreshes);
+            info.entries_refreshed = info
+                .entries_refreshed
+                .saturating_add(report.entries_observed);
+            info.scope_reconciliations = info
+                .scope_reconciliations
+                .saturating_add(report.scope_reconciliations);
+            if !report.accounting_mode.is_empty() {
+                info.accounting_mode = Some(report.accounting_mode.clone());
+            }
+            merge_changes(&mut info.changes, &report.changes);
             if n > 0 || report.unreadable_dirs > 0 || report.requires_full_rescan {
                 info.changed = true;
             }
         }
         if did_full {
             info.changed = true;
+            info.changes.truncated = true;
+            info.full_rebuilds = info.full_rebuilds.saturating_add(1);
+        }
+        if outcome.fell_back_to_full {
+            info.changes.truncated = true;
+            info.full_rebuilds = info.full_rebuilds.saturating_add(1);
+            if let Some(reason) = outcome.fallback_reason.clone() {
+                info.fallback_reasons.push(reason);
+            }
         }
         if let Some(cov) = outcome.coverage.as_ref() {
             if let Ok(v) = serde_json::to_value(cov) {
@@ -1068,6 +1439,16 @@ fn module_cache_reusable(
     let fp = &resolved.fingerprint;
     let gen = shared.generation();
     let gcd = gen;
+    let (prot, large_rev, dupes_rev, smart_rev, dev_rev) = match (
+        current_protection_revision(shared),
+        large_configuration_revision(shared),
+        dupes_configuration_revision(shared),
+        smart_configuration_revision(shared),
+        dev_configuration_revision(shared),
+    ) {
+        (Ok(p), Ok(l), Ok(d), Ok(s), Ok(v)) => (p, l, d, s, v),
+        _ => return false,
+    };
     let disk_ok = shared
         .disk
         .lock()
@@ -1106,7 +1487,11 @@ fn module_cache_reusable(
                 .lock()
                 .ok()
                 .and_then(|r| r.clone())
-                .map(|r| r.generation == gcd)
+                .map(|r| {
+                    r.generation == gcd
+                        && r.protection_revision == prot
+                        && r.configuration_revision == large_rev
+                })
                 .unwrap_or(false);
             job.state == "completed" && scope_ok && result_ok
         })
@@ -1131,7 +1516,11 @@ fn module_cache_reusable(
                 .lock()
                 .ok()
                 .and_then(|r| r.clone())
-                .map(|r| r.generation == gcd)
+                .map(|r| {
+                    r.generation == gcd
+                        && r.protection_revision == prot
+                        && r.configuration_revision == dupes_rev
+                })
                 .unwrap_or(false);
             job.state == "completed" && scope_ok && result_ok
         })
@@ -1142,23 +1531,32 @@ fn module_cache_reusable(
         .ok()
         .and_then(|g| g.as_ref().map(|c| {
             let job = c.slot.view_snapshot();
-            let cached_gen = c
+            let cached = c
                 .slot
                 .result
                 .lock()
                 .ok()
-                .and_then(|r| r.as_ref().map(|r| r.generation));
+                .and_then(|r| {
+                    r.as_ref()
+                        .map(|r| (r.generation, r.protection_revision, r.configuration_revision))
+                });
             let scope_ok = c
                 .scope_fingerprint
                 .lock()
                 .ok()
                 .map(|s| s.as_deref() == Some(fp.as_str()))
                 .unwrap_or(false);
-            job.state == "completed" && cached_gen == Some(gcd) && scope_ok
+            job.state == "completed"
+                && cached == Some((gcd, prot, smart_rev))
+                && scope_ok
         }))
         .unwrap_or(false);
     // dev cache must match both the current generation and resolved roots.
-    disk_ok && large_ok && dupes_ok && smart_ok && manager.dev_scan_reusable_for(resolved)
+    disk_ok
+        && large_ok
+        && dupes_ok
+        && smart_ok
+        && manager.dev_cache_matches_scope(resolved, prot, dev_rev)
 }
 
 const ALL_MODULES: [&str; 5] = ["disk", "large", "dupes", "dev", "smart"];
@@ -1295,7 +1693,8 @@ fn derive_inventory_views(
             })
             .collect()
     };
-    let settings = shared.load_settings().unwrap_or_default();
+    let settings = shared.load_settings()?;
+    let (protection_revision, configuration_revision) = current_inventory_revisions(shared)?;
     let large_bytes = u64::from(settings.large_file_threshold_mb).saturating_mul(1024 * 1024);
     let dupes_bytes = u64::from(settings.duplicate_min_size_mb).saturating_mul(1024 * 1024);
     let mut floor = large_bytes
@@ -1351,9 +1750,97 @@ fn derive_inventory_views(
         coverage_partial,
         permission_denied,
         partial_reason,
+        protection_revision,
+        configuration_revision,
     };
     derive_views(&conn, &scopes, &opts, Some(cancel))
         .map_err(|e| AppError::internal(format!("无法从共享清单派生结果：{e}")))
+}
+
+fn size_reaches_threshold(size: u64, threshold: u64) -> bool {
+    if threshold == 0 {
+        size > 0
+    } else {
+        size >= threshold
+    }
+}
+
+/// True when any changed entry could change the large-file result.
+fn changes_affect_large(changes: &ChangeSet, threshold: u64) -> bool {
+    if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+        return true;
+    }
+    let entries = changes
+        .added_entries
+        .iter()
+        .chain(changes.removed_entries.iter())
+        .chain(changes.updated_entries.iter());
+    for entry in entries {
+        if entry.kind != "file" {
+            // A newly created directory is covered by its own added file
+            // entries. A metadata-only directory update does not change file
+            // paths or sizes. Directory removals/renames (recorded as removed
+            // entries, with subtree invalidation) stay conservative.
+            if entry.kind == "dir"
+                && matches!(entry.change.as_str(), "added" | "updated")
+            {
+                continue;
+            }
+            return true;
+        }
+        if entry
+            .old_size
+            .map(|s| size_reaches_threshold(s, threshold))
+            .unwrap_or(false)
+            || entry
+                .new_size
+                .map(|s| size_reaches_threshold(s, threshold))
+                .unwrap_or(false)
+        {
+            return true;
+        }
+        // Unknown size facts are treated conservatively.
+        if (entry.change == "removed" && entry.old_size.is_none())
+            || (entry.change == "added" && entry.new_size.is_none())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when any changed entry could change duplicate groups.
+fn changes_affect_dupes(changes: &ChangeSet, threshold: u64) -> bool {
+    changes_affect_large(changes, threshold)
+}
+
+/// True when any changed path lies under a directory the smart rules inspect.
+fn changes_affect_smart(shared: &CleanupShared, changes: &ChangeSet) -> bool {
+    if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+        return true;
+    }
+    let mut roots: Vec<PathBuf> = vec![
+        shared.home.join("Library"),
+        shared.home.join("Downloads"),
+        shared.home.join(".Trash"),
+    ];
+    let tmp = super::smart_api::temp_dir();
+    roots.push(tmp);
+    for root in ["/private/tmp", "/private/var/tmp"] {
+        roots.push(PathBuf::from(root));
+    }
+    let entries = changes
+        .added_entries
+        .iter()
+        .chain(changes.removed_entries.iter())
+        .chain(changes.updated_entries.iter());
+    for entry in entries {
+        let path = PathBuf::from(&entry.path);
+        if roots.iter().any(|root| path == *root || path.starts_with(root)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn run_coordinator(
@@ -1433,6 +1920,19 @@ fn run_coordinator(
         metrics.bulk_fallback_dirs = walk.bulk_fallback_dirs;
         metrics.duplicate_directory_visits = walk.duplicate_dirs_skipped;
         metrics.index_errors = walk.errors.saturating_add(sync_info.unreadable_dirs);
+        metrics.events_received = sync_info.events_received;
+        metrics.events_merged = sync_info.events_merged;
+        metrics.events_coalesced = sync_info.events_coalesced;
+        metrics.events_ignored_internal = sync_info.events_ignored_internal;
+        metrics.events_ignored_excluded = sync_info.events_ignored_excluded;
+        metrics.directories_refreshed = sync_info.directories_refreshed;
+        metrics.subtrees_refreshed = sync_info.subtrees_refreshed;
+        metrics.entries_refreshed = sync_info.entries_refreshed;
+        metrics.scope_reconciliations = sync_info.scope_reconciliations;
+        metrics.full_rebuilds = sync_info.full_rebuilds;
+        metrics.fallback_reasons = sync_info.fallback_reasons.clone();
+        metrics.accounting_mode = sync_info.accounting_mode.clone();
+        metrics.changes = sync_info.changes.clone();
         let index_bytes = shared
             .index_db
             .lock()
@@ -1441,6 +1941,10 @@ fn run_coordinator(
             .unwrap_or(0);
         metrics.index_bytes = index_bytes;
     }
+    // Combine index changes observed by the background watcher since the
+    // last business publication with this sync's own ChangeSet.
+    shared.merge_pending_changes(&sync_info.changes);
+    let effective_changes = shared.pending_changes_snapshot();
     update_unified(&shared, &job_id, |s| {
         s.index_generation = sync_info.generation;
         s.index_scopes = sync_info.scopes.clone();
@@ -1489,6 +1993,7 @@ fn run_coordinator(
         metrics.filesystem_access =
             serde_json::to_value(muxlayer_cleanup::access::snapshot()).ok();
         update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
+        shared.clear_pending_changes();
         if coverage_partial {
             finalize(
                 &shared,
@@ -1514,11 +2019,12 @@ fn run_coordinator(
         .map(|n| ModuleRuntime::new(n))
         .collect();
     let mut failures: Vec<String> = Vec::new();
-    // A new derivation invalidates every previous derived view: bump the
-    // business generation and drop the shared snapshot first so a failed or
-    // truncated derivation can never fall back to previous-cycle results.
-    let derive_generation = shared.bump_generation();
-    shared.clear_scan_snapshot();
+    // Derive against a prospective generation WITHOUT clearing the previous
+    // publication first. Validation, generation bump and install happen under
+    // the publication critical section (R9-094); a failed/cancelled task keeps
+    // the previous snapshot available for display.
+    let base_generation = shared.generation();
+    let derive_generation = base_generation.wrapping_add(1).max(1);
     let t_derive = std::time::Instant::now();
     let derive_res = derive_inventory_views(
         &shared,
@@ -1527,87 +2033,121 @@ fn run_coordinator(
         derive_generation,
         None,
         &(|| cancelled()),
-    )
-    .and_then(|views| {
-        // R9-071/R9-074: publish only if both the business generation and the
-        // exact persisted index version are still the ones that were read.
-        if shared.generation() != derive_generation
-            || !verify_inventory_version_for(&shared, &views.inventory_version)
-        {
-            Err(AppError::new(
-                "INVENTORY_VERSION_CHANGED",
-                "派生期间共享清单版本发生变化，已丢弃本次结果",
-            ))
-        } else {
-            Ok(views)
-        }
-    });
+    );
     metrics
         .phase_ms
         .insert(
             "derive_disk".to_string(),
             t_derive.elapsed().as_millis() as i64,
         );
+    let mut published_generation: Option<u64> = None;
     match derive_res {
         Ok(views) => {
             let snapshot_truncated = views.stats.snapshot_truncated;
             let inventory_version = views.inventory_version.clone();
-            match super::diskj::install_derived_disk_snapshot(
-                &shared,
-                views.disk,
-                &resolved,
-                derive_generation,
-                Some(inventory_version.clone()),
-            ) {
-                Ok(_) => {
-                    set_module(&shared, &job_id, "disk", "done", None);
-                    metrics.disk_derived_from_index = true;
-                    metrics.first_result_ms = Some(coordinator_start.elapsed().as_millis() as u64);
-                    metrics
-                        .module_ms
-                        .insert("disk".to_string(), t_derive.elapsed().as_millis() as u64);
-                    runtimes[0].started = true;
-                    runtimes[0].terminal = true;
-                }
-                Err(e) => {
-                    set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
-                    failures.push(format!("disk:{}", e.message));
-                    runtimes[0].started = true;
-                    runtimes[0].terminal = true;
-                    runtimes[0].failed = true;
-                }
-            }
-            if snapshot_truncated {
-                // Shared snapshot exceeded the record cap: large/dupes cannot
-                // derive safely and must not re-walk the disk.
-                for idx in [1usize, 2usize] {
-                    set_module(
-                        &shared,
-                        &job_id,
-                        runtimes[idx].name,
-                        "failed",
-                        Some("共享清单快照超过记录上限".to_string()),
-                    );
+            // Publication: verify + bump + install are one critical section.
+            // Configuration revisions are read BEFORE taking the lock; any
+            // config/protection mutation bumps the generation under the same
+            // lock, so the generation check below still detects it.
+            let current_revisions = current_inventory_revisions(&shared);
+            let publication = shared.publication_guard();
+            let version_ok = shared.generation() == base_generation
+                && revisions_match(&inventory_version, &current_revisions)
+                && verify_persisted_inventory_version_for(&shared, &inventory_version);
+            if !version_ok {
+                // Invalidate any cache that might still claim the old index
+                // generation, but keep the previous snapshot (not cleared).
+                shared.bump_generation_locked();
+                drop(publication);
+                set_module(&shared, &job_id, "disk", "failed", Some("共享清单版本已变化".to_string()));
+                failures.push("disk:INVENTORY_VERSION_CHANGED".to_string());
+                for idx in [0usize, 1usize, 2usize] {
                     runtimes[idx].started = true;
                     runtimes[idx].terminal = true;
                     runtimes[idx].failed = true;
+                    if idx != 0 {
+                        set_module(
+                            &shared,
+                            &job_id,
+                            runtimes[idx].name,
+                            "skipped",
+                            Some("共享清单不可用".to_string()),
+                        );
+                    }
                 }
-                failures.push("large:snapshot_record_truncated".to_string());
-                failures.push("dupes:snapshot_record_truncated".to_string());
             } else {
-                scope_api::store_shared_snapshot(
+                let installed_generation = shared.bump_generation_locked();
+                debug_assert_eq!(installed_generation, derive_generation);
+                match super::diskj::install_derived_disk_snapshot(
                     &shared,
-                    views.snapshot,
+                    views.disk,
                     &resolved,
-                    derive_generation,
-                    Some(inventory_version),
-                );
+                    installed_generation,
+                    Some(inventory_version.clone()),
+                ) {
+                    Ok(_) => {
+                        set_module(&shared, &job_id, "disk", "done", None);
+                        metrics.disk_derived_from_index = true;
+                        metrics.first_result_ms =
+                            Some(coordinator_start.elapsed().as_millis() as u64);
+                        metrics.module_ms.insert(
+                            "disk".to_string(),
+                            t_derive.elapsed().as_millis() as u64,
+                        );
+                        runtimes[0].started = true;
+                        runtimes[0].terminal = true;
+                    }
+                    Err(e) => {
+                        set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
+                        failures.push(format!("disk:{}", e.message));
+                        runtimes[0].started = true;
+                        runtimes[0].terminal = true;
+                        runtimes[0].failed = true;
+                    }
+                }
+                if snapshot_truncated {
+                    // Shared snapshot exceeded the record cap: large/dupes
+                    // cannot derive safely and must not re-walk the disk.
+                    for idx in [1usize, 2usize] {
+                        set_module(
+                            &shared,
+                            &job_id,
+                            runtimes[idx].name,
+                            "failed",
+                            Some("共享清单快照超过记录上限".to_string()),
+                        );
+                        runtimes[idx].started = true;
+                        runtimes[idx].terminal = true;
+                        runtimes[idx].failed = true;
+                    }
+                    failures.push("large:snapshot_record_truncated".to_string());
+                    failures.push("dupes:snapshot_record_truncated".to_string());
+                } else if runtimes[0].terminal && !runtimes[0].failed {
+                    scope_api::store_shared_snapshot(
+                        &shared,
+                        views.snapshot,
+                        &resolved,
+                        installed_generation,
+                        Some(inventory_version),
+                    );
+                }
+                if !runtimes[0].failed {
+                    published_generation = Some(installed_generation);
+                }
+                drop(publication);
+                update_unified(&shared, &job_id, |s| {
+                    s.metrics = metrics.clone();
+                });
             }
-            update_unified(&shared, &job_id, |s| {
-                s.metrics = metrics.clone();
-            });
         }
         Err(e) => {
+            // Cancellation keeps the previous snapshot and generation valid.
+            // Any other failure invalidates caches but still preserves the
+            // previous snapshot for display/rollback.
+            if !cancelled() {
+                let _publication = shared.publication_guard();
+                shared.bump_generation_locked();
+            }
             set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
             failures.push(format!("disk:{}", e.message));
             for idx in [0usize, 1usize, 2usize] {
@@ -1624,6 +2164,81 @@ fn run_coordinator(
                     );
                 }
             }
+        }
+    }
+    // Selective business-module reuse (R9-091): when the bounded ChangeSet
+    // proves a module's inputs were unaffected and its cache matches the same
+    // scope/threshold/revisions, rebase it to the new generation and skip it.
+    let mut selective_skipped: [bool; 5] = [false; 5];
+    if let Some(pg) = published_generation {
+        if !effective_changes.truncated {
+            if let (Ok(prot), Ok(large_rev), Ok(dupes_rev), Ok(smart_rev), Ok(dev_rev)) = (
+                current_protection_revision(&shared),
+                large_configuration_revision(&shared),
+                dupes_configuration_revision(&shared),
+                smart_configuration_revision(&shared),
+                dev_configuration_revision(&shared),
+            ) {
+                if let Ok(settings) = shared.load_settings() {
+                    let large_bytes =
+                        u64::from(settings.large_file_threshold_mb).saturating_mul(1024 * 1024);
+                    let dupes_bytes =
+                        u64::from(settings.duplicate_min_size_mb).saturating_mul(1024 * 1024);
+                    if !changes_affect_large(&effective_changes, large_bytes)
+                        && super::largej::cache_matches_scope(
+                            &shared,
+                            &resolved,
+                            large_bytes,
+                            prot,
+                            large_rev,
+                        )
+                        && super::largej::rebase_generation(&shared, pg)
+                    {
+                        selective_skipped[1] = true;
+                    }
+                    if !changes_affect_dupes(&effective_changes, dupes_bytes)
+                        && super::dupesj::cache_matches_scope(
+                            &shared,
+                            &resolved,
+                            dupes_bytes,
+                            prot,
+                            dupes_rev,
+                        )
+                        && super::dupesj::rebase_generation(&shared, pg)
+                    {
+                        selective_skipped[2] = true;
+                    }
+                    if !manager.dev_changes_affect(&effective_changes)
+                        && manager.dev_cache_matches_scope(&resolved, prot, dev_rev)
+                    {
+                        selective_skipped[3] = true;
+                    }
+                    if !changes_affect_smart(&shared, &effective_changes)
+                        && super::smart_api::cache_matches_scope(
+                            &shared,
+                            &resolved,
+                            prot,
+                            smart_rev,
+                        )
+                        && super::smart_api::rebase_generation(&shared, pg)
+                    {
+                        selective_skipped[4] = true;
+                    }
+                }
+            }
+        }
+    }
+    for (idx, name) in ALL_MODULES.iter().enumerate() {
+        if selective_skipped[idx] {
+            set_module(
+                &shared,
+                &job_id,
+                name,
+                "skipped",
+                Some("unaffected_by_changes".to_string()),
+            );
+            runtimes[idx].started = true;
+            runtimes[idx].terminal = true;
         }
     }
     update_unified(&shared, &job_id, |s| s.phase = "modules".to_string());
@@ -1710,13 +2325,13 @@ fn run_coordinator(
                 }
             }
         }
-        if !runtimes[3].started {
+        if !runtimes[3].started || !runtimes[4].started {
             for idx in [3usize, 4usize] {
                 // dev, smart
                 let shared_ref = &shared;
                 let manager_ref = &manager;
                 let rt = &mut runtimes[idx];
-                if rt.terminal {
+                if rt.started || rt.terminal {
                     continue;
                 }
                 start(
@@ -1790,6 +2405,9 @@ fn run_coordinator(
     if cancelled() {
         finalize(&shared, &job_id, "cancelled", None, None);
         return;
+    }
+    if failures.is_empty() {
+        shared.clear_pending_changes();
     }
     if failures.is_empty() && !coverage_partial {
         finalize(&shared, &job_id, "completed", None, None);
@@ -1895,37 +2513,49 @@ pub fn prepare_shared_inventory_cancellable(
             "共享清单快照超过记录上限，请缩小范围",
         ));
     }
+    // Verify + bump + install are one publication critical section (R9-094).
+    // No filesystem/subprocess/large-query work is performed while holding
+    // it; configuration revisions are read before acquiring the lock.
+    let current_revisions = current_inventory_revisions(&shared);
+    let publication = shared.publication_guard();
     if shared.generation() != base_generation
-        || !verify_inventory_version_for(&shared, &views.inventory_version)
+        || !revisions_match(&views.inventory_version, &current_revisions)
+        || !verify_persisted_inventory_version_for(&shared, &views.inventory_version)
     {
+        // Keep the previous snapshot, but invalidate caches that could still
+        // claim the old index generation.
+        shared.bump_generation_locked();
+        drop(publication);
         return Err(AppError::new(
             "INVENTORY_VERSION_CHANGED",
             "共享清单版本已变化，请重新扫描",
         ));
     }
-    let installed_generation = shared.bump_generation();
+    let installed_generation = shared.bump_generation_locked();
     if installed_generation != business_generation {
+        drop(publication);
         return Err(AppError::new(
             "INVENTORY_VERSION_CHANGED",
             "共享清单版本已变化，请重新扫描",
         ));
     }
     let inventory_version = views.inventory_version.clone();
-    manager.mark_dev_stale();
     super::diskj::install_derived_disk_snapshot(
         &shared,
         views.disk,
         &resolved,
-        business_generation,
+        installed_generation,
         Some(inventory_version.clone()),
     )?;
     scope_api::store_shared_snapshot(
         &shared,
         views.snapshot,
         &resolved,
-        business_generation,
+        installed_generation,
         Some(inventory_version),
     );
+    drop(publication);
+    manager.mark_dev_stale();
     Ok(resolved)
 }
 
@@ -2293,9 +2923,18 @@ pub fn refresh_index_explicit(
     let resolved = scope_api::resolve_for_shared(shared, &scope)?;
     let info = sync_index_for_scope(shared, &resolved, false, None)?;
     if info.changed {
-        shared.bump_generation();
+        let mut changes = info.changes.clone();
+        if changes.is_empty() {
+            changes.truncated = true;
+        }
+        shared.merge_pending_changes(&changes);
+        let publication = shared.publication_guard();
+        shared.bump_generation_locked();
         shared.clear_scan_snapshot();
-        manager.mark_dev_stale();
+        drop(publication);
+        if changes.truncated || manager.dev_changes_affect(&changes) {
+            manager.mark_dev_stale();
+        }
     }
     if let Ok(mut guard) = shared.unified.lock() {
         if let Some(status) = guard.as_mut() {
@@ -2332,8 +2971,12 @@ pub fn reset_index(shared: &CleanupShared) -> Result<(), AppError> {
     if let Ok(mut watchers) = shared.index_watchers.lock() {
         watchers.clear();
     }
-    shared.bump_generation();
-    shared.clear_scan_snapshot();
+    {
+        let publication = shared.publication_guard();
+        shared.bump_generation_locked();
+        shared.clear_scan_snapshot();
+        drop(publication);
+    }
     Ok(())
 }
 
@@ -2407,7 +3050,7 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                     };
                     let exclude_paths = w.exclude_paths.clone();
                     let ctx = w.coverage_context.clone();
-                    let dirty = dirty_from_batch(shared, &batch, &exclude_paths);
+                    let (dirty, _stats) = dirty_from_batch(shared, &batch, &exclude_paths);
                     if dirty.is_empty() && !batch.lost_continuity {
                         continue;
                     }
@@ -2435,12 +3078,31 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                     None,
                 ) {
                     Ok(outcome) => {
-                        // Background index refresh: invalidate derived business
-                        // results so the next scan/reopen cannot reuse stale
-                        // module caches (R9-059/R9-060).
-                        shared.bump_generation();
-                        shared.clear_scan_snapshot();
-                        manager.mark_dev_stale();
+                        // Background index refresh: record the bounded change
+                        // set for selective business invalidation, then bump +
+                        // clear as one publication critical section (R9-059,
+                        // R9-060, R9-091, R9-094).
+                        let mut changed = outcome
+                            .incremental
+                            .as_ref()
+                            .map(|r| r.changes.clone())
+                            .unwrap_or_default();
+                        if outcome.mode == "full" || outcome.fell_back_to_full {
+                            changed.truncated = true;
+                        }
+                        shared.merge_pending_changes(&changed);
+                        {
+                            let publication = shared.publication_guard();
+                            shared.bump_generation_locked();
+                            shared.clear_scan_snapshot();
+                            drop(publication);
+                        }
+                        if changed.truncated
+                            || changed.is_empty()
+                            || manager.dev_changes_affect(&changed)
+                        {
+                            manager.mark_dev_stale();
+                        }
                         if let Ok(mut guard) = shared.unified.lock() {
                             if let Some(status) = guard.as_mut() {
                                 if status.state != "running" {

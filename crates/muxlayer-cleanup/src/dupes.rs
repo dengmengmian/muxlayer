@@ -363,24 +363,35 @@ fn quick_fingerprint_inner(
     let mut hasher = Sha256::new();
     hasher.update(size.to_le_bytes());
     let mut buf = vec![0u8; 4096];
-    let read_range =
-        |file: &mut fs::File, off: u64, len: usize, buf: &mut [u8]| -> Result<usize, ReadErr> {
-            if cancel() {
-                return Err(ReadErr::Cancelled);
-            }
-            file.seek(SeekFrom::Start(off))
-                .map_err(|_| ReadErr::Unreadable)?;
-            let mut total = 0usize;
-            while total < len {
-                match file.read(&mut buf[total..len]) {
-                    Ok(0) => break,
-                    Ok(n) => total += n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return Err(ReadErr::Unreadable),
+    crate::access::record_for(crate::access::ScanConsumer::Duplicates, crate::access::AccessKind::ContentSampleRead, 1);
+    let read_range = |file: &mut fs::File,
+                      off: u64,
+                      len: usize,
+                      buf: &mut [u8]|
+     -> Result<usize, ReadErr> {
+        if cancel() {
+            return Err(ReadErr::Cancelled);
+        }
+        file.seek(SeekFrom::Start(off))
+            .map_err(|_| ReadErr::Unreadable)?;
+        let mut total = 0usize;
+        while total < len {
+            match file.read(&mut buf[total..len]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n;
+                    crate::access::record_for(
+                        crate::access::ScanConsumer::Duplicates,
+                        crate::access::AccessKind::ContentSampleReadBytes,
+                        n as u64,
+                    );
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ReadErr::Unreadable),
             }
-            Ok(total)
-        };
+        }
+        Ok(total)
+    };
     let head_len = size.min(4096) as usize;
     let n = read_range(&mut file, 0, head_len, &mut buf)?;
     hasher.update(&buf[..n]);
@@ -433,6 +444,11 @@ fn full_hash_inner(
     let mut file = open_verified(path, expected)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
+    crate::access::record_for(
+        crate::access::ScanConsumer::Duplicates,
+        crate::access::AccessKind::ContentHash,
+        1,
+    );
     loop {
         if cancel() {
             return Err(ReadErr::Cancelled);
@@ -442,6 +458,11 @@ fn full_hash_inner(
             Ok(n) => {
                 hasher.update(&buf[..n]);
                 *bytes_hashed += n as u64;
+                crate::access::record_for(
+                    crate::access::ScanConsumer::Duplicates,
+                    crate::access::AccessKind::ContentHashBytes,
+                    n as u64,
+                );
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return Err(ReadErr::Unreadable),
@@ -485,6 +506,7 @@ pub fn verify_duplicate_copy(
     expected_sha256: &str,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    crate::access::record_security_verification(crate::access::ScanConsumer::Verification);
     let meta = fs::symlink_metadata(path).map_err(|_| "changed".to_string())?;
     if !meta.file_type().is_file() {
         return Err("changed".to_string());
@@ -559,6 +581,11 @@ fn compare_files_verified(
 ) -> Result<bool, ReadErr> {
     let mut a = open_verified(rep_path, rep_ident)?;
     let mut b = open_verified(other_path, other_ident)?;
+    crate::access::record_for(
+        crate::access::ScanConsumer::Duplicates,
+        crate::access::AccessKind::VerificationRead,
+        1,
+    );
     let mut buf_a = vec![0u8; 1024 * 1024];
     let mut buf_b = vec![0u8; 1024 * 1024];
     loop {
@@ -577,6 +604,11 @@ fn compare_files_verified(
             return Ok(false);
         }
         *bytes_read += (na + nb) as u64;
+        crate::access::record_for(
+            crate::access::ScanConsumer::Duplicates,
+            crate::access::AccessKind::ContentReadBytes,
+            (na + nb) as u64,
+        );
     }
     verify_fd_identity(&a, rep_ident)?;
     verify_fd_identity(&b, other_ident)?;

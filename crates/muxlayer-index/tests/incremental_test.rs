@@ -153,6 +153,7 @@ fn scenario_01_no_change_recheck() {
     assert_eq!(rep.entries_added, 0);
     assert_eq!(rep.entries_updated, 0);
     assert_eq!(rep.entries_removed, 0);
+    assert_eq!(rep.accounting_mode, "reused");
     let after = summary(&h.db.conn, &h.spec.scope_fingerprint).unwrap().unwrap();
     assert_eq!(before.files, after.files);
     assert_eq!(before.allocated_bytes, after.allocated_bytes);
@@ -165,7 +166,14 @@ fn scenario_02_add_single_file() {
     let mut h = setup(|_| {});
     fs::write(h.root.join("a/new.bin"), vec![4u8; 16 * 1024]).unwrap();
     let out = h.refresh(&[h.root.join("a")]);
-    assert!(out.incremental.unwrap().entries_added >= 1);
+    let rep = out.incremental.unwrap();
+    assert!(rep.entries_added >= 1);
+    assert_eq!(rep.accounting_mode, "incremental_delta", "plain file add uses delta accounting");
+    assert!(!rep.changes.truncated);
+    assert!(rep.changes.added_entries.iter().any(|e| e.path.ends_with("a/new.bin") && e.kind == "file"));
+    assert!(rep.changes.changed_directories.iter().any(|p| p.ends_with("a")));
+    assert!(rep.changes.previous_generation > 0);
+    assert_eq!(rep.changes.new_generation, rep.generation);
     h.assert_parity();
 }
 
@@ -175,7 +183,9 @@ fn scenario_03_delete_single_file() {
     let mut h = setup(|_| {});
     fs::remove_file(h.root.join("a/one.bin")).unwrap();
     let out = h.refresh(&[h.root.join("a")]);
-    assert!(out.incremental.unwrap().entries_removed >= 1);
+    let rep = out.incremental.unwrap();
+    assert!(rep.entries_removed >= 1);
+    assert!(rep.changes.removed_entries.iter().any(|e| e.path.ends_with("a/one.bin")));
     h.assert_parity();
 }
 
@@ -185,7 +195,17 @@ fn scenario_04_modify_file_size() {
     let mut h = setup(|_| {});
     fs::write(h.root.join("a/one.bin"), vec![9u8; 200 * 1024]).unwrap();
     let out = h.refresh(&[h.root.join("a")]);
-    assert!(out.incremental.unwrap().entries_updated >= 1);
+    let rep = out.incremental.unwrap();
+    assert!(rep.entries_updated >= 1);
+    assert_eq!(rep.accounting_mode, "incremental_delta", "size update uses delta accounting");
+    let updated = rep
+        .changes
+        .updated_entries
+        .iter()
+        .find(|e| e.path.ends_with("a/one.bin"))
+        .expect("updated file recorded in ChangeSet");
+    assert_eq!(updated.old_size, Some(64 * 1024));
+    assert_eq!(updated.new_size, Some(200 * 1024));
     h.assert_parity();
 }
 
@@ -709,4 +729,105 @@ fn review_same_root_basename_in_two_scopes() {
     build_full_index(&mut db, &s2, 2, None, "{}", None).unwrap();
     assert_eq!(summary(&db.conn, &s1.scope_fingerprint).unwrap().unwrap().files, 1);
     assert_eq!(summary(&db.conn, &s2.scope_fingerprint).unwrap().unwrap().files, 1);
+}
+
+// 21 single root-level file modification refreshes only the root directory
+// (R9-086/R9-087): no recursive walk of unrelated subtrees.
+#[test]
+fn scenario_21_root_file_event_does_not_rewalk_home_tree() {
+    let mut h = setup(|root| {
+        for i in 0..40 {
+            let dir = root.join(format!("tree/d{i}/nested"));
+            fs::create_dir_all(&dir).unwrap();
+            for f in 0..10 {
+                fs::write(dir.join(format!("f{f}.bin")), vec![(i % 250) as u8; 512]).unwrap();
+            }
+        }
+        fs::write(root.join(".zsh_history"), b"old").unwrap();
+    });
+    let history = h.root.join(".zsh_history");
+    fs::write(&history, b"new line").unwrap();
+    let mut q = muxlayer_index::watcher::EventQueue::new(
+        64,
+        std::time::Duration::from_millis(1),
+        std::time::Duration::from_millis(1),
+        true,
+    );
+    q.push(&muxlayer_index::watcher::WatchEvent::platform(
+        history,
+        muxlayer_index::watcher::WatchEventKind::Modified,
+        muxlayer_index::watcher::EntryKind::File,
+        1,
+    ));
+    let batch = q.take();
+    assert_eq!(batch.events.len(), 1);
+    let dirty: Vec<DirtyDir> = batch
+        .events
+        .iter()
+        .map(|e| DirtyDir::with_intent(e.path.clone(), "test", e.refresh_intent))
+        .collect();
+    let out = sync_scope(
+        &mut h.db,
+        &SyncRequest {
+            scope: h.spec.clone(),
+            full_rebuild: false,
+            dirty,
+            events_lost: false,
+            coverage_json: "{}".into(),
+            cursor: None,
+            concurrency: 4,
+            exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
+        },
+        None,
+    )
+    .unwrap();
+    let rep = out.incremental.unwrap();
+    assert_eq!(rep.dirs_refreshed, 1, "only the root directory is re-enumerated");
+    assert_eq!(rep.subtree_refreshes, 0);
+    assert_eq!(rep.direct_refreshes, 1);
+    assert_eq!(rep.entries_observed, 4, "root has .zsh_history + tree + a + c");
+    h.assert_parity();
+}
+
+// 22 a parent direct refresh must not swallow an explicit child subtree
+// request (R9-089).
+#[test]
+fn scenario_22_parent_direct_and_child_subtree_both_apply() {
+    let mut h = setup(|root| {
+        fs::create_dir_all(root.join("a/b/c")).unwrap();
+        fs::write(root.join("a/b/c/target.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(root.join("a/b/sibling.bin"), vec![2u8; 2048]).unwrap();
+    });
+    // Add a new file deep in the subtree and touch a direct child of `a`.
+    fs::write(h.root.join("a/b/c/new.bin"), vec![3u8; 1024]).unwrap();
+    fs::write(h.root.join("a/direct.bin"), vec![4u8; 1024]).unwrap();
+    let dirty = vec![
+        DirtyDir::new(h.root.join("a"), "direct"),
+        DirtyDir::recursive(h.root.join("a/b/c"), "subtree"),
+    ];
+    let out = sync_scope(
+        &mut h.db,
+        &SyncRequest {
+            scope: h.spec.clone(),
+            full_rebuild: false,
+            dirty,
+            events_lost: false,
+            coverage_json: "{}".into(),
+            cursor: None,
+            concurrency: 4,
+            exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
+        },
+        None,
+    )
+    .unwrap();
+    let rep = out.incremental.unwrap();
+    assert_eq!(rep.direct_refreshes, 1);
+    assert_eq!(rep.subtree_refreshes, 1);
+    assert!(rep.dirs_refreshed >= 2);
+    h.assert_parity();
+    let dump = dump_entries(&h.db.conn, &h.spec.scope_fingerprint).unwrap();
+    assert!(dump.iter().any(|e| e.path.ends_with("a/b/c/new.bin")));
+    assert!(dump.iter().any(|e| e.path.ends_with("a/direct.bin")));
 }

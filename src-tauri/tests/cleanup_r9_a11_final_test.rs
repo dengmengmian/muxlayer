@@ -20,6 +20,32 @@ use muxlayer_cleanup::scope::ScanScope;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
+struct EnvGuard {
+    key: &'static str,
+    old: Option<std::ffi::OsString>,
+}
+
+impl EnvGuard {
+    fn capture(key: &'static str) -> Self {
+        Self {
+            key,
+            old: std::env::var_os(key),
+        }
+    }
+    fn set(&self, value: &std::path::Path) {
+        std::env::set_var(self.key, value);
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.old {
+            Some(v) => std::env::set_var(self.key, v),
+            None => std::env::remove_var(self.key),
+        }
+    }
+}
+
 struct Env {
     _tmp: tempfile::TempDir,
     home: PathBuf,
@@ -344,4 +370,206 @@ fn single_module_commands_reuse_prepared_shared_inventory() {
     assert!(large.loaded && large.total_found >= 3);
     let dupes = dupesj::dupes_view(manager.shared_state(), 0, 50, None).unwrap();
     assert!(dupes.loaded && dupes.total_groups == 1);
+}
+
+/// R9-095: protection/configuration revisions are populated on derived
+/// inventory versions and invalidate reusable derived results immediately,
+/// even before any generation bump.
+#[test]
+fn protection_and_configuration_revisions_invalidate_cached_inventory() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup_fixture();
+    std::env::set_var("HOME", &env.home);
+    let pool = agentgate_lib::storage::db::init_database(&env.data).unwrap();
+    let manager = CleanupManager::new_headless(pool, env.data.clone()).unwrap();
+    let mut settings = manager.shared_state().load_settings().unwrap();
+    settings.large_file_threshold_mb = 1;
+    settings.duplicate_min_size_mb = 1;
+    manager
+        .shared_state()
+        .with_conn(|c| store::save_settings(c, &settings))
+        .unwrap();
+    let _ = start_unified(&manager, &env, true);
+    let status = wait_done(&manager, Duration::from_secs(90));
+    assert_eq!(status.state, "completed", "{:?} {:?}", status.error_code, status.error_message);
+
+    let shared = manager.shared_state();
+    let snap = shared
+        .scan_snapshot
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("shared snapshot installed");
+    let version = snap
+        .inventory_version
+        .clone()
+        .expect("derived snapshot carries an inventory version");
+    assert_ne!(version.protection_revision, 0, "protection revision populated");
+    assert_ne!(version.configuration_revision, 0, "configuration revision populated");
+    let resolved = snap.resolved.clone();
+    let generation = shared.generation();
+    // Baseline is reusable.
+    assert!(agentgate_lib::cleanup::scope_api::reusable_snapshot(
+        shared,
+        &resolved,
+        generation,
+        1024 * 1024,
+    )
+    .is_ok());
+
+    // Mutate a protection rule directly (no generation bump) -> revision
+    // mismatch must invalidate reuse.
+    shared
+        .with_conn(|c| {
+            store::add_protection(c, "path", &env.root.join("big.bin").to_string_lossy(), Some("test"))
+                .map(|_| ())
+        })
+        .unwrap();
+    match agentgate_lib::cleanup::scope_api::reusable_snapshot(
+        shared,
+        &resolved,
+        generation,
+        1024 * 1024,
+    ) {
+        Err("INVENTORY_VERSION_CHANGED") => {}
+        Err(other) => panic!("expected revision invalidation, got error {other}"),
+        Ok(_) => panic!("expected revision invalidation, got a reusable snapshot"),
+    }
+
+    // Restore protections by removing the test rule, then change a threshold
+    // directly (no generation bump): configuration revision must invalidate.
+    let rules = shared.load_rules().unwrap();
+    for rule in rules {
+        if rule.kind == "path" && rule.value.contains("big.bin") {
+            manager.protections_remove(&rule.id).unwrap();
+        }
+    }
+    // protections_remove bumped the generation; re-prepare to get a fresh
+    // snapshot bound to the current generation, then mutate config only.
+    let scope = ScanScope {
+        kind: muxlayer_cleanup::scope::ScanScopeKind::Directories,
+        volumes: Vec::new(),
+        directories: vec![env.home.to_string_lossy().into_owned()],
+        exclusions: vec![env.root.join("excluded-project").to_string_lossy().into_owned()],
+    };
+    let scope_json = serde_json::to_string(&scope).unwrap();
+    let _ = unified::prepare_shared_inventory(
+        &manager,
+        Some(scope_json),
+        None,
+        Some(1024 * 1024),
+    )
+    .unwrap();
+    let snap = shared.scan_snapshot.lock().unwrap().clone().unwrap();
+    let resolved = snap.resolved.clone();
+    let generation = shared.generation();
+    let mut settings = shared.load_settings().unwrap();
+    settings.large_file_threshold_mb = 2;
+    shared
+        .with_conn(|c| store::save_settings(c, &settings))
+        .unwrap();
+    match agentgate_lib::cleanup::scope_api::reusable_snapshot(
+        shared,
+        &resolved,
+        generation,
+        1024 * 1024,
+    ) {
+        Err("INVENTORY_VERSION_CHANGED") => {}
+        Err(other) => panic!("expected configuration revision invalidation, got error {other}"),
+        Ok(_) => panic!("expected configuration revision invalidation, got a reusable snapshot"),
+    }
+}
+
+/// R9-091: an unrelated small file change re-derives Disk only; Large,
+/// Dupes, Developer and Smart are proven unaffected from the bounded
+/// ChangeSet and reuse their caches. A project file change re-runs Developer.
+#[test]
+fn unrelated_file_change_skips_unaffected_modules() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup_fixture();
+    std::env::set_var("HOME", &env.home);
+    // Keep the smart temp root outside the fixture HOME so an unrelated
+    // Documents change is genuinely outside every smart rule root.
+    let isolated_tmp = env.home.parent().unwrap().join("isolated-tmp");
+    fs::create_dir_all(&isolated_tmp).unwrap();
+    let tmpdir_guard = EnvGuard::capture("TMPDIR");
+    tmpdir_guard.set(&isolated_tmp);
+    let pool = agentgate_lib::storage::db::init_database(&env.data).unwrap();
+    let manager = CleanupManager::new_headless(pool, env.data.clone()).unwrap();
+    let scope = ScanScope {
+        kind: muxlayer_cleanup::scope::ScanScopeKind::Directories,
+        volumes: Vec::new(),
+        directories: vec![env.home.to_string_lossy().into_owned()],
+        exclusions: vec![env.root.join("excluded-project").to_string_lossy().into_owned()],
+    };
+    let scope_json = serde_json::to_string(&scope).unwrap();
+    let mut settings = manager.shared_state().load_settings().unwrap();
+    settings.large_file_threshold_mb = 1;
+    settings.duplicate_min_size_mb = 1;
+    settings.scan_scope_json = scope_json.clone();
+    manager
+        .shared_state()
+        .with_conn(|c| store::save_settings(c, &settings))
+        .unwrap();
+    let _ = start_unified(&manager, &env, true);
+    let status = wait_done(&manager, Duration::from_secs(90));
+    assert_eq!(status.state, "completed", "{:?} {:?}", status.error_code, status.error_message);
+    let before_files = diskj::disk_state(manager.shared_state())
+        .unwrap()
+        .meta
+        .map(|m| m.total_files)
+        .unwrap_or(0);
+    // Settle any first-run tool probe events, then establish a clean cache.
+    for _ in 0..4 {
+        let _ = start_unified(&manager, &env, false);
+        let st = wait_done(&manager, Duration::from_secs(30));
+        if st.metrics.modules_skipped_unchanged {
+            break;
+        }
+    }
+    unified::ensure_monitor_started(&manager);
+    // Unrelated small file outside project and smart roots.
+    fs::create_dir_all(env.home.join("Documents")).unwrap();
+    fs::write(env.home.join("Documents/note.txt"), b"hello").unwrap();
+    // Let FSEvents deliver, then explicitly consume any remaining event so
+    // the pending ChangeSet is deterministic regardless of timing.
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = unified::refresh_index_explicit(&manager, Some(scope_json.clone())).unwrap();
+    let _ = start_unified(&manager, &env, false);
+    let status = wait_done(&manager, Duration::from_secs(60));
+    assert_eq!(status.state, "completed", "{:?} {:?}", status.error_code, status.error_message);
+    assert_eq!(status.modules["disk"].state, "done");
+    for m in ["large", "dupes", "dev", "smart"] {
+        assert_eq!(
+            status.modules[m].state, "skipped",
+            "module {m} must be skipped for an unrelated small file: {:?}",
+            status.modules[m]
+        );
+        assert_eq!(
+            status.modules[m].message.as_deref(),
+            Some("unaffected_by_changes"),
+            "module {m}: {:?}",
+            status.modules[m]
+        );
+    }
+    let after_files = diskj::disk_state(manager.shared_state())
+        .unwrap()
+        .meta
+        .map(|m| m.total_files)
+        .unwrap_or(0);
+    assert_eq!(after_files, before_files + 1, "Disk still reflects the new file");
+
+    // Now change a file inside a project: Developer must re-run.
+    fs::write(env.root.join("nodeapp/src/index.js"), vec![9u8; 4096]).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let _ = unified::refresh_index_explicit(&manager, Some(scope_json.clone())).unwrap();
+    let _ = start_unified(&manager, &env, false);
+    let status = wait_done(&manager, Duration::from_secs(60));
+    assert_eq!(status.state, "completed", "{:?} {:?}", status.error_code, status.error_message);
+    assert_ne!(
+        status.modules["dev"].state, "skipped",
+        "project file change must re-run Developer: {:?}",
+        status.modules["dev"]
+    );
+    assert_eq!(status.modules["dev"].state, "done");
 }

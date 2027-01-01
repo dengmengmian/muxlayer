@@ -392,7 +392,7 @@ mod incremental_refresh_closure {
         let out = scan_disk_scope(&roots, &opts, &|| false, &|_| {});
         let snap = out.scan_snapshot.expect("snapshot collected");
         assert!(snap.meta.complete);
-        scope_api::store_shared_snapshot(shared, snap, &resolved, generation);
+        scope_api::store_shared_snapshot(shared, snap, &resolved, generation, None);
     }
 
     #[test]

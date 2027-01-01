@@ -66,8 +66,22 @@ export interface ScanMetrics {
   externalSubprocessCount?: number;
   modulesSkippedUnchanged?: boolean;
   diskDerivedFromIndex?: boolean;
+  firstResultMs?: number | null;
+  moduleMs?: Record<string, number>;
   filesystemAccess?: Record<string, unknown> | null;
   phaseMs?: Record<string, number>;
+  eventsReceived?: number;
+  eventsMerged?: number;
+  eventsCoalesced?: number;
+  eventsIgnoredInternal?: number;
+  eventsIgnoredExcluded?: number;
+  directoriesRefreshed?: number;
+  subtreesRefreshed?: number;
+  entriesRefreshed?: number;
+  scopeReconciliations?: number;
+  fullRebuilds?: number;
+  fallbackReasons?: string[];
+  accountingMode?: string | null;
 }
 
 export interface UnifiedScanStatus {

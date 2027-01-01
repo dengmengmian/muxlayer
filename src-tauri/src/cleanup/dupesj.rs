@@ -34,6 +34,8 @@ pub struct DupesScanCache {
     pub result: DupScanResult,
     pub generation: u64,
     pub options: DupScanOptions,
+    pub protection_revision: u64,
+    pub configuration_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -162,6 +164,8 @@ fn start_dupes_scan_inner(
         max_groups: 2000,
     };
     let generation = shared.generation();
+    let protection_revision = super::unified::current_protection_revision(shared)?;
+    let configuration_revision = super::unified::dupes_configuration_revision(shared)?;
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
     let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
@@ -222,32 +226,37 @@ fn start_dupes_scan_inner(
             });
         };
         let cancel_fn = || cancel.load(Ordering::SeqCst);
-        let mut result = if let Some(snap) = shared_snap.as_ref() {
-            snap.with_snapshot(|s| {
-                scan_duplicates_from_snapshot(
-                    s,
-                    &options_clone,
-                    Some(&shared.home),
-                    &policy,
-                    &cancel_fn,
-                    &progress,
-                )
-            })
-        } else {
-            let mut r = scan_duplicates_resolved_roots(
-                &resolved_clone.roots,
-                min_size_bytes,
-                options_clone.max_groups,
-                Some(&shared.home),
-                &policy,
-                &cancel_fn,
-                &progress,
-            );
-            r.counters.snapshot_reused = false;
-            r.counters.snapshot_reuse_reason = reuse_reason.clone();
-            r.counters.full_rescan_count = 1;
-            r
-        };
+        let mut result = muxlayer_cleanup::access::with_consumer(
+            muxlayer_cleanup::access::ScanConsumer::Duplicates,
+            || {
+                if let Some(snap) = shared_snap.as_ref() {
+                    snap.with_snapshot(|s| {
+                        scan_duplicates_from_snapshot(
+                            s,
+                            &options_clone,
+                            Some(&shared.home),
+                            &policy,
+                            &cancel_fn,
+                            &progress,
+                        )
+                    })
+                } else {
+                    let mut r = scan_duplicates_resolved_roots(
+                        &resolved_clone.roots,
+                        min_size_bytes,
+                        options_clone.max_groups,
+                        Some(&shared.home),
+                        &policy,
+                        &cancel_fn,
+                        &progress,
+                    );
+                    r.counters.snapshot_reused = false;
+                    r.counters.snapshot_reuse_reason = reuse_reason.clone();
+                    r.counters.full_rescan_count = 1;
+                    r
+                }
+            },
+        );
         if let Some(cov) = result.coverage.as_mut() {
             scope_api::coverage_apply_scope(cov, &resolved_clone);
             cov.counters = result.counters.clone();
@@ -260,6 +269,8 @@ fn start_dupes_scan_inner(
             result,
             generation,
             options: options_clone,
+            protection_revision,
+            configuration_revision,
         });
         let job_result = cache_result.result.clone();
         if let Ok(mut r) = cache_clone.slot.result.lock() {
@@ -291,6 +302,65 @@ fn start_dupes_scan_inner(
     let mut job = cache.slot.view_snapshot();
     job.stale = job.generation != 0 && shared.is_stale(job.generation);
     Ok(job)
+}
+
+/// True when the cached duplicate result matches the resolved scope,
+/// threshold and configuration/protection revisions (generation may differ).
+pub fn cache_matches_scope(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    min_size_bytes: u64,
+    protection_revision: u64,
+    configuration_revision: u64,
+) -> bool {
+    let Ok(Some(cache)) = get_cache(shared) else {
+        return false;
+    };
+    if cache.slot.view_snapshot().state != "completed" {
+        return false;
+    }
+    let scope_ok = cache
+        .scope
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.fingerprint == resolved.fingerprint))
+        .unwrap_or(false);
+    if !scope_ok {
+        return false;
+    }
+    cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|r| r.clone())
+        .map(|r| {
+            r.result.state == "completed"
+                && r.options.min_size_bytes == min_size_bytes
+                && r.protection_revision == protection_revision
+                && r.configuration_revision == configuration_revision
+        })
+        .unwrap_or(false)
+}
+
+pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
+    let Ok(Some(cache)) = get_cache(shared) else {
+        return false;
+    };
+    let Ok(mut guard) = cache.slot.result.lock() else {
+        return false;
+    };
+    let Some(old) = guard.as_ref().cloned() else {
+        return false;
+    };
+    let mut inner = (*old).clone();
+    inner.generation = generation;
+    *guard = Some(Arc::new(inner));
+    cache.slot.update_progress(|v| {
+        v.generation = generation;
+        v.stale = false;
+    });
+    true
 }
 
 pub fn dupes_status(shared: &CleanupShared) -> Result<JobView, AppError> {

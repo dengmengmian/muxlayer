@@ -17,7 +17,10 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
-use crate::ecosystem::{analyze_project_assets, analyze_project_assets_with_source, GlobalCacheEnv};
+use crate::ecosystem::{
+    analyze_project_assets, analyze_project_assets_with_source_and_git,
+    node_modules_git_states_for_projects, GlobalCacheEnv, NodeModulesGitState,
+};
 use crate::inventory_source::{InventorySource, ProjectSizeRequest};
 use crate::inventory::{
     walk_inventory_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventoryOptions,
@@ -829,6 +832,7 @@ struct AnalyzeRefs<'a> {
     options: &'a ScanOptions,
     cargo_ver: &'a str,
     cargo_verified: bool,
+    node_git_states: &'a HashMap<PathBuf, NodeModulesGitState>,
 }
 
 struct AnalyzedProject {
@@ -998,7 +1002,7 @@ fn analyze_one(
     let eco_assets = crate::access::with_consumer(
         crate::access::ScanConsumer::Developer,
         || match r.source {
-            Some(source) => analyze_project_assets_with_source(
+            Some(source) => analyze_project_assets_with_source_and_git(
                 source,
                 &project.id,
                 &project.name,
@@ -1011,6 +1015,7 @@ fn analyze_one(
                 r.options.keep_days,
                 r.options.now_ms,
                 Some(cancel),
+                r.node_git_states.get(&seed.dir).copied(),
             ),
             None => analyze_project_assets(
                 &project.id,
@@ -1472,6 +1477,10 @@ pub fn scan_with_source(
         for (i, (_dir, manifest)) in rust_targets.iter().enumerate() {
             let is_workspace_root = fs::read_to_string(manifest)
                 .map(|text| {
+                    crate::access::record_manifest_read(
+                        crate::access::ScanConsumer::Developer,
+                        text.len() as u64,
+                    );
                     text.lines()
                         .any(|line| line.trim_start().starts_with("[workspace"))
                 })
@@ -1505,7 +1514,10 @@ pub fn scan_with_source(
                         }
                         let i = indices_ref[pos];
                         let (dir, manifest) = &targets_ref[i];
-                        let base = probe_project_cancellable(dir, manifest, Some(cancel));
+                        let base = crate::access::with_consumer(
+                            crate::access::ScanConsumer::Developer,
+                            || probe_project_cancellable(dir, manifest, Some(cancel)),
+                        );
                         if tx.send((i, base)).is_err() {
                             break;
                         }
@@ -1731,12 +1743,15 @@ pub fn scan_with_source(
                     if idx >= seeds_ref.len() {
                         break;
                     }
-                    let result = size_project(
-                        &seeds_ref[idx],
-                        policy_ref,
-                        cancel,
-                        entries_ref,
-                        inner_workers,
+                    let result = crate::access::with_consumer(
+                        crate::access::ScanConsumer::Developer,
+                        || size_project(
+                            &seeds_ref[idx],
+                            policy_ref,
+                            cancel,
+                            entries_ref,
+                            inner_workers,
+                        ),
                     );
                     if tx.send((idx, result)).is_err() {
                         break;
@@ -1899,6 +1914,27 @@ pub fn scan_with_source(
             *build_counts.entry(display_path(b)).or_default() += 1;
         }
     }
+    // Batch node_modules Git tracking checks: one `git ls-files` per
+    // repository instead of one subprocess per Node project (R9-092).
+    let node_git_states: HashMap<PathBuf, NodeModulesGitState> = if let Some(src) = source {
+        let dirs: Vec<PathBuf> = seeds
+            .iter()
+            .filter(|seed| {
+                let facts = src.summary(&seed.dir.join("node_modules"));
+                facts.kind == "dir" && facts.error.as_deref() != Some("symlink")
+            })
+            .map(|seed| seed.dir.clone())
+            .collect();
+        if dirs.is_empty() {
+            HashMap::new()
+        } else {
+            crate::access::with_consumer(crate::access::ScanConsumer::Developer, || {
+                node_modules_git_states_for_projects(&dirs, Some(cancel))
+            })
+        }
+    } else {
+        HashMap::new()
+    };
     let refs = AnalyzeRefs {
         source,
         seeds: &seeds,
@@ -1911,6 +1947,7 @@ pub fn scan_with_source(
         options,
         cargo_ver: &cargo_ver,
         cargo_verified,
+        node_git_states: &node_git_states,
     };
     let mut analyzed: Vec<Option<AnalyzedProject>> = (0..seeds.len()).map(|_| None).collect();
     if !seeds.is_empty() {
@@ -1930,7 +1967,10 @@ pub fn scan_with_source(
                     if idx >= refs_ref.seeds.len() {
                         break;
                     }
-                    let result = analyze_one(idx, refs_ref, cancel);
+                    let result = crate::access::with_consumer(
+                        crate::access::ScanConsumer::Developer,
+                        || analyze_one(idx, refs_ref, cancel),
+                    );
                     if tx.send(result).is_err() {
                         break;
                     }

@@ -221,6 +221,8 @@ struct ActiveScan {
 struct CurrentScan {
     snapshot: Arc<ScanSnapshot>,
     stale: bool,
+    protection_revision: u64,
+    configuration_revision: u64,
 }
 
 /// Resolved configuration for one development scan. Whole-disk default scans
@@ -494,6 +496,8 @@ impl CleanupManager {
         st.current = Some(CurrentScan {
             snapshot: Arc::new(snapshot),
             stale: !valid,
+            protection_revision: 0,
+            configuration_revision: 0,
         });
         st.status = Some(status);
     }
@@ -805,6 +809,8 @@ impl CleanupManager {
         }
         let old_scope = settings.smart_scope_json.clone();
         let old_extras = settings.app_extra_dirs.clone();
+        let old_large_mb = settings.large_file_threshold_mb;
+        let old_dupes_mb = settings.duplicate_min_size_mb;
         if let Some(v) = input.large_file_threshold_mb {
             if !(1..=102400).contains(&v) {
                 return Err(AppError::new(
@@ -874,14 +880,22 @@ impl CleanupManager {
             let conn = self.conn()?;
             store::save_settings(&conn, &settings)?;
         }
-        if settings.keep_days != old_keep_days
+        let dev_affected = settings.keep_days != old_keep_days;
+        if dev_affected
             || settings.smart_scope_json != old_scope
             || settings.app_extra_dirs != old_extras
+            || settings.large_file_threshold_mb != old_large_mb
+            || settings.duplicate_min_size_mb != old_dupes_mb
         {
             if let Ok(mut st) = self.lock() {
                 st.config_epoch = st.config_epoch.wrapping_add(1);
-                if let Some(cur) = st.current.as_mut() {
-                    cur.stale = true;
+                // Only settings that affect Developer results mark the dev
+                // snapshot stale; threshold/smart-scope changes invalidate
+                // only their own module (R9-095).
+                if dev_affected {
+                    if let Some(cur) = st.current.as_mut() {
+                        cur.stale = true;
+                    }
                 }
             }
             self.shared.bump_generation();
@@ -1215,9 +1229,18 @@ impl CleanupManager {
         if fps.is_empty() {
             return Ok(None);
         }
-        IndexInventorySource::new(conn, &fps)
-            .map(Some)
-            .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+        let protection_revision =
+            super::unified::current_protection_revision(&self.shared)?;
+        let configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared)?;
+        IndexInventorySource::new_with_revisions(
+            conn,
+            &fps,
+            protection_revision,
+            configuration_revision,
+        )
+        .map(Some)
+        .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1233,6 +1256,10 @@ impl CleanupManager {
         config_epoch: u64,
     ) {
         let started = Instant::now();
+        let scan_protection_revision =
+            super::unified::current_protection_revision(&self.shared).unwrap_or(0);
+        let scan_configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared).unwrap_or(0);
         let roots: Vec<PathBuf> = plan.roots.clone();
         let raw_env = self.raw_env();
         let cancel_flag_env = cancel.clone();
@@ -1329,7 +1356,14 @@ impl CleanupManager {
         let finished_ms = now_ms();
         let version_changed = inventory_version
             .as_ref()
-            .map(|v| !super::unified::verify_inventory_version_for(&self.shared, v))
+            .map(|v| {
+                !super::unified::verify_inventory_version_for_module(
+                    &self.shared,
+                    v,
+                    scan_protection_revision,
+                    scan_configuration_revision,
+                )
+            })
             .unwrap_or(false);
 
         let (state, snapshot, error_message) = if let Some(err) = source_error {
@@ -1439,6 +1473,8 @@ impl CleanupManager {
                         st.current = Some(CurrentScan {
                             snapshot,
                             stale: config_stale,
+                            protection_revision: scan_protection_revision,
+                            configuration_revision: scan_configuration_revision,
                         });
                     }
                 }
@@ -1535,6 +1571,141 @@ impl CleanupManager {
         snap_roots.sort();
         want_roots.sort();
         snap_roots == want_roots
+    }
+
+    /// True when the cached dev result matches the current configuration and
+    /// protection revisions and resolved scope (generation may have advanced
+    /// for unrelated file changes).
+    pub fn dev_cache_matches_scope(
+        &self,
+        resolved: &muxlayer_cleanup::scope::ResolvedScope,
+        protection_revision: u64,
+        configuration_revision: u64,
+    ) -> bool {
+        if !self.dev_scan_reusable_for(resolved) {
+            return false;
+        }
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        st.current
+            .as_ref()
+            .map(|c| {
+                !c.stale
+                    && c.protection_revision == protection_revision
+                    && c.configuration_revision == configuration_revision
+            })
+            .unwrap_or(false)
+    }
+
+    /// True when any changed path could affect developer project discovery,
+    /// project sizing, assets, candidates or Git/worktree analysis. Used to
+    /// skip the developer module for unrelated file changes (R9-091).
+    pub fn dev_changes_affect(
+        &self,
+        changes: &muxlayer_index::incremental::ChangeSet,
+    ) -> bool {
+        if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+            return true;
+        }
+        let st = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => return true,
+        };
+        let Some(current) = st.current.as_ref() else {
+            return true;
+        };
+        let snapshot = &current.snapshot;
+        let project_roots: Vec<PathBuf> = snapshot
+            .projects
+            .iter()
+            .map(|p| PathBuf::from(&p.path))
+            .collect();
+        let worktree_roots: Vec<PathBuf> = snapshot
+            .worktrees
+            .iter()
+            .map(|w| PathBuf::from(&w.path))
+            .collect();
+        let global_roots: Vec<PathBuf> = snapshot
+            .global_caches
+            .iter()
+            .map(|g| PathBuf::from(&g.path))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        let marker_names = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "package.json",
+            "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            "yarn.lock",
+            "pyproject.toml",
+            "requirements.txt",
+            "Pipfile",
+            "poetry.lock",
+            "Package.swift",
+            "go.mod",
+            "go.sum",
+            ".git",
+            ".gitmodules",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+        ];
+        let entries = changes
+            .added_entries
+            .iter()
+            .chain(changes.removed_entries.iter())
+            .chain(changes.updated_entries.iter());
+        for entry in entries {
+            let path = PathBuf::from(&entry.path);
+            if entry.kind != "file" {
+                // A newly created directory is covered by its added marker /
+                // source file entries. A directory metadata update matters
+                // only inside a known project/worktree/global-cache root;
+                // unrelated directory mtime churn (Library/system caches)
+                // must not re-run Developer analysis.
+                if entry.kind == "dir" && entry.change == "added" {
+                    continue;
+                }
+                if entry.kind == "dir" && entry.change == "updated" {
+                    let inside = project_roots
+                        .iter()
+                        .chain(worktree_roots.iter())
+                        .chain(global_roots.iter())
+                        .any(|root| {
+                            !root.as_os_str().is_empty()
+                                && (path == *root || path.starts_with(root))
+                        });
+                    if !inside {
+                        continue;
+                    }
+                    return true;
+                }
+                return true;
+            }
+            if path
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy() == ".git")
+            {
+                return true;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if marker_names.iter().any(|m| name.eq_ignore_ascii_case(m)) {
+                    return true;
+                }
+            }
+            if project_roots
+                .iter()
+                .chain(worktree_roots.iter())
+                .chain(global_roots.iter())
+                .any(|root| !root.as_os_str().is_empty() && (path == *root || path.starts_with(root)))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn scan_result_json(&self) -> Result<String, AppError> {
@@ -2525,9 +2696,15 @@ impl CleanupManager {
                 ));
             }
             st.generation = merged.generation;
+            let refresh_protection_revision =
+                super::unified::current_protection_revision(&self.shared).unwrap_or(0);
+            let refresh_configuration_revision =
+                super::unified::dev_configuration_revision(&self.shared).unwrap_or(0);
             st.current = Some(CurrentScan {
                 snapshot: Arc::new(merged.clone()),
                 stale: false,
+                protection_revision: refresh_protection_revision,
+                configuration_revision: refresh_configuration_revision,
             });
             let now = merged.refreshed_at_ms.unwrap_or_else(now_ms);
             let refresh_elapsed = merged.refresh_duration_ms.unwrap_or(0);

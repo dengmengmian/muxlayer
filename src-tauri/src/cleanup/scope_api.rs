@@ -302,9 +302,13 @@ pub fn scope_set(
             .and_then(|g| g.as_ref().map(|s| s.resolved.fingerprint.clone()));
         settings.scan_scope_json = serialized;
         shared.with_conn(|c| super::store::save_settings(c, &settings))?;
-        shared.clear_scan_snapshot();
-        if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
-            shared.bump_generation();
+        {
+            let publication = shared.publication_guard();
+            shared.clear_scan_snapshot();
+            if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
+                shared.bump_generation_locked();
+            }
+            drop(publication);
         }
         manager.mark_dev_stale();
     }
@@ -542,8 +546,9 @@ fn incremental_refresh_scope_inner(
         }
     };
     // CAS against the exact snapshot we planned from: a concurrent scope
-    // change/full scan must not be overwritten by stale results. The mutex is
-    // only held for the in-memory commit itself.
+    // change/full scan must not be overwritten by stale results. Lock order is
+    // publication -> scan_snapshot, matching the unified publisher (R9-094).
+    let publication = shared.publication_guard();
     let mut g = shared
         .scan_snapshot
         .lock()
@@ -567,7 +572,7 @@ fn incremental_refresh_scope_inner(
         drop(g);
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已过期，请重新扫描"));
     }
-    let new_generation = shared.bump_generation();
+    let new_generation = shared.bump_generation_locked();
     let stats = apply_incremental_refresh(&mut guard, plan);
     guard.meta.generation = new_generation;
     let meta = guard.meta.clone();
@@ -579,6 +584,7 @@ fn incremental_refresh_scope_inner(
         inventory_version: None,
     }));
     drop(g);
+    drop(publication);
     // Keep the disk page's coverage snapshot-in-sync with the refreshed
     // shared snapshot (recorded-file aggregates and baseline-total basis).
     // The navigation tree and baseline traversal totals stay unchanged.

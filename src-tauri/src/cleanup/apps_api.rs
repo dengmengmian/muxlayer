@@ -102,6 +102,21 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         apps_dir: None,
         system_dir: None,
     });
+    // Previous snapshot is read before refreshing optional Spotlight
+    // metadata so a refresh within the TTL can reuse last-used values instead
+    // of spawning `mdls` once per application on every scan.
+    let previous = snapshot(shared).ok().flatten();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let reuse_last_used: HashMap<PathBuf, Option<i64>> = previous
+        .as_ref()
+        .filter(|p| now_ms.saturating_sub(p.scanned_at_ms) < 3_600_000)
+        .map(|p| {
+            p.apps
+                .iter()
+                .map(|a| (PathBuf::from(&a.path), a.last_used_ms))
+                .collect()
+        })
+        .unwrap_or_default();
     // Optional last-used metadata (Spotlight mdls); failures stay unknown.
     let non_system: Vec<usize> = discovery
         .apps
@@ -110,8 +125,17 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         .filter(|(_, a)| !a.is_system)
         .map(|(i, _)| i)
         .collect();
-    if !non_system.is_empty() {
-        let paths: Vec<PathBuf> = non_system
+    let mut probe_indices: Vec<usize> = Vec::new();
+    for &idx in &non_system {
+        let path = PathBuf::from(&discovery.apps[idx].path);
+        if let Some(cached) = reuse_last_used.get(&path) {
+            discovery.apps[idx].last_used_ms = *cached;
+        } else {
+            probe_indices.push(idx);
+        }
+    }
+    if !probe_indices.is_empty() {
+        let paths: Vec<PathBuf> = probe_indices
             .iter()
             .map(|i| PathBuf::from(&discovery.apps[*i].path))
             .collect();
@@ -134,13 +158,12 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
             }
             out
         });
-        for (idx, t) in non_system.iter().zip(times) {
+        for (idx, t) in probe_indices.iter().zip(times) {
             discovery.apps[*idx].last_used_ms = t;
         }
     }
     let (group_claims, claims_complete) = collect_group_claims(&shared.home, &discovery.apps);
     let mut generation = shared.generation();
-    let previous = snapshot(shared).ok().flatten();
     if let Some(prev) = previous.as_ref() {
         let sig = |apps: &[AppInfo]| {
             let mut v: Vec<String> = apps
@@ -191,6 +214,32 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         generation,
         loaded: true,
     })
+}
+
+/// Stable hash of the installed application set (path + bundle id). Used by
+/// smart-cache configuration revisions so an app install/uninstall invalidates
+/// leftover/cache rules without invalidating unrelated modules.
+pub fn apps_signature(shared: &CleanupShared) -> u64 {
+    let snap = snapshot(shared).ok().flatten();
+    let Some(snap) = snap else {
+        return 0;
+    };
+    let mut items: Vec<String> = snap
+        .apps
+        .iter()
+        .map(|a| format!("{}|{}", a.path, a.bundle_id.as_deref().unwrap_or("")))
+        .collect();
+    items.sort();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for item in items {
+        for b in item.as_bytes() {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h.max(1)
 }
 
 pub fn apps_view(shared: &CleanupShared) -> Result<AppsView, AppError> {

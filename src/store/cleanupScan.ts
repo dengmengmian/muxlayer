@@ -189,7 +189,13 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
           void useCleanupR3.getState().loadOverview().catch(() => {});
         }
         for (const [name, mod] of Object.entries(status.modules ?? {})) {
-          if (mod.state === "done" && !refreshedModules.has(name)) {
+          // "skipped" (unchanged / unaffected_by_changes) still carries a
+          // valid cache whose generation was rebased; refresh its view too so
+          // stale flags clear without waiting for the final refresh.
+          if (
+            (mod.state === "done" || mod.state === "skipped") &&
+            !refreshedModules.has(name)
+          ) {
             refreshedModules.add(name);
             void refreshModuleView(name).catch(() => {});
           }

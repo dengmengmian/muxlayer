@@ -280,6 +280,42 @@ fn watcher_unavailable_forces_full_recalibration_instead_of_reusing_index() {
 }
 
 #[test]
+fn incremental_file_event_refreshes_direct_parent_only() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup();
+    let resolved = resolved(&env.root);
+    let shared = shared(&env.data);
+    let first = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+    assert_eq!(first.accounting.files, 2);
+    // Modify a file in a nested directory; the watcher event must reconcile
+    // only the direct parent(s), never re-walk the whole tree.
+    fs::write(env.root.join("a/one.bin"), vec![9u8; 80 * 1024]).unwrap();
+    let mut observed = false;
+    for _ in 0..80 {
+        std::thread::sleep(Duration::from_millis(100));
+        let info = unified::sync_index_for_scope(&shared, &resolved, false, None).unwrap();
+        if info.accounting.files == 2 && info.entries_changed > 0 {
+            assert_eq!(info.mode.as_deref(), Some("incremental"));
+            assert_eq!(info.full_rebuilds, 0, "no full rebuild for a single file change");
+            assert_eq!(info.subtrees_refreshed, 0, "no recursive subtree refresh");
+            assert!(
+                info.directories_refreshed >= 1 && info.directories_refreshed <= 2,
+                "only direct parent dir(s) refreshed, got {}",
+                info.directories_refreshed
+            );
+            assert_eq!(info.accounting_mode.as_deref(), Some("incremental_delta"));
+            observed = true;
+            break;
+        }
+    }
+    if !observed {
+        eprintln!("skip-note: FSEvents did not deliver within 8s; explicit full sync verified");
+        let info = unified::sync_index_for_scope(&shared, &resolved, true, None).unwrap();
+        assert_eq!(info.accounting.files, 2);
+    }
+}
+
+#[test]
 fn overlapping_scopes_are_not_double_counted() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let env = setup();

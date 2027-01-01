@@ -208,6 +208,10 @@ pub struct CleanupShared {
     pub quarantine_root: PathBuf,
     pub extra_protected: Vec<PathBuf>,
     pub op_generation: AtomicU64,
+    /// Serializes result publication (verify + generation bump + install) and
+    /// generation-invalidating mutations. Never held across filesystem scans,
+    /// SQLite queries or external subprocesses (R9-094).
+    publication_lock: Mutex<()>,
     pub op_running: AtomicBool,
     pub op_cancel: Mutex<Option<Arc<AtomicBool>>>,
     /// True when startup recovery (interrupted history / quarantine
@@ -233,6 +237,10 @@ pub struct CleanupShared {
     /// Guard so the background event monitor thread is spawned once.
     pub index_monitor_started: AtomicBool,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
+    /// File-index changes observed since the last completed business
+    /// publication (background watcher + explicit sync). Used to skip modules
+    /// whose inputs were provably unaffected (R9-091).
+    pending_changes: Mutex<muxlayer_index::incremental::ChangeSet>,
 }
 
 impl CleanupShared {
@@ -248,6 +256,7 @@ impl CleanupShared {
             quarantine_root,
             extra_protected,
             op_generation: AtomicU64::new(0),
+            publication_lock: Mutex::new(()),
             op_running: AtomicBool::new(false),
             op_cancel: Mutex::new(None),
             recovery_pending: AtomicBool::new(false),
@@ -265,6 +274,7 @@ impl CleanupShared {
             unified: Mutex::new(None),
             index_monitor_started: AtomicBool::new(false),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
+            pending_changes: Mutex::new(muxlayer_index::incremental::ChangeSet::default()),
         }
     }
 
@@ -313,12 +323,105 @@ impl CleanupShared {
         self.op_generation.load(Ordering::SeqCst)
     }
 
-    pub fn bump_generation(&self) -> u64 {
+    /// Acquire the publication critical section. Holders must only perform
+    /// in-memory validation/install and generation bookkeeping; never I/O.
+    pub fn publication_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.publication_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Bump the generation without acquiring the publication lock. Callers
+    /// must already hold `publication_guard()`.
+    pub fn bump_generation_locked(&self) -> u64 {
         self.op_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn bump_generation(&self) -> u64 {
+        let _guard = self.publication_guard();
+        self.bump_generation_locked()
     }
 
     pub fn is_stale(&self, generation: u64) -> bool {
         generation != self.generation()
+    }
+
+    /// Merge newly observed index changes into the pending business-change
+    /// set. Keeps a bounded copy; overflow marks the set truncated so
+    /// consumers fall back to full re-derivation.
+    pub fn merge_pending_changes(&self, changes: &muxlayer_index::incremental::ChangeSet) {
+        if changes.is_empty() && !changes.truncated {
+            return;
+        }
+        let Ok(mut pending) = self.pending_changes.lock() else {
+            return;
+        };
+        pending.truncated |= changes.truncated;
+        pending.previous_generation = pending
+            .previous_generation
+            .min(if changes.previous_generation > 0 {
+                changes.previous_generation
+            } else {
+                pending.previous_generation
+            });
+        pending.new_generation = pending.new_generation.max(changes.new_generation);
+        pending.event_cursor = pending.event_cursor.max(changes.event_cursor);
+        const LIMIT: usize = 8192;
+        let mut truncated = pending.truncated;
+        let mut push_entries = |dst: &mut Vec<muxlayer_index::incremental::ChangeEntry>,
+                                src: &[muxlayer_index::incremental::ChangeEntry]| {
+            for e in src {
+                if dst.len() >= LIMIT {
+                    truncated = true;
+                    break;
+                }
+                dst.push(e.clone());
+            }
+        };
+        push_entries(&mut pending.added_entries, &changes.added_entries);
+        push_entries(&mut pending.removed_entries, &changes.removed_entries);
+        push_entries(&mut pending.updated_entries, &changes.updated_entries);
+        pending.truncated = truncated;
+        for d in &changes.changed_directories {
+            if pending.changed_directories.len() >= LIMIT {
+                pending.truncated = true;
+                break;
+            }
+            if !pending.changed_directories.contains(d) {
+                pending.changed_directories.push(d.clone());
+            }
+        }
+        for id in &changes.changed_file_identities {
+            if pending.changed_file_identities.len() >= LIMIT {
+                pending.truncated = true;
+                break;
+            }
+            if !pending.changed_file_identities.contains(id) {
+                pending.changed_file_identities.push(id.clone());
+            }
+        }
+        for p in &changes.invalidated_subtrees {
+            if pending.invalidated_subtrees.len() >= LIMIT {
+                pending.truncated = true;
+                break;
+            }
+            if !pending.invalidated_subtrees.contains(p) {
+                pending.invalidated_subtrees.push(p.clone());
+            }
+        }
+    }
+
+    pub fn pending_changes_snapshot(&self) -> muxlayer_index::incremental::ChangeSet {
+        self.pending_changes
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_pending_changes(&self) {
+        if let Ok(mut pending) = self.pending_changes.lock() {
+            *pending = muxlayer_index::incremental::ChangeSet::default();
+        }
     }
 
     /// Ensure the quarantine root exists as a real 0700 directory inside the

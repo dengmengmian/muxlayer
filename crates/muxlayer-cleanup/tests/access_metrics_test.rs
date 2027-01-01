@@ -13,8 +13,11 @@ impl InventorySink for NoopSink {
     fn merge(&mut self, _other: Self) {}
 }
 
+static ACCESS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn cross_module_access_metrics_track_sessions_and_reenumeration() {
+    let _guard = ACCESS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap().join("root");
     fs::create_dir_all(root.join("a/b")).unwrap();
@@ -61,5 +64,31 @@ fn cross_module_access_metrics_track_sessions_and_reenumeration() {
     assert_eq!(second.directory_enumeration_sessions, 1);
     assert_eq!(second.unique_directory_objects, 1);
 
+    access::set_diagnostic(false);
+}
+
+#[test]
+fn content_reads_samples_and_hashes_are_counted_per_consumer() {
+    let _guard = ACCESS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("data.bin");
+    let data = vec![7u8; 64 * 1024];
+    fs::write(&file, &data).unwrap();
+    access::set_diagnostic(true);
+    access::reset();
+    let fp = muxlayer_cleanup::dupes::quick_fingerprint(&file).unwrap();
+    assert_eq!(fp.len(), 64);
+    let (hash, _identity) =
+        muxlayer_cleanup::dupes::hash_file_verified(&file, &|| false).unwrap();
+    assert_eq!(hash.len(), 64);
+    let snap = access::snapshot();
+    assert_eq!(snap.content_sample_reads, 1);
+    assert_eq!(snap.file_content_reads, 0);
+    assert_eq!(snap.full_content_hashes, 1);
+    assert_eq!(snap.content_hashes, 1);
+    assert_eq!(snap.bytes_hashed, 64 * 1024);
+    assert!(snap.bytes_read >= 64 * 1024);
+    assert_eq!(snap.consumer_content_hashes.get("dupes").copied(), Some(1));
+    assert_eq!(snap.consumer_content_reads.get("dupes").copied(), Some(1));
     access::set_diagnostic(false);
 }

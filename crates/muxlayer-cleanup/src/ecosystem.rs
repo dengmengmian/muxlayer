@@ -499,6 +499,10 @@ fn valid_go_build_cache(path: &Path, home: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = fs::read(&readme).ok()?;
+    crate::access::record_manifest_read(
+        crate::access::current_consumer(),
+        text.len() as u64,
+    );
     if !text.starts_with(b"This directory holds cached build artifacts from the Go build system.") {
         return None;
     }
@@ -851,6 +855,112 @@ pub(crate) fn node_modules_git_state(
     }
 }
 
+/// Batch `node_modules` Git tracking checks for many projects: one
+/// `git ls-files` per repository instead of one subprocess per project.
+/// Results are keyed by the exact project directory. Any repository-level
+/// error marks all its projects Unknown (conservative protection).
+pub(crate) fn node_modules_git_states_for_projects(
+    project_dirs: &[PathBuf],
+    cancel: Option<&dyn Fn() -> bool>,
+) -> HashMap<PathBuf, NodeModulesGitState> {
+    use std::collections::BTreeMap;
+    let mut out: HashMap<PathBuf, NodeModulesGitState> = HashMap::new();
+    let mut groups: BTreeMap<PathBuf, Vec<(PathBuf, String)>> = BTreeMap::new();
+    for project_dir in project_dirs {
+        if cancel.map(|f| f()).unwrap_or(false) {
+            out.insert(project_dir.clone(), NodeModulesGitState::Unknown);
+            continue;
+        }
+        // Same repository resolution as node_modules_git_state: nearest
+        // ancestor containing `.git` (directory, file or symlink).
+        let mut cur = Some(project_dir.as_path());
+        let mut repo_root: Option<PathBuf> = None;
+        while let Some(p) = cur {
+            match fs::symlink_metadata(p.join(".git")) {
+                Ok(_) => {
+                    repo_root = Some(p.to_path_buf());
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    cur = p.parent();
+                }
+                Err(_) => {
+                    out.insert(project_dir.clone(), NodeModulesGitState::Unknown);
+                    break;
+                }
+            }
+        }
+        let Some(repo_root) = repo_root else {
+            out.entry(project_dir.clone())
+                .or_insert(NodeModulesGitState::NotRepo);
+            continue;
+        };
+        let rel = project_dir
+            .strip_prefix(&repo_root)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        groups
+            .entry(repo_root)
+            .or_default()
+            .push((project_dir.clone(), rel));
+    }
+    for (repo_root, projects) in groups {
+        if cancel.map(|f| f()).unwrap_or(false) {
+            for (p, _) in projects {
+                out.insert(p, NodeModulesGitState::Unknown);
+            }
+            continue;
+        }
+        let mut args: Vec<String> = vec!["ls-files".into(), "-z".into(), "--".into()];
+        for (_, rel) in &projects {
+            let pathspec = if rel.is_empty() {
+                ":(literal)node_modules".to_string()
+            } else {
+                format!(":(top,literal){rel}/node_modules")
+            };
+            args.push(pathspec);
+        }
+        let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        let out_cmd = crate::worktree::run_git_command(
+            &arg_refs,
+            Some(&repo_root),
+            crate::worktree::GIT_TIMEOUT_MS_PUB,
+            cancel,
+        );
+        if !out_cmd.ok() {
+            for (p, _) in projects {
+                out.insert(p, NodeModulesGitState::Unknown);
+            }
+            continue;
+        }
+        let tracked: Vec<String> = out_cmd
+            .stdout
+            .split(|b| *b == 0)
+            .filter(|part| !part.is_empty())
+            .map(|part| String::from_utf8_lossy(part).to_string())
+            .collect();
+        for (project_dir, rel) in projects {
+            let prefix = if rel.is_empty() {
+                "node_modules/".to_string()
+            } else {
+                format!("{rel}/node_modules/")
+            };
+            let is_tracked = tracked
+                .iter()
+                .any(|entry| entry == prefix.trim_end_matches('/') || entry.starts_with(&prefix));
+            out.insert(
+                project_dir,
+                if is_tracked {
+                    NodeModulesGitState::Tracked
+                } else {
+                    NodeModulesGitState::Untracked
+                },
+            );
+        }
+    }
+    out
+}
+
 fn has_any_file(source: &dyn InventorySource, dir: &Path, names: &[&str]) -> bool {
     names.iter().any(|n| source.summary(&dir.join(n)).kind == "file")
 }
@@ -861,6 +971,10 @@ fn read_small_text(path: &Path, max: usize) -> Option<String> {
         return None;
     }
     let bytes = fs::read(path).ok()?;
+    crate::access::record_manifest_read(
+        crate::access::current_consumer(),
+        bytes.len() as u64,
+    );
     Some(String::from_utf8_lossy(&bytes).to_string())
 }
 
@@ -982,6 +1096,39 @@ pub fn analyze_project_assets_with_source(
     now_ms: i64,
     cancel: Option<&dyn Fn() -> bool>,
 ) -> Vec<AssetCandidate> {
+    analyze_project_assets_with_source_and_git(
+        source,
+        project_id,
+        project_name,
+        project_dir,
+        project_root,
+        kinds,
+        nested_projects,
+        policy,
+        authorized_roots,
+        keep_days,
+        now_ms,
+        cancel,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_project_assets_with_source_and_git(
+    source: &dyn InventorySource,
+    project_id: &str,
+    project_name: &str,
+    project_dir: &Path,
+    project_root: &Path,
+    kinds: &[ProjectKind],
+    nested_projects: &[PathBuf],
+    policy: &ProtectionPolicy,
+    authorized_roots: &[PathBuf],
+    keep_days: u32,
+    now_ms: i64,
+    cancel: Option<&dyn Fn() -> bool>,
+    node_modules_git_override: Option<NodeModulesGitState>,
+) -> Vec<AssetCandidate> {
     let mut out = Vec::new();
     let root_str = display_path(project_root);
     let mut push = |c: AssetCandidate| {
@@ -1014,7 +1161,9 @@ pub fn analyze_project_assets_with_source(
             if source.summary(&project_dir.join("package.json")).kind.is_empty() {
                 extra.push("未发现 package.json，无法确认依赖归属".to_string());
             }
-            match node_modules_git_state(project_dir, cancel) {
+            let git_state = node_modules_git_override
+                .unwrap_or_else(|| node_modules_git_state(project_dir, cancel));
+            match git_state {
                 NodeModulesGitState::Tracked => extra.push(
                     "node_modules 包含 Git 跟踪文件，不能按可重建依赖清理".to_string(),
                 ),

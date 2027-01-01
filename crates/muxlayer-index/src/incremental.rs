@@ -21,10 +21,53 @@ use muxlayer_cleanup::inventory::{
 use crate::db::IndexDb;
 use crate::names::{decode_name, encode_name, encode_path};
 use crate::query::{load_scope, path_for_dir, resolve_dir_path};
+use crate::watcher::RefreshIntent;
 use crate::writer::{
     compute_accounting_for_scope, now_ms, volume_id_for, CursorUpdate, SCANNER_VERSION,
 };
 use crate::{IndexError, Result};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeEntry {
+    pub path: String,
+    /// file | dir | symlink | other
+    pub kind: String,
+    /// added | updated | removed
+    pub change: String,
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
+    pub old_allocated: Option<u64>,
+    pub new_allocated: Option<u64>,
+    pub identity: Option<String>,
+}
+
+/// Bounded description of what an incremental refresh changed. Consumers use
+/// it to invalidate only affected business results; `truncated` forces a
+/// conservative full re-derivation instead of guessing.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSet {
+    pub added_entries: Vec<ChangeEntry>,
+    pub removed_entries: Vec<ChangeEntry>,
+    pub updated_entries: Vec<ChangeEntry>,
+    pub changed_directories: Vec<PathBuf>,
+    pub changed_file_identities: Vec<String>,
+    pub invalidated_subtrees: Vec<PathBuf>,
+    pub truncated: bool,
+    pub previous_generation: i64,
+    pub new_generation: i64,
+    pub event_cursor: Option<i64>,
+}
+
+impl ChangeSet {
+    pub fn is_empty(&self) -> bool {
+        self.added_entries.is_empty()
+            && self.removed_entries.is_empty()
+            && self.updated_entries.is_empty()
+            && self.invalidated_subtrees.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +79,25 @@ pub struct IncrementalReport {
     pub entries_updated: u64,
     pub entries_removed: u64,
     pub unreadable_dirs: u64,
+    /// Directories refreshed with a direct-children diff.
+    #[serde(default)]
+    pub direct_refreshes: u64,
+    /// Directories refreshed with a recursive subtree walk.
+    #[serde(default)]
+    pub subtree_refreshes: u64,
+    /// File/symlink entries observed in refreshed directories (including
+    /// unchanged entries). Diagnostic for "did we really avoid the tree?".
+    #[serde(default)]
+    pub entries_observed: u64,
+    /// Full-scope reconciliations requested by the event source.
+    #[serde(default)]
+    pub scope_reconciliations: u64,
+    /// How the scope accounting summary was obtained:
+    /// `reused` (no change), `incremental_delta`, or `full_recompute`.
+    #[serde(default)]
+    pub accounting_mode: String,
+    #[serde(default)]
+    pub changes: ChangeSet,
     pub elapsed_ms: u64,
     /// True when the index cannot guarantee consistency from events alone and
     /// the caller must run a full rebuild (e.g. volume changed, permission
@@ -49,9 +111,10 @@ pub struct IncrementalReport {
 pub struct DirtyDir {
     pub path: PathBuf,
     pub reason: String,
-    /// True when the whole subtree below this directory must be re-walked
-    /// (e.g. FSEvents MustScanSubDirs / USN journal wrap range).
-    pub recursive: bool,
+    /// Refresh scope for this hint. Legacy `DirtyDir::new` requests a direct
+    /// children refresh; `DirtyDir::recursive` requests a subtree refresh.
+    #[serde(default)]
+    pub intent: RefreshIntent,
 }
 
 impl DirtyDir {
@@ -59,15 +122,54 @@ impl DirtyDir {
         Self {
             path,
             reason: reason.to_string(),
-            recursive: false,
+            intent: RefreshIntent::RefreshDirectChildren,
+        }
+    }
+
+    pub fn with_intent(path: PathBuf, reason: &str, intent: RefreshIntent) -> Self {
+        Self {
+            path,
+            reason: reason.to_string(),
+            intent,
         }
     }
 
     pub fn recursive(path: PathBuf, reason: &str) -> Self {
-        Self {
-            path,
-            reason: reason.to_string(),
-            recursive: true,
+        Self::with_intent(path, reason, RefreshIntent::RefreshSubtree)
+    }
+
+    pub fn is_recursive(&self) -> bool {
+        matches!(self.intent, RefreshIntent::RefreshSubtree | RefreshIntent::ReconcileScope)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ObjectSnapshot {
+    kind: i64,
+    nlink_known: i64,
+    nlink: i64,
+    allocated_known: i64,
+    allocated: i64,
+    logical: i64,
+    clone_known: i64,
+    ext_flags: i64,
+    clone_ref_count: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct EntryKindDelta {
+    files: i64,
+    dirs: i64,
+    symlinks: i64,
+}
+
+impl EntryKindDelta {
+    fn add(&mut self, kind: i64, delta: i64) {
+        match kind {
+            0 => self.files += delta,
+            1 => self.dirs += delta,
+            2 => self.symlinks += delta,
+            _ => {}
         }
     }
 }
@@ -87,6 +189,14 @@ pub struct IncrementalWriter<'a> {
     pending_errors: u64,
     exclude_paths: Vec<PathBuf>,
     pending_dir_deletions: Vec<(i64, i64)>,
+    /// Incremental accounting support: before-state of every touched file
+    /// object (None = row did not exist) and entry-kind count deltas.
+    tracked_objects: HashMap<i64, Option<ObjectSnapshot>>,
+    entry_deltas: EntryKindDelta,
+    accounting_safe: bool,
+    accounting_dirty: bool,
+    previous_generation: i64,
+    changes: ChangeSet,
 }
 
 impl<'a> IncrementalWriter<'a> {
@@ -162,7 +272,143 @@ impl<'a> IncrementalWriter<'a> {
             pending_errors: 0,
             exclude_paths,
             pending_dir_deletions: Vec::new(),
+            tracked_objects: HashMap::new(),
+            entry_deltas: EntryKindDelta::default(),
+            accounting_safe: true,
+            accounting_dirty: false,
+            previous_generation: info.active_generation,
+            changes: ChangeSet::default(),
         })
+    }
+
+    fn record_change(&mut self, entry: ChangeEntry) {
+        const LIMIT: usize = 4096;
+        let total = self.changes.added_entries.len()
+            + self.changes.removed_entries.len()
+            + self.changes.updated_entries.len();
+        if total >= LIMIT {
+            self.changes.truncated = true;
+            return;
+        }
+        if let Some(identity) = entry.identity.as_ref() {
+            if !self.changes.changed_file_identities.contains(identity) {
+                if self.changes.changed_file_identities.len() < LIMIT {
+                    self.changes.changed_file_identities.push(identity.clone());
+                } else {
+                    self.changes.truncated = true;
+                }
+            }
+        }
+        match entry.change.as_str() {
+            "added" => self.changes.added_entries.push(entry),
+            "removed" => self.changes.removed_entries.push(entry),
+            _ => self.changes.updated_entries.push(entry),
+        }
+    }
+
+    fn record_changed_dir(&mut self, path: &Path) {
+        const LIMIT: usize = 4096;
+        let p = path.to_path_buf();
+        if !self.changes.changed_directories.contains(&p) {
+            if self.changes.changed_directories.len() < LIMIT {
+                self.changes.changed_directories.push(p);
+            } else {
+                self.changes.truncated = true;
+            }
+        }
+    }
+
+    fn object_snapshot(&self, id: i64) -> Result<Option<ObjectSnapshot>> {
+        self.tx
+            .prepare_cached(
+                "SELECT kind, nlink_known, nlink, allocated_known, allocated_bytes,
+                        logical_bytes, clone_known, ext_flags, clone_ref_count
+                 FROM index_file_objects WHERE id = ?1 AND scope_fingerprint = ?2",
+            )?
+            .query_row(params![id, self.data_scope], |r| {
+                Ok(ObjectSnapshot {
+                    kind: r.get(0)?,
+                    nlink_known: r.get(1)?,
+                    nlink: r.get(2)?,
+                    allocated_known: r.get(3)?,
+                    allocated: r.get(4)?,
+                    logical: r.get(5)?,
+                    clone_known: r.get(6)?,
+                    ext_flags: r.get(7)?,
+                    clone_ref_count: r.get(8)?,
+                })
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Capture an object's state before it is modified/deleted. Must be called
+    /// before the mutation; repeated calls are no-ops.
+    fn track_object(&mut self, id: i64) -> Result<()> {
+        self.accounting_dirty = true;
+        if self.tracked_objects.contains_key(&id) {
+            return Ok(());
+        }
+        let before = self.object_snapshot(id)?;
+        self.tracked_objects.insert(id, before);
+        Ok(())
+    }
+
+    /// Register a newly inserted object id (before-state is None unless an
+    /// earlier identity lookup already captured it).
+    fn track_new_object(&mut self, id: i64) {
+        self.accounting_dirty = true;
+        self.tracked_objects.entry(id).or_insert(None);
+    }
+
+    /// Capture the existing object row for this identity before upsert, when
+    /// the same physical file object is updated or referenced from elsewhere.
+    fn track_identity_before_upsert(&mut self, entry: &DirScanEntry) -> Result<()> {
+        if !entry.identity_known {
+            return Ok(());
+        }
+        let existing: Option<i64> = self
+            .tx
+            .prepare_cached(
+                "SELECT id FROM index_file_objects
+                 WHERE scope_fingerprint = ?1 AND identity_known = 1
+                   AND identity_hi = ?2 AND identity_lo = ?3",
+            )?
+            .query_row(
+                params![self.data_scope, entry.ino_hi as i64, entry.ino as i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = existing {
+            self.track_object(id)?;
+        }
+        Ok(())
+    }
+
+    fn track_entry_kind(&mut self, kind: i64, delta: i64) {
+        if delta != 0 {
+            self.accounting_dirty = true;
+            self.entry_deltas.add(kind, delta);
+        }
+    }
+
+    fn track_removed_entry_kinds_by_child(&mut self, child_dir_id: i64) -> Result<()> {
+        let rows: Vec<(i64, i64)> = {
+            let mut stmt = self.tx.prepare_cached(
+                "SELECT kind, COUNT(*) FROM index_directory_entries
+                 WHERE scope_fingerprint = ?1 AND child_dir_id = ?2 GROUP BY kind",
+            )?;
+            let mapped = stmt
+                .query_map(params![self.data_scope, child_dir_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            mapped
+        };
+        for (kind, count) in rows {
+            self.track_entry_kind(kind, -count);
+        }
+        Ok(())
     }
 
     fn table_exists_dir(&self, path: &Path) -> Result<bool> {
@@ -170,6 +416,30 @@ impl<'a> IncrementalWriter<'a> {
         // the storage key internally; passing the storage key here would make
         // every existing directory look new (forcing recursive rescans).
         Ok(resolve_dir_path(&self.tx, &self.scope, path)?.is_some())
+    }
+
+    /// True when the live directory identity differs from the stored row at
+    /// `path`. Unknown identities are treated as unchanged (no false replace).
+    fn dir_identity_changed(&self, path: &Path) -> Result<bool> {
+        let Some(id) = resolve_dir_path(&self.tx, &self.scope, path)? else {
+            return Ok(false);
+        };
+        let stored: Option<(i64, i64, i64)> = self
+            .tx
+            .prepare_cached(
+                "SELECT identity_known, identity_hi, identity_lo FROM index_directories WHERE id = ?1 AND scope_fingerprint = ?2",
+            )?
+            .query_row(params![id, self.data_scope], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .optional()?;
+        let Some((known, hi, lo)) = stored else {
+            return Ok(false);
+        };
+        let (live_known, live_hi, live_lo) = crate::writer::dir_identity_of(path);
+        Ok(known != 0
+            && live_known
+            && (hi as u64 != live_hi || lo as u64 != live_lo))
     }
 
     /// Apply a set of dirty paths. Parent directories are refreshed before
@@ -181,68 +451,153 @@ impl<'a> IncrementalWriter<'a> {
         cursor: Option<CursorUpdate>,
     ) -> Result<IncrementalReport> {
         let started = Instant::now();
-        let mut targets: Vec<(PathBuf, bool)> = Vec::new();
         let root = self.root_path.clone();
+        if dirty
+            .iter()
+            .any(|d| d.intent == RefreshIntent::ReconcileScope)
+        {
+            self.report.requires_full_rescan = true;
+            self.report.reason = Some("scope_reconcile_requested".to_string());
+            self.report.scope_reconciliations += 1;
+            self.tx.rollback()?;
+            return Ok(self.report);
+        }
+        // path -> (intent, reason)
+        let mut targets: std::collections::BTreeMap<PathBuf, RefreshIntent> =
+            std::collections::BTreeMap::new();
         for d in dirty {
             if cancel.map(|c| c()).unwrap_or(false) {
                 self.tx.rollback()?;
                 return Err(IndexError::Busy("cancelled".to_string()));
             }
-            let p = normalize_inside(&root, &d.path);
-            let Some(p) = p else {
+            let Some(p) = normalize_inside(&root, &d.path) else {
                 // Event outside the indexed scope: ignore, not an error.
                 continue;
             };
+            let mut intent = d.intent;
+            if intent == RefreshIntent::RefreshEntry {
+                // Entry hint: reconcile the entry via its parent's direct
+                // children. A directory path itself is never treated as a
+                // recursive subtree request.
+                let target = p
+                    .parent()
+                    .and_then(|parent| normalize_inside(&root, parent))
+                    .unwrap_or_else(|| root.clone());
+                targets
+                    .entry(target)
+                    .and_modify(|existing| *existing = existing.merge(RefreshIntent::RefreshDirectChildren))
+                    .or_insert(RefreshIntent::RefreshDirectChildren);
+                continue;
+            }
             let in_db = self.table_exists_dir(&p)?;
             let is_dir_now = std::fs::symlink_metadata(&p)
                 .map(|m| m.file_type().is_dir() && !m.file_type().is_symlink())
                 .unwrap_or(false);
+            if is_dir_now && in_db && intent != RefreshIntent::RefreshSubtree {
+                // The directory at this path may have been replaced (same path,
+                // new identity). A replaced directory cannot be diffed in place:
+                // reconcile its parent so the stale subtree is removed and the
+                // new tree is indexed recursively.
+                if self.dir_identity_changed(&p)? {
+                    if p == root {
+                        self.report.requires_full_rescan = true;
+                        self.report.reason = Some("root_identity_changed".to_string());
+                        self.tx.rollback()?;
+                        return Ok(self.report);
+                    }
+                    let parent = p
+                        .parent()
+                        .and_then(|parent| normalize_inside(&root, parent))
+                        .unwrap_or_else(|| root.clone());
+                    targets
+                        .entry(parent)
+                        .and_modify(|existing| {
+                            *existing = existing.merge(RefreshIntent::RefreshDirectChildren)
+                        })
+                        .or_insert(RefreshIntent::RefreshDirectChildren);
+                    continue;
+                }
+            }
             if in_db || is_dir_now {
-                // A directory that just appeared at this path was never
-                // indexed here (moved in / created with content); walk its
-                // subtree unless it is an already-indexed directory whose
-                // identity/subtree is preserved.
-                let recursive = d.recursive || !in_db;
-                targets.push((p.clone(), recursive));
+                // A directory that just appeared at this path was never indexed
+                // here (moved in / created with content); walk its subtree.
                 if !in_db {
+                    intent = RefreshIntent::RefreshSubtree;
                     if let Some(parent) = p.parent() {
-                        targets.push((normalize_inside(&root, parent).unwrap_or(root.clone()), false));
+                        let parent = normalize_inside(&root, parent).unwrap_or(root.clone());
+                        targets
+                            .entry(parent)
+                            .and_modify(|existing| {
+                                *existing = existing.merge(RefreshIntent::RefreshDirectChildren)
+                            })
+                            .or_insert(RefreshIntent::RefreshDirectChildren);
                     }
                 }
-                if recursive {
-                    // Recursive subtree refresh expands while walking.
+                targets
+                    .entry(p.clone())
+                    .and_modify(|existing| *existing = existing.merge(intent))
+                    .or_insert(intent);
+                if intent == RefreshIntent::RefreshSubtree {
                     self.dirty_roots.push((p, true));
                 }
             } else if let Some(parent) = p.parent() {
                 if let Some(parent) = normalize_inside(&root, parent) {
-                    targets.push((parent, false));
+                    targets
+                        .entry(parent)
+                        .and_modify(|existing| {
+                            *existing = existing.merge(RefreshIntent::RefreshDirectChildren)
+                        })
+                        .or_insert(RefreshIntent::RefreshDirectChildren);
+                } else {
+                    targets
+                        .entry(root.clone())
+                        .and_modify(|existing| {
+                            *existing = existing.merge(RefreshIntent::RefreshDirectChildren)
+                        })
+                        .or_insert(RefreshIntent::RefreshDirectChildren);
                 }
             } else {
-                targets.push((root.clone(), false));
+                targets
+                    .entry(root.clone())
+                    .and_modify(|existing| {
+                        *existing = existing.merge(RefreshIntent::RefreshDirectChildren)
+                    })
+                    .or_insert(RefreshIntent::RefreshDirectChildren);
             }
         }
-        // Deduplicate and order by depth (parents first).
-        targets.sort_by(|a, b| {
+        // A subtree refresh covers every descendant target; a direct refresh
+        // does NOT cover descendants (R9-089).
+        let subtree_roots: Vec<PathBuf> = targets
+            .iter()
+            .filter(|(_, intent)| **intent == RefreshIntent::RefreshSubtree)
+            .map(|(path, _)| path.clone())
+            .collect();
+        targets.retain(|path, _| {
+            !subtree_roots
+                .iter()
+                .any(|root| root != path && path.starts_with(root))
+        });
+        let mut merged: Vec<(PathBuf, bool)> = targets
+            .into_iter()
+            .map(|(path, intent)| (path, intent == RefreshIntent::RefreshSubtree))
+            .collect();
+        // Order by depth (parents first), then path for deterministic output.
+        merged.sort_by(|a, b| {
             a.0.components()
                 .count()
                 .cmp(&b.0.components().count())
                 .then_with(|| a.0.cmp(&b.0))
         });
-        let mut merged: Vec<(PathBuf, bool)> = Vec::with_capacity(targets.len());
-        for (path, recursive) in targets {
-            if let Some(last) = merged.last_mut() {
-                if last.0 == path {
-                    last.1 |= recursive;
-                    continue;
-                }
-            }
-            merged.push((path, recursive));
-        }
 
         for (path, recursive) in merged {
             if cancel.map(|c| c()).unwrap_or(false) {
                 self.tx.rollback()?;
                 return Err(IndexError::Busy("cancelled".to_string()));
+            }
+            if recursive {
+                self.report.subtree_refreshes += 1;
+            } else {
+                self.report.direct_refreshes += 1;
             }
             self.refresh_directory(&path, recursive, cancel)?;
         }
@@ -268,22 +623,43 @@ impl<'a> IncrementalWriter<'a> {
             && self.report.entries_updated == 0
             && self.report.entries_removed == 0
             && self.report.unreadable_dirs == 0;
+        let prev_json: Option<String> = self
+            .tx
+            .query_row(
+                "SELECT summary_json FROM index_accounting
+                 WHERE scope_fingerprint = ?1 ORDER BY generation DESC LIMIT 1",
+                [&self.data_scope],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let prev_summary = prev_json
+            .as_deref()
+            .and_then(|json| {
+                serde_json::from_str::<muxlayer_cleanup::accounting::AccountingSummary>(json).ok()
+            });
         let mut summary_json: Option<String> = None;
+        let mut accounting_mode = "full_recompute";
         if unchanged {
             // Reuse the previous summary without re-scanning millions of rows
             // for a no-change recheck.
-            let prev: Option<String> = self
-                .tx
-                .query_row(
-                    "SELECT summary_json FROM index_accounting
-                     WHERE scope_fingerprint = ?1 ORDER BY generation DESC LIMIT 1",
-                    [&self.data_scope],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(json) = prev {
-                if serde_json::from_str::<muxlayer_cleanup::accounting::AccountingSummary>(&json).is_ok() {
+            if let Some(json) = prev_json {
+                if prev_summary.is_some() {
                     summary_json = Some(json);
+                    accounting_mode = "reused";
+                }
+            }
+        }
+        // Common single-file changes update the accounting summary from the
+        // touched objects and entry-kind deltas instead of re-reading the
+        // whole scope (R9-090). Any hardlink/clone/unknown/unsafe change falls
+        // back to the authoritative full computation.
+        if summary_json.is_none() && self.accounting_dirty && self.accounting_safe {
+            if let Some(prev) = prev_summary.as_ref() {
+                if let Some(updated) = self.try_incremental_accounting(prev)? {
+                    if let Ok(json) = serde_json::to_string(&updated) {
+                        summary_json = Some(json);
+                        accounting_mode = "incremental_delta";
+                    }
                 }
             }
         }
@@ -294,6 +670,11 @@ impl<'a> IncrementalWriter<'a> {
                 serde_json::to_string(&summary).unwrap_or_else(|_| "{}".to_string())
             }
         };
+        self.report.accounting_mode = accounting_mode.to_string();
+        self.changes.previous_generation = self.previous_generation;
+        self.changes.new_generation = active;
+        self.changes.event_cursor = cursor.as_ref().map(|c| c.cursor);
+        self.report.changes = std::mem::take(&mut self.changes);
         self.tx.execute(
             "UPDATE index_generations SET completed_ms = ?2, status = 'completed', stats_json = ?3 WHERE id = ?1",
             params![
@@ -340,6 +721,116 @@ impl<'a> IncrementalWriter<'a> {
         self.tx.commit()?;
         self.report.elapsed_ms = started.elapsed().as_millis() as u64;
         Ok(self.report)
+    }
+
+    /// Apply object-level and entry-kind deltas to the previous summary when
+    /// every touched object is a plain unique file (or a non-file object) and
+    /// the previous summary had no unknown/shared uncertainty. Returns None
+    /// when the authoritative full recomputation is required.
+    fn try_incremental_accounting(
+        &self,
+        prev: &muxlayer_cleanup::accounting::AccountingSummary,
+    ) -> Result<Option<muxlayer_cleanup::accounting::AccountingSummary>> {
+        if prev.unknown_bytes != 0
+            || prev.confidence == "unknown"
+            || prev.files == 0
+        {
+            return Ok(None);
+        }
+        let contribution = |snap: Option<&ObjectSnapshot>| -> Option<(i128, i128, i128)> {
+            let Some(s) = snap else {
+                return Some((0, 0, 0));
+            };
+            if s.kind != 0 {
+                return Some((0, 0, 0));
+            }
+            let clone_shared =
+                s.clone_known != 0 && (s.ext_flags as u64 & 0x40) != 0 && s.clone_ref_count > 1;
+            let maybe_shared = s.clone_known != 0
+                && (s.ext_flags as u64 & 0x1) != 0
+                && !((s.ext_flags as u64 & 0x40) != 0 && s.clone_ref_count > 1);
+            let plain = s.allocated_known == 1
+                && s.nlink_known == 1
+                && s.nlink <= 1
+                && !clone_shared
+                && !maybe_shared;
+            if !plain {
+                return None;
+            }
+            Some((
+                1,
+                i128::from(s.logical.max(0)),
+                i128::from(s.allocated.max(0)),
+            ))
+        };
+        let mut old_obj: i128 = 0;
+        let mut old_logical: i128 = 0;
+        let mut old_alloc: i128 = 0;
+        let mut new_obj: i128 = 0;
+        let mut new_logical: i128 = 0;
+        let mut new_alloc: i128 = 0;
+        for (id, before) in &self.tracked_objects {
+            let Some((o, l, a)) = contribution(before.as_ref()) else {
+                return Ok(None);
+            };
+            old_obj += o;
+            old_logical += l;
+            old_alloc += a;
+            let after = self.object_snapshot(*id)?;
+            let Some((o, l, a)) = contribution(after.as_ref()) else {
+                return Ok(None);
+            };
+            new_obj += o;
+            new_logical += l;
+            new_alloc += a;
+        }
+        let d_obj = new_obj - old_obj;
+        let d_logical = new_logical - old_logical;
+        let d_alloc = new_alloc - old_alloc;
+        let d_entries_files = i128::from(self.entry_deltas.files);
+        let d_dirs = i128::from(self.entry_deltas.dirs);
+        let d_symlinks = i128::from(self.entry_deltas.symlinks);
+
+        let files = i128::from(prev.files) + d_obj;
+        let entries_files_prev = i128::from(prev.files) + i128::from(prev.hardlinks_deduped);
+        let entries_files = entries_files_prev + d_entries_files;
+        let hardlinks_deduped = entries_files - files;
+        let logical = i128::from(prev.logical_bytes) + d_logical;
+        let allocated = i128::from(prev.allocated_bytes) + d_alloc;
+        let attributed = i128::from(prev.attributed_bytes) + d_alloc;
+        let reclaimable = i128::from(prev.estimated_reclaimable_bytes) + d_alloc;
+        let dirs = i128::from(prev.dirs) + d_dirs;
+        let symlinks = i128::from(prev.symlinks) + d_symlinks;
+        if [
+            files,
+            entries_files,
+            hardlinks_deduped,
+            logical,
+            allocated,
+            attributed,
+            reclaimable,
+            dirs,
+            symlinks,
+        ]
+        .iter()
+        .any(|v| *v < 0)
+            || hardlinks_deduped > entries_files
+        {
+            return Ok(None);
+        }
+        let mut next = prev.clone();
+        next.files = files as u64;
+        next.hardlinks_deduped = hardlinks_deduped as u64;
+        next.logical_bytes = logical as u64;
+        next.allocated_bytes = allocated as u64;
+        next.attributed_bytes = attributed as u64;
+        next.estimated_reclaimable_bytes = reclaimable as u64;
+        next.dirs = dirs as u64;
+        next.symlinks = symlinks as u64;
+        if self.pending_errors > 0 {
+            next.confidence = "estimated".to_string();
+        }
+        Ok(Some(next))
     }
 
     fn next_generation(&mut self) -> i64 {
@@ -392,6 +883,7 @@ impl<'a> IncrementalWriter<'a> {
                         return Ok(());
                     }
                     let meta = self.parent_id_and_depth(dir_id)?;
+                    self.track_removed_entry_kinds_by_child(dir_id)?;
                     self.tx.execute(
                         "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND child_dir_id = ?2",
                         params![self.data_scope, dir_id],
@@ -425,6 +917,10 @@ impl<'a> IncrementalWriter<'a> {
             self.report.unreadable_dirs += 1;
             return Ok(());
         }
+        self.report.entries_observed = self
+            .report
+            .entries_observed
+            .saturating_add(scan.entries.len() as u64);
         let new_dirs = self.diff_directory(dir_id, path, &scan.entries)?;
         self.recompute_and_propagate(dir_id)?;
         self.report.dirs_refreshed += 1;
@@ -485,6 +981,19 @@ impl<'a> IncrementalWriter<'a> {
             .cloned()
             .collect();
         let entries = entries.as_slice();
+        let mut old_kinds = [0i64; 4];
+        for (kind, _, _) in existing.values() {
+            if (0..4).contains(kind) {
+                old_kinds[*kind as usize] += 1;
+            }
+        }
+        let mut new_kinds = [0i64; 4];
+        for entry in entries {
+            let k = entry.kind.as_u8() as usize;
+            if k < 4 {
+                new_kinds[k] += 1;
+            }
+        }
         let mut seen: HashSet<Vec<u8>> = HashSet::new();
         let mut seen_child_dirs: HashSet<i64> = HashSet::new();
         let mut moved_from_parents: HashSet<i64> = HashSet::new();
@@ -492,6 +1001,13 @@ impl<'a> IncrementalWriter<'a> {
         for entry in entries {
             let name_bytes = encode_name(&entry.name);
             seen.insert(name_bytes.clone());
+            if let Some((old_kind, _, _)) = existing.get(&name_bytes) {
+                if *old_kind != entry.kind.as_u8() as i64 {
+                    // File <-> directory/symlink kind transitions need a
+                    // conservative full business re-derivation.
+                    self.changes.truncated = true;
+                }
+            }
             match entry.kind {
                 EntryKind::Dir => {
                     let old_dir_entry = existing.get(&name_bytes);
@@ -543,6 +1059,7 @@ impl<'a> IncrementalWriter<'a> {
                     )?;
                     if let Some((_, old_fobj, old_cdir)) = old {
                         if let Some(obj) = old_fobj {
+                            self.track_object(*obj)?;
                             self.delete_orphan_object(*obj)?;
                         }
                         if let Some(c) = old_cdir {
@@ -553,11 +1070,36 @@ impl<'a> IncrementalWriter<'a> {
                     }
                     if changed {
                         self.report.entries_added += 1;
+                        let path = dir_path.join(&entry.name);
+                        self.record_changed_dir(dir_path);
+                        self.record_change(ChangeEntry {
+                            path: path.to_string_lossy().into_owned(),
+                            kind: "dir".to_string(),
+                            change: if old_child.is_some() { "updated" } else { "added" }.to_string(),
+                            old_size: None,
+                            new_size: None,
+                            old_allocated: None,
+                            new_allocated: None,
+                            identity: if entry.identity_known {
+                                Some(format!("{}:{}", entry.ino_hi, entry.ino))
+                            } else {
+                                None
+                            },
+                        });
                     }
                 }
                 EntryKind::File => {
-                    let object_id = self.upsert_object(entry, generation)?;
                     let old = existing.get(&name_bytes).cloned();
+                    let old_fact = match &old {
+                        Some((_, Some(obj), _)) => self.object_snapshot(*obj)?,
+                        _ => None,
+                    };
+                    if let Some((_, Some(obj), _)) = &old {
+                        self.track_object(*obj)?;
+                    }
+                    self.track_identity_before_upsert(entry)?;
+                    let object_id = self.upsert_object(entry, generation)?;
+                    self.track_new_object(object_id);
                     let old_ident = match old {
                         Some((0, Some(obj), _)) => self
                             .tx
@@ -611,16 +1153,55 @@ impl<'a> IncrementalWriter<'a> {
                             self.report.entries_added += 1;
                         }
                     }
+                    let path = dir_path.join(&entry.name);
+                    self.record_changed_dir(dir_path);
+                    let change = if old.is_none() {
+                        "added"
+                    } else {
+                        "updated"
+                    };
+                    let identity = if entry.identity_known {
+                        Some(format!("{}:{}", entry.ino_hi, entry.ino))
+                    } else {
+                        None
+                    };
+                    self.record_change(ChangeEntry {
+                        path: path.to_string_lossy().into_owned(),
+                        kind: "file".to_string(),
+                        change: change.to_string(),
+                        old_size: old_fact.as_ref().map(|f| f.logical.max(0) as u64),
+                        new_size: Some(entry.logical_bytes),
+                        old_allocated: old_fact
+                            .as_ref()
+                            .filter(|f| f.allocated_known == 1)
+                            .map(|f| f.allocated.max(0) as u64),
+                        new_allocated: if entry.allocated_known {
+                            Some(entry.allocated_bytes)
+                        } else {
+                            None
+                        },
+                        identity,
+                    });
                 }
                 EntryKind::Symlink | EntryKind::Other => {
                     let old = existing.get(&name_bytes).cloned();
+                    let old_fact = match &old {
+                        Some((_, Some(obj), _)) => self.object_snapshot(*obj)?,
+                        _ => None,
+                    };
+                    if let Some((_, Some(obj), _)) = &old {
+                        self.track_object(*obj)?;
+                    }
                     if old.is_some() {
                         self.report.entries_updated += 1;
                     } else {
                         self.report.entries_added += 1;
                     }
                     let object_id = if entry.kind == EntryKind::Symlink {
-                        Some(self.upsert_object(entry, generation)?)
+                        self.track_identity_before_upsert(entry)?;
+                        let id = self.upsert_object(entry, generation)?;
+                        self.track_new_object(id);
+                        Some(id)
                     } else {
                         None
                     };
@@ -642,6 +1223,37 @@ impl<'a> IncrementalWriter<'a> {
                             self.pending_dir_deletions.push((dir_id, c));
                         }
                     }
+                    let path = dir_path.join(&entry.name);
+                    self.record_changed_dir(dir_path);
+                    self.record_change(ChangeEntry {
+                        path: path.to_string_lossy().into_owned(),
+                        kind: if entry.kind == EntryKind::Symlink {
+                            "symlink".to_string()
+                        } else {
+                            "other".to_string()
+                        },
+                        change: if existing.contains_key(&name_bytes) {
+                            "updated".to_string()
+                        } else {
+                            "added".to_string()
+                        },
+                        old_size: old_fact.as_ref().map(|f| f.logical.max(0) as u64),
+                        new_size: Some(entry.logical_bytes),
+                        old_allocated: old_fact
+                            .as_ref()
+                            .filter(|f| f.allocated_known == 1)
+                            .map(|f| f.allocated.max(0) as u64),
+                        new_allocated: if entry.allocated_known {
+                            Some(entry.allocated_bytes)
+                        } else {
+                            None
+                        },
+                        identity: if entry.identity_known {
+                            Some(format!("{}:{}", entry.ino_hi, entry.ino))
+                        } else {
+                            None
+                        },
+                    });
                 }
             }
         }
@@ -652,6 +1264,33 @@ impl<'a> IncrementalWriter<'a> {
             .cloned()
             .collect();
         for name in removed_names {
+            if let Some((kind, fobj, cdir)) = existing.get(&name) {
+                let old_fact = match fobj {
+                    Some(obj) => self.object_snapshot(*obj)?,
+                    None => None,
+                };
+                let kind_name = match *kind {
+                    0 => "file",
+                    1 => "dir",
+                    2 => "symlink",
+                    _ => "other",
+                };
+                self.record_changed_dir(dir_path);
+                self.record_change(ChangeEntry {
+                    path: dir_path.join(decode_name(&name)).to_string_lossy().into_owned(),
+                    kind: kind_name.to_string(),
+                    change: "removed".to_string(),
+                    old_size: old_fact.as_ref().map(|f| f.logical.max(0) as u64),
+                    new_size: None,
+                    old_allocated: old_fact
+                        .as_ref()
+                        .filter(|f| f.allocated_known == 1)
+                        .map(|f| f.allocated.max(0) as u64),
+                    new_allocated: None,
+                    identity: None,
+                });
+                let _ = cdir;
+            }
             self.tx.execute(
                 "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND name = ?3",
                 params![self.data_scope, dir_id, name],
@@ -666,11 +1305,16 @@ impl<'a> IncrementalWriter<'a> {
                     }
                     self.pending_dir_deletions.push((dir_id, child));
                 } else if let Some(obj) = fobj {
+                    self.track_object(*obj)?;
                     self.delete_orphan_object(*obj)?;
                     self.refresh_surviving_object_nlink(*obj)?;
                 }
             }
             self.report.entries_removed += 1;
+        }
+        for kind in 0..4 {
+            let delta = new_kinds[kind] - old_kinds[kind];
+            self.track_entry_kind(kind as i64, delta);
         }
         for old_parent in moved_from_parents {
             if old_parent != dir_id && old_parent > 0 {
@@ -1017,7 +1661,13 @@ impl<'a> IncrementalWriter<'a> {
         Ok(())
     }
 
-    fn delete_subtree(&self, root_dir_id: i64) -> Result<()> {
+    fn delete_subtree(&mut self, root_dir_id: i64) -> Result<()> {
+        if let Ok(path) = path_for_dir(&self.tx, &self.scope, root_dir_id) {
+            if !self.changes.invalidated_subtrees.contains(&path) {
+                self.changes.invalidated_subtrees.push(path);
+            }
+        }
+        self.changes.truncated = true;
         let mut ids: Vec<i64> = Vec::new();
         {
             let mut stmt = self.tx.prepare_cached(
@@ -1035,18 +1685,31 @@ impl<'a> IncrementalWriter<'a> {
             }
         }
         for dir_id in &ids {
-            let mut stmt = self.tx.prepare_cached(
-                "SELECT file_object_id FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2 AND file_object_id IS NOT NULL",
-            )?;
-            let objs: Vec<i64> = stmt
-                .query_map(params![self.data_scope, dir_id], |r| r.get(0))?
-                .collect::<std::result::Result<Vec<_>, _>>()?;
+            let rows: Vec<(i64, Option<i64>)> = {
+                let mut stmt = self.tx.prepare_cached(
+                    "SELECT kind, file_object_id FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
+                )?;
+                let mapped = stmt
+                    .query_map(params![self.data_scope, dir_id], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                mapped
+            };
+            for (kind, obj) in &rows {
+                self.track_entry_kind(*kind, -1);
+                if let Some(obj) = obj {
+                    self.track_object(*obj)?;
+                }
+            }
             self.tx.execute(
                 "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
                 params![self.data_scope, dir_id],
             )?;
-            for obj in objs {
-                self.delete_orphan_object(obj)?;
+            for (_, obj) in rows {
+                if let Some(obj) = obj {
+                    self.delete_orphan_object(obj)?;
+                }
             }
             self.tx.execute(
                 "DELETE FROM index_directory_aggregates WHERE scope_fingerprint = ?1 AND dir_id = ?2",

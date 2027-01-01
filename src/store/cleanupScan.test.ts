@@ -166,6 +166,41 @@ describe("cleanupScan unified coordinator store", () => {
     expect(cleanupMock.loadScanResult).toHaveBeenCalled();
   });
 
+  it("refreshes views for selectively skipped modules too", async () => {
+    unifiedMock.start.mockResolvedValue({ ...baseStatus });
+    unifiedMock.status
+      .mockResolvedValueOnce({
+        ...baseStatus,
+        phase: "modules",
+        modules: {
+          disk: { state: "done", message: null },
+          large: { state: "skipped", message: "unaffected_by_changes" },
+          dev: { state: "skipped", message: "unaffected_by_changes" },
+        },
+      })
+      .mockResolvedValueOnce({
+        ...baseStatus,
+        state: "completed",
+        phase: "done",
+        modules: {
+          disk: { state: "done", message: null },
+          large: { state: "skipped", message: "unaffected_by_changes" },
+          dev: { state: "skipped", message: "unaffected_by_changes" },
+        },
+      });
+    vi.useFakeTimers();
+    try {
+      const run = useCleanupScan.getState().startFullScan();
+      await vi.advanceTimersByTimeAsync(1200);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(diskMock.loadLargeView).toHaveBeenCalled();
+    expect(cleanupMock.loadScanResult).toHaveBeenCalled();
+    expect(useCleanupScan.getState().state).toBe("completed");
+  });
+
   it("cancels through the unified backend", async () => {
     unifiedMock.start.mockResolvedValue({ ...baseStatus });
     let resolveStatus: (v: unknown) => void = () => {};
