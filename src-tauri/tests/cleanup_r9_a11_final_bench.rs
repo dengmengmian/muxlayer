@@ -26,8 +26,12 @@ use serde_json::{json, Value};
 struct ScanRun {
     status: unified::UnifiedStatus,
     wall_ms: u64,
+    rss_before_kib: u64,
     rss_kib: u64,
+    rss_after_kib: u64,
     wal_peak: u64,
+    started_at_ms: i64,
+    finished_at_ms: i64,
 }
 
 fn rss_kib() -> u64 {
@@ -51,6 +55,8 @@ fn run_scan(
     scope_json: Option<String>,
     force_full: bool,
 ) -> ScanRun {
+    let rss_before_kib = rss_kib();
+    let started_at_ms = chrono::Utc::now().timestamp_millis();
     let started = Instant::now();
     let status = unified::start_unified_scan(manager.clone(), scope_json, force_full)
         .expect("start unified scan");
@@ -71,13 +77,17 @@ fn run_scan(
             let _ = unified::cancel_unified_scan(manager.shared_state());
             break unified::unified_status(manager.shared_state()).unwrap();
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(20));
     };
     ScanRun {
         status: final_status,
         wall_ms: started.elapsed().as_millis() as u64,
+        rss_before_kib,
         rss_kib: rss_peak,
+        rss_after_kib: rss_kib(),
         wal_peak,
+        started_at_ms,
+        finished_at_ms: chrono::Utc::now().timestamp_millis(),
     }
 }
 
@@ -174,10 +184,67 @@ fn status_json(run: &ScanRun, manager: &Arc<CleanupManager>) -> Value {
             "excluded_count": c.get("excludedCount"),
             "partial_reasons": c.get("partialReasons"),
         })).collect::<Vec<_>>(),
+        "rss_before_kib": run.rss_before_kib,
         "peak_rss_kib": run.rss_kib,
+        "rss_after_kib": run.rss_after_kib,
+        "rss_delta_peak_kib": run.rss_kib.saturating_sub(run.rss_before_kib),
         "wal_peak_bytes": run.wal_peak,
+        "started_at_ms": run.started_at_ms,
+        "finished_at_ms": run.finished_at_ms,
         "modules_output": module_summary(manager),
         "elapsed_status_ms": s.elapsed_ms,
+    })
+}
+
+fn command_stdout(program: &str, args: &[&str]) -> String {
+    std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+fn binary_hash() -> String {
+    let exe = std::env::current_exe().ok();
+    let Some(exe) = exe else { return String::new() };
+    let out = std::process::Command::new("shasum")
+        .args(["-a", "256", exe.to_str().unwrap_or("")])
+        .output()
+        .ok();
+    out.and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.split_whitespace().next().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn run_metadata(dataset: &str, scope: &str) -> Value {
+    let commit = command_stdout("git", &["rev-parse", "HEAD"]);
+    let tree = command_stdout("git", &["rev-parse", "HEAD^{tree}"]);
+    let run_id = std::env::var("BENCH_RUN_ID").unwrap_or_else(|_| {
+        format!(
+            "{}-{}-{}",
+            dataset,
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        )
+    });
+    json!({
+        "run_id": run_id,
+        "candidate_commit": commit,
+        "candidate_tree": tree,
+        "binary_hash": binary_hash(),
+        "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "platform": command_stdout("uname", &["-sm"]),
+        "os_version": command_stdout("sw_vers", &["-productVersion"]),
+        "cpu": command_stdout("sysctl", &["-n", "machdep.cpu.brand_string"]),
+        "memory": command_stdout("sysctl", &["-n", "hw.memsize"]),
+        "filesystem": command_stdout("stat", &["-f", "%T", "/private/tmp"]),
+        "dataset": dataset,
+        "scan_scope": scope,
+        "configuration_hash": std::env::var("BENCH_CONFIG_HASH").unwrap_or_default(),
+        "scan_mode": "",
+        "cache_state": "",
+        "test_pid": std::process::id(),
     })
 }
 
@@ -243,6 +310,7 @@ fn dataset_a_multi_ecosystem_fixture_benchmark() {
     println!(
         "BENCH_JSON:{}",
         json!({
+            "metadata": run_metadata("dataset_a_multi_ecosystem_fixture", &home.to_string_lossy()),
             "dataset": "dataset_a_multi_ecosystem_fixture",
             "first_full": status_json(&first, &manager),
             "no_change": status_json(&nochange, &manager),
@@ -275,6 +343,7 @@ fn dataset_b_100k_files_benchmark() {
     println!(
         "BENCH_JSON:{}",
         json!({
+            "metadata": run_metadata("dataset_b_100k_files", &root.to_string_lossy()),
             "dataset": "dataset_b_100k_files",
             "first_full": status_json(&first, &manager),
             "no_change": status_json(&nochange, &manager),
@@ -296,6 +365,7 @@ fn real_develop_dir_benchmark() {
     println!(
         "BENCH_JSON:{}",
         json!({
+            "metadata": run_metadata("real_develop_dir", &dev.to_string_lossy()),
             "dataset": "real_develop_dir",
             "first_full": status_json(&first, &manager),
             "no_change": status_json(&nochange, &manager),
@@ -316,6 +386,7 @@ fn real_home_unified_benchmark() {
     println!(
         "BENCH_JSON:{}",
         json!({
+            "metadata": run_metadata("real_home", "home"),
             "dataset": "real_home",
             "first_full": status_json(&first, &manager),
             "no_change": status_json(&nochange, &manager),
@@ -334,9 +405,115 @@ fn real_internal_disk_unified_benchmark() {
     println!(
         "BENCH_JSON:{}",
         json!({
+            "metadata": run_metadata("real_internal_disk", "entire_mac"),
             "dataset": "real_internal_disk",
             "first_full": status_json(&first, &manager),
             "no_change": status_json(&nochange, &manager),
+        })
+    );
+}
+
+
+/// Controlled small-change latency benchmark: one ordinary file, one project
+/// source file, one large file. Uses the same production coordinator and
+/// explicit index refresh (no filesystem fixture shortcuts).
+#[test]
+#[ignore]
+fn controlled_incremental_latency_benchmark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let home = base.join("home");
+    let data = base.join("appdata");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(home.join("data")).unwrap();
+    fs::create_dir_all(home.join("Downloads")).unwrap();
+    fs::create_dir_all(home.join("Library/Caches/Homebrew")).unwrap();
+    fs::create_dir_all(home.join("work/app/src")).unwrap();
+    fs::write(home.join("work/app/package.json"), "{\"name\":\"app\"}").unwrap();
+    fs::write(home.join("work/app/package-lock.json"), "{}").unwrap();
+    fs::write(home.join("work/app/src/index.js"), vec![1u8; 4096]).unwrap();
+    let dup = vec![3u8; 2 * 1024 * 1024];
+    fs::write(home.join("data/dup-a.bin"), &dup).unwrap();
+    fs::write(home.join("data/dup-b.bin"), &dup).unwrap();
+    fs::write(home.join("data/large.bin"), vec![4u8; 2 * 1024 * 1024]).unwrap();
+    fs::write(home.join("Downloads/old.dmg"), vec![5u8; 4096]).unwrap();
+    fs::write(home.join("Library/Caches/Homebrew/brew.tar.gz"), vec![6u8; 4096]).unwrap();
+    std::env::set_var("HOME", &home);
+    let pool = agentgate_lib::storage::db::init_database(&data).unwrap();
+    let manager = CleanupManager::new_headless(pool, data.clone()).unwrap();
+    let mut settings = manager.shared_state().load_settings().unwrap();
+    settings.large_file_threshold_mb = 1;
+    settings.duplicate_min_size_mb = 1;
+    let scope = ScanScope::directories(vec![home.to_string_lossy().into_owned()]);
+    let sj = scope_json(&scope);
+    settings.scan_scope_json = sj.clone().unwrap_or_default();
+    manager
+        .shared_state()
+        .with_conn(|c| store::save_settings(c, &settings))
+        .unwrap();
+    access::set_diagnostic(true);
+    let first = run_scan(&manager, sj.clone(), true);
+    let mut settle = None;
+    for _ in 0..5 {
+        let st = run_scan(&manager, sj.clone(), false);
+        let done = st.status.metrics.modules_skipped_unchanged;
+        settle = Some(st);
+        if done {
+            break;
+        }
+    }
+
+    let apply_and_time = |manager: &Arc<CleanupManager>, sj: Option<String>| -> Value {
+        std::thread::sleep(Duration::from_millis(700));
+        let started = Instant::now();
+        let refreshed = unified::refresh_index_explicit(manager, sj.clone());
+        let refresh_ms = started.elapsed().as_millis() as u64;
+        let run = run_scan(manager, sj, false);
+        json!({
+            "refresh_ok": refreshed.is_ok(),
+            "refresh_ms": refresh_ms,
+            "total_ms": started.elapsed().as_millis() as u64,
+            "scan_wall_ms": run.wall_ms,
+            "module_ms": run.status.metrics.module_ms,
+            "module_reuse_reasons": run.status.metrics.module_reuse_reasons,
+            "modules": run.status.modules,
+            "changeset": {
+                "added": run.status.metrics.changeset_added,
+                "removed": run.status.metrics.changeset_removed,
+                "updated": run.status.metrics.changeset_updated,
+                "changed_directories": run.status.metrics.changeset_changed_directories,
+                "truncated": run.status.metrics.changeset_truncated,
+            },
+            "external_subprocesses": run.status.metrics.external_subprocess_count,
+            "directories_refreshed": run.status.metrics.directories_refreshed,
+            "peak_rss_kib": run.rss_kib,
+            "status": "completed".to_string(),
+            "state": run.status.state,
+        })
+    };
+
+    // 1. One ordinary small file under data/ (outside project/smart roots).
+    fs::write(home.join("data/ordinary-small.txt"), b"hello").unwrap();
+    let ordinary = apply_and_time(&manager, sj.clone());
+
+    // 2. One project source file change.
+    fs::write(home.join("work/app/src/index.js"), vec![9u8; 4096]).unwrap();
+    let project = apply_and_time(&manager, sj.clone());
+
+    // 3. One large file addition.
+    fs::write(home.join("data/newlarge.bin"), vec![7u8; 1536 * 1024]).unwrap();
+    let large = apply_and_time(&manager, sj.clone());
+
+    println!(
+        "BENCH_JSON:{}",
+        json!({
+            "metadata": run_metadata("controlled_incremental", &home.to_string_lossy()),
+            "dataset": "controlled_incremental",
+            "first_full": status_json(&first, &manager),
+            "settled_no_change": settle.as_ref().map(|r| status_json(r, &manager)),
+            "single_ordinary_file": ordinary,
+            "single_project_file": project,
+            "single_large_file": large,
         })
     );
 }

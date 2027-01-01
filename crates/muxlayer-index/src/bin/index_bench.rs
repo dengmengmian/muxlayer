@@ -261,6 +261,52 @@ fn emit_dir(
     Ok(())
 }
 
+fn run_crash_phase_child(
+    db_path: &Path,
+    scope: &str,
+    root: &Path,
+    scale: u64,
+    phase: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut db = IndexDb::open(db_path).map_err(|e| e.to_string())?;
+    let spec = ScopeSpec {
+        root: root.to_path_buf(),
+        scope_fingerprint: scope.to_string(),
+    };
+    let mut writer = FullScanWriter::begin(&mut db, &spec).map_err(|e| e.to_string())?;
+    let target = match phase {
+        "write_1" => (scale / 100).max(1),
+        "write_25" => (scale * 25 / 100).max(1),
+        "write_50" => (scale * 50 / 100).max(1),
+        "write_90" => (scale * 90 / 100).max(1),
+        "staging_complete" => scale,
+        other => return Err(format!("unknown crash phase {other}")),
+    };
+    let mut gen = Generator::new(target, None);
+    let mut budget = usize::MAX;
+    emit_dir(&mut writer, &mut gen, &spec.root, 0, &mut budget)?;
+    let counters = writer.counters.clone();
+    let db_bytes = fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    let wal_bytes = fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    let record = json!({
+        "phase": phase,
+        "requested_records": scale,
+        "target_records": target,
+        "generated_records": gen.files_emitted,
+        "entries_ingested": counters.entries,
+        "files_ingested": counters.files,
+        "dirs_ingested": counters.dirs,
+        "database_bytes": db_bytes,
+        "wal_bytes": wal_bytes,
+        "crash_phase": phase,
+    });
+    println!("CRASH_CHILD_JSON:{record}");
+    let _ = std::io::stdout().flush();
+    std::process::exit(99);
+}
+
 fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), String> {
     if crash_child {
         // Invoked as: --crash-child <db> <scope> <root>
@@ -432,6 +478,77 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
     drop(recovered);
     let _ = fs::remove_file(&crash_db);
 
+    // Large-scale phased interruption matrix: drive the real writer to
+    // controlled write fractions (and full staging before publish) in an
+    // independent child, terminate with the sentinel exit code, then verify
+    // the previous committed generation remains intact.
+    let mut crash_matrix: Vec<serde_json::Value> = Vec::new();
+    if scale >= 1_000_000 {
+        let _ = db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let previous_files = report.accounting.files;
+        for phase in ["write_1", "write_25", "write_50", "write_90", "staging_complete"] {
+            let child = Command::new(&exe)
+                .args([
+                    "--crash-phase",
+                    &db_path.to_string_lossy(),
+                    &scope,
+                    &root.to_string_lossy(),
+                    &scale.to_string(),
+                    phase,
+                ])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if child.status.code() != Some(99) {
+                return Err(format!(
+                    "crash phase {phase} expected exit 99, got {:?}: {}",
+                    child.status.code(),
+                    String::from_utf8_lossy(&child.stderr)
+                ));
+            }
+            let child_line = String::from_utf8_lossy(&child.stdout)
+                .lines()
+                .find(|l| l.starts_with("CRASH_CHILD_JSON:"))
+                .and_then(|l| serde_json::from_str::<serde_json::Value>(l.trim_start_matches("CRASH_CHILD_JSON:")).ok())
+                .unwrap_or_else(|| json!({}));
+            let t_open = Instant::now();
+            let check = IndexDb::open(&db_path).map_err(|e| e.to_string())?;
+            let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+            let t_summary = Instant::now();
+            let active_summary = query::summary(&check.conn, &scope)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "missing active summary after phased crash".to_string())?;
+            let first_valid_summary_ms = t_summary.elapsed().as_secs_f64() * 1000.0;
+            let t_validate = Instant::now();
+            let healthy = check.verify_healthy().map_err(|e| e.to_string())?;
+            let full_validation_ms = t_validate.elapsed().as_secs_f64() * 1000.0;
+            let staging_generations: i64 = check
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM index_generations WHERE scope_fingerprint = ?1 AND status = 'building'",
+                    [&scope],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            assert!(healthy, "index must stay healthy after {phase}");
+            assert_eq!(
+                active_summary.files, previous_files,
+                "previous committed generation must remain complete after {phase}"
+            );
+            let mut row = child_line;
+            if let Some(obj) = row.as_object_mut() {
+                obj.insert("open_ms".into(), json!(open_ms));
+                obj.insert("first_valid_summary_ms".into(), json!(first_valid_summary_ms));
+                obj.insert("full_validation_ms".into(), json!(full_validation_ms));
+                obj.insert("previous_generation_available".into(), json!(true));
+                obj.insert("previous_files_preserved".into(), json!(active_summary.files == previous_files));
+                obj.insert("staging_building_generations".into(), json!(staging_generations));
+                obj.insert("expected_exit_code".into(), json!(99));
+                obj.insert("actual_exit_code".into(), json!(child.status.code()));
+            }
+            crash_matrix.push(row);
+        }
+    }
+
     let peak_rss_kb_val = peak_rss_kb();
     let out = json!({
         "scale": scale,
@@ -456,6 +573,7 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
         "batchUpdateMs": batch_update_ms,
         "largeDirRenameMs": large_dir_rename_ms,
         "crashRecoveryMs": recovery_ms,
+        "crashMatrix": crash_matrix,
         "accounting": report.accounting,
     });
     println!("{}", out);
@@ -470,6 +588,18 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(|s| s.as_str()) == Some("--crash-phase") {
+        let db = PathBuf::from(args.get(2).cloned().unwrap_or_default());
+        let scope = args.get(3).cloned().unwrap_or_default();
+        let root = PathBuf::from(args.get(4).cloned().unwrap_or_default());
+        let scale: u64 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let phase = args.get(6).cloned().unwrap_or_default();
+        if let Err(e) = run_crash_phase_child(&db, &scope, &root, scale, &phase) {
+            eprintln!("crash phase child error: {e}");
+            std::process::exit(2);
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("--crash-child") {
         let scale: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0);
         let work = std::env::temp_dir();
