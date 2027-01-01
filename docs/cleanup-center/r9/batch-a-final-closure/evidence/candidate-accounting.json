@@ -1,0 +1,17 @@
+{
+  "model": "crates/muxlayer-cleanup/src/candidates.rs",
+  "unit_tests": [
+    "same_file_across_modules_is_counted_once_and_keeps_strictest_risk",
+    "protected_duplicate_of_same_path_keeps_conservative_protection",
+    "parent_child_selection_dedups_and_protected_child_blocks_parent",
+    "hardlink_selection_only_claims_release_when_all_links_selected",
+    "clone_group_is_counted_once_and_partial_selection_stays_conservative",
+    "duplicate_keep_path_and_parent_containing_keep_are_blocked",
+    "unknown_or_estimated_sharing_is_never_claimed_reclaimable"
+  ],
+  "all_passed": true,
+  "production_adapter": "NOT_IMPLEMENTED",
+  "real_global_eligible_recommended_selected": "unknown (not aggregated from live module views)",
+  "release_experiments": "see release-experiments.json",
+  "hardlink_clone_policy": "conservative; unknown/partial sharing never counted reclaimable"
+}

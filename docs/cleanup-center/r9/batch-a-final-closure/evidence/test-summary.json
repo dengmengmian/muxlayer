@@ -1,0 +1,67 @@
+{
+  "candidate_commit": "053f2994ac509da8a749d0a8afb25dccf243ff55",
+  "cleanup": {
+    "binaries": 33,
+    "passed": 244,
+    "failed": 0,
+    "ignored": 0
+  },
+  "index": {
+    "binaries": 8,
+    "passed": 65,
+    "failed": 0,
+    "ignored": 0
+  },
+  "tauri_lib": {
+    "binaries": 1,
+    "passed": 2250,
+    "failed": 0,
+    "ignored": 5
+  },
+  "tauri_cleanup_integration": {
+    "binaries": 5,
+    "passed": 33,
+    "failed": 0,
+    "ignored": 0,
+    "suites": {
+      "cleanup_r9_unified_test": 7,
+      "cleanup_r9_a11_final_test": 4,
+      "cleanup_r9_a12_incremental_test": 4,
+      "cleanup_r7_test": 8,
+      "cleanup_fault_injection_test": 10
+    }
+  },
+  "scenario_tests": {
+    "r9_physical_release_matrix_test": {
+      "tests": 5,
+      "passed": 5,
+      "failed": 0
+    },
+    "cleanup_r9_final_stability_test": {
+      "tests": 1,
+      "passed": 1,
+      "failed": 0
+    }
+  },
+  "frontend": {
+    "tsc": "PASS",
+    "vitest_files": 82,
+    "vitest_passed": 1144,
+    "vitest_failed": 0,
+    "vite_build": "PASS"
+  },
+  "clippy": {
+    "exit_code": 0,
+    "warnings": "pre-existing warnings plus 2 clippy warnings in incremental_test (not errors)"
+  },
+  "fmt_check": "FAIL_BASELINE (repo-wide pre-existing formatting differences; no unrelated formatting rewrite)",
+  "git_diff_check": "PASS",
+  "discovered_note": "Rust test harness counts include ignored tests reported by lib (5 ignored); scenario tests run without ignore except release bench ignored tests.",
+  "executed_total_tests": 3742,
+  "not_executed": [
+    "30-minute soak",
+    "I01-I60 every scenario individually",
+    "D01-D40 real GUI",
+    "Windows native runtime"
+  ]
+}

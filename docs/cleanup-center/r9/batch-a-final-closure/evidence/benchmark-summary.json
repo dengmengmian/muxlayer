@@ -1,0 +1,2801 @@
+{
+  "environment": "macOS arm64 Darwin 25.6.0, 8 logical cores, 16 GiB, APFS",
+  "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+  "datasets": {
+    "controlled_incremental": {
+      "dataset": "controlled_incremental",
+      "first_full": {
+        "accounting_mode": null,
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": true,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 9,
+            "excluded_count": 0,
+            "observed_files": 8,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": 0,
+        "directories_enumerated_inventory": 9,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 3398,
+        "entries_observed": 16,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 13,
+        "files_observed": 8,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 4194304,
+          "bytesRead": 8425472,
+          "cargoProcesses": 1,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 2,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 3,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 9,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 16,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 9,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 2,
+          "contentReads": 3,
+          "contentSampleReads": 3,
+          "directoryEnumerationSessions": 9,
+          "directoryFirstVisitCount": 9,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 13,
+          "fileContentReads": 0,
+          "fullContentHashes": 2,
+          "gitProcesses": 1,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 80,
+          "indexRowsRead": 96,
+          "manifestReads": 0,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 16,
+          "otherProcesses": 11,
+          "processNames": {
+            "cargo": 1,
+            "git": 1,
+            "go": 2,
+            "mount": 1,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 9,
+          "verificationReads": 1
+        },
+        "finished_at_ms": 1798825665201,
+        "first_result_ms": 2617,
+        "index_bytes": 753776,
+        "index_elapsed_ms": 45,
+        "index_errors": 0,
+        "index_fallback_reason": "full_rebuild_requested",
+        "index_fell_back_to_full": true,
+        "module_ms": {
+          "dev": 758,
+          "disk": 0,
+          "dupes": 108,
+          "large": 3,
+          "smart": 107
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 7892992,
+          "disk_dirs": 9,
+          "disk_files": 11,
+          "dupes_groups": 1,
+          "dupes_state": "completed",
+          "large_found": 4,
+          "large_state": "completed",
+          "smart_items": 2,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 759,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 62720,
+        "rss_after_kib": 56960,
+        "rss_before_kib": 17696,
+        "rss_delta_peak_kib": 45024,
+        "scan_mode": "full",
+        "started_at_ms": 1798825661785,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 8,
+        "wal_peak_bytes": 716912,
+        "wall_ms": 3412,
+        "watcher_unavailable": false
+      },
+      "settled_no_change": {
+        "accounting_mode": "reused",
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 9,
+            "excluded_count": 0,
+            "observed_files": 8,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": null,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 5,
+        "entries_observed": 0,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 0,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 0.0,
+          "bytesHashed": 0,
+          "bytesRead": 0,
+          "cargoProcesses": 0,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 0,
+          "contentReads": 0,
+          "contentSampleReads": 0,
+          "directoryEnumerationSessions": 0,
+          "directoryFirstVisitCount": 0,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 0,
+          "fileContentReads": 0,
+          "fullContentHashes": 0,
+          "gitProcesses": 0,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 0,
+          "indexRowsRead": 0,
+          "manifestReads": 0,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 0,
+          "otherProcesses": 0,
+          "processNames": {},
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 0,
+          "verificationReads": 0
+        },
+        "finished_at_ms": 1798825665341,
+        "first_result_ms": null,
+        "index_bytes": 865016,
+        "index_elapsed_ms": 0,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {},
+        "module_reuse_reasons": {},
+        "modules": {
+          "dev": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "dupes": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": "unchanged",
+            "state": "skipped"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 7892992,
+          "disk_dirs": 9,
+          "disk_files": 11,
+          "dupes_groups": 1,
+          "dupes_state": "completed",
+          "large_found": 4,
+          "large_state": "completed",
+          "smart_items": 2,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": null,
+        "modules_skipped_unchanged": true,
+        "peak_rss_kib": 57360,
+        "rss_after_kib": 57360,
+        "rss_before_kib": 57360,
+        "rss_delta_peak_kib": 0,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798825665334,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 9,
+        "wal_peak_bytes": 828152,
+        "wall_ms": 5,
+        "watcher_unavailable": false
+      },
+      "single_large_file": {
+        "changeset": {
+          "added": 1,
+          "changed_directories": 1,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "directories_refreshed": 0,
+        "external_subprocesses": 1,
+        "module_ms": {
+          "disk": 0,
+          "dupes": 103,
+          "large": 2,
+          "smart": 102
+        },
+        "module_reuse_reasons": {
+          "dev": "unaffected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "affected_by_changes",
+          "large": "affected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "peak_rss_kib": 57824,
+        "refresh_ms": 15,
+        "refresh_ok": true,
+        "scan_wall_ms": 173,
+        "state": "completed",
+        "status": "completed",
+        "total_ms": 197
+      },
+      "single_ordinary_file": {
+        "changeset": {
+          "added": 1,
+          "changed_directories": 1,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "directories_refreshed": 0,
+        "external_subprocesses": 1,
+        "module_ms": {
+          "disk": 0,
+          "smart": 103
+        },
+        "module_reuse_reasons": {
+          "dev": "unaffected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "unaffected_by_changes",
+          "large": "unaffected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "peak_rss_kib": 57904,
+        "refresh_ms": 30,
+        "refresh_ok": true,
+        "scan_wall_ms": 148,
+        "state": "completed",
+        "status": "completed",
+        "total_ms": 186
+      },
+      "single_project_file": {
+        "changeset": {
+          "added": 0,
+          "changed_directories": 1,
+          "removed": 0,
+          "truncated": false,
+          "updated": 1
+        },
+        "directories_refreshed": 0,
+        "external_subprocesses": 11,
+        "module_ms": {
+          "dev": 539,
+          "disk": 0,
+          "smart": 113
+        },
+        "module_reuse_reasons": {
+          "dev": "affected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "unaffected_by_changes",
+          "large": "unaffected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "peak_rss_kib": 57904,
+        "refresh_ms": 3,
+        "refresh_ok": true,
+        "scan_wall_ms": 620,
+        "state": "completed",
+        "status": "completed",
+        "total_ms": 637
+      }
+    },
+    "dataset_a_multi_ecosystem_fixture": {
+      "dataset": "dataset_a_multi_ecosystem_fixture",
+      "first_full": {
+        "accounting_mode": null,
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": true,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 17,
+            "excluded_count": 0,
+            "observed_files": 15,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": 0,
+        "directories_enumerated_inventory": 17,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 3529,
+        "entries_observed": 31,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 13,
+        "files_observed": 15,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 6291456,
+          "bytesRead": 14716944,
+          "cargoProcesses": 1,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 3,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 3,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 17,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 31,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 17,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 3,
+          "contentReads": 3,
+          "contentSampleReads": 3,
+          "directoryEnumerationSessions": 17,
+          "directoryFirstVisitCount": 17,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 13,
+          "fileContentReads": 0,
+          "fullContentHashes": 3,
+          "gitProcesses": 1,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 142,
+          "indexRowsRead": 178,
+          "manifestReads": 2,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 31,
+          "otherProcesses": 11,
+          "processNames": {
+            "cargo": 1,
+            "git": 1,
+            "go": 2,
+            "mount": 1,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 17,
+          "verificationReads": 2
+        },
+        "finished_at_ms": 1798825627485,
+        "first_result_ms": 2666,
+        "index_bytes": 753776,
+        "index_elapsed_ms": 35,
+        "index_errors": 0,
+        "index_fallback_reason": "full_rebuild_requested",
+        "index_fell_back_to_full": true,
+        "module_ms": {
+          "dev": 847,
+          "disk": 0,
+          "dupes": 113,
+          "large": 3,
+          "smart": 112
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 3,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 6369280,
+          "disk_dirs": 17,
+          "disk_files": 16,
+          "dupes_groups": 1,
+          "dupes_state": "completed",
+          "large_found": 3,
+          "large_state": "completed",
+          "smart_items": 2,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 849,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 62512,
+        "rss_after_kib": 56496,
+        "rss_before_kib": 16944,
+        "rss_delta_peak_kib": 45568,
+        "scan_mode": "full",
+        "started_at_ms": 1798825623937,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 15,
+        "wal_peak_bytes": 716912,
+        "wall_ms": 3545,
+        "watcher_unavailable": false
+      },
+      "force_full": {
+        "accounting_mode": null,
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": true,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 18,
+            "excluded_count": 0,
+            "observed_files": 16,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": 0,
+        "directories_enumerated_inventory": 18,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 469,
+        "entries_observed": 33,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 11,
+        "files_observed": 16,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 6291456,
+          "bytesRead": 14716944,
+          "cargoProcesses": 1,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 3,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 3,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 18,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 33,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 18,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 3,
+          "contentReads": 3,
+          "contentSampleReads": 3,
+          "directoryEnumerationSessions": 18,
+          "directoryFirstVisitCount": 18,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 11,
+          "fileContentReads": 0,
+          "fullContentHashes": 3,
+          "gitProcesses": 0,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 142,
+          "indexRowsRead": 182,
+          "manifestReads": 2,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 33,
+          "otherProcesses": 10,
+          "processNames": {
+            "cargo": 1,
+            "go": 2,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 18,
+          "verificationReads": 2
+        },
+        "finished_at_ms": 1798825628093,
+        "first_result_ms": 2,
+        "index_bytes": 980376,
+        "index_elapsed_ms": 1,
+        "index_errors": 0,
+        "index_fallback_reason": "full_rebuild_requested",
+        "index_fell_back_to_full": true,
+        "module_ms": {
+          "dev": 434,
+          "disk": 0,
+          "dupes": 106,
+          "large": 4,
+          "smart": 106
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 3,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 6369280,
+          "disk_dirs": 17,
+          "disk_files": 16,
+          "dupes_groups": 1,
+          "dupes_state": "completed",
+          "large_found": 3,
+          "large_state": "completed",
+          "smart_items": 2,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 436,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 57056,
+        "rss_after_kib": 57072,
+        "rss_before_kib": 56896,
+        "rss_delta_peak_kib": 160,
+        "scan_mode": "full",
+        "started_at_ms": 1798825627621,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 16,
+        "wal_peak_bytes": 943512,
+        "wall_ms": 469,
+        "watcher_unavailable": false
+      },
+      "no_change": {
+        "accounting_mode": "incremental_delta",
+        "changeset": {
+          "added": 2,
+          "changed_directories": 2,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 17,
+            "excluded_count": 0,
+            "observed_files": 15,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": 0,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 3,
+        "elapsed_status_ms": 126,
+        "entries_observed": 0,
+        "entries_refreshed": 6,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 1,
+        "events_received": 3,
+        "external_subprocesses": 1,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.5,
+          "bytesHashed": 0,
+          "bytesRead": 0,
+          "cargoProcesses": 0,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 3,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 6,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 3,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 0,
+          "contentReads": 0,
+          "contentSampleReads": 0,
+          "directoryEnumerationSessions": 3,
+          "directoryFirstVisitCount": 2,
+          "directoryReenumerationSessions": 1,
+          "externalProcesses": 1,
+          "fileContentReads": 0,
+          "fullContentHashes": 0,
+          "gitProcesses": 0,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 28,
+          "indexRowsRead": 58,
+          "manifestReads": 0,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 6,
+          "otherProcesses": 1,
+          "processNames": {
+            "pkgutil": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 2,
+          "verificationReads": 0
+        },
+        "finished_at_ms": 1798825627618,
+        "first_result_ms": 2,
+        "index_bytes": 840296,
+        "index_elapsed_ms": 1,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {
+          "disk": 0,
+          "smart": 105
+        },
+        "module_reuse_reasons": {
+          "dev": "unaffected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "unaffected_by_changes",
+          "large": "unaffected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unaffected_by_changes",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 3,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 6369280,
+          "disk_dirs": 17,
+          "disk_files": 16,
+          "dupes_groups": 1,
+          "dupes_state": "completed",
+          "large_found": 3,
+          "large_state": "completed",
+          "smart_items": 2,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 107,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 56896,
+        "rss_after_kib": 56896,
+        "rss_before_kib": 56496,
+        "rss_delta_peak_kib": 400,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798825627488,
+        "state": "completed",
+        "subtrees_refreshed": 1,
+        "unique_file_objects": 16,
+        "wal_peak_bytes": 803432,
+        "wall_ms": 126,
+        "watcher_unavailable": false
+      }
+    },
+    "dataset_b_100k_files": {
+      "dataset": "dataset_b_100k_files",
+      "first_full": {
+        "accounting_mode": null,
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": true,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 101,
+            "excluded_count": 0,
+            "observed_files": 100000,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": 70,
+        "directories_enumerated_inventory": 101,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 4126,
+        "entries_observed": 100100,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 13,
+        "files_observed": 100000,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 0,
+          "bytesRead": 218,
+          "cargoProcesses": 1,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 101,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 100100,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 101,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 0,
+          "contentReads": 0,
+          "contentSampleReads": 0,
+          "directoryEnumerationSessions": 101,
+          "directoryFirstVisitCount": 101,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 13,
+          "fileContentReads": 0,
+          "fullContentHashes": 0,
+          "gitProcesses": 1,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 4,
+          "indexRowsRead": 100101,
+          "manifestReads": 1,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 100100,
+          "otherProcesses": 11,
+          "processNames": {
+            "cargo": 1,
+            "git": 1,
+            "go": 2,
+            "mount": 1,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 101,
+          "verificationReads": 0
+        },
+        "finished_at_ms": 1798825636532,
+        "first_result_ms": 3590,
+        "index_bytes": 42726368,
+        "index_elapsed_ms": 642,
+        "index_errors": 0,
+        "index_fallback_reason": "full_rebuild_requested",
+        "index_fell_back_to_full": true,
+        "module_ms": {
+          "dev": 532,
+          "disk": 70,
+          "dupes": 1,
+          "large": 2,
+          "smart": 103
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 0,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 0,
+          "disk_dirs": 100,
+          "disk_files": 100000,
+          "dupes_groups": 0,
+          "dupes_state": "completed",
+          "large_found": 0,
+          "large_state": "completed",
+          "smart_items": 0,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 603,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 77760,
+        "rss_after_kib": 77760,
+        "rss_before_kib": 14896,
+        "rss_delta_peak_kib": 62864,
+        "scan_mode": "full",
+        "started_at_ms": 1798825632388,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 100000,
+        "wal_peak_bytes": 19149792,
+        "wall_ms": 4141,
+        "watcher_unavailable": false
+      },
+      "no_change": {
+        "accounting_mode": "reused",
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "complete",
+            "enumerated_directories": 101,
+            "excluded_count": 0,
+            "observed_files": 100000,
+            "partial_reasons": [],
+            "permission_denied": 0
+          }
+        ],
+        "derive_disk_ms": null,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 5,
+        "entries_observed": 0,
+        "entries_refreshed": 0,
+        "error_code": null,
+        "error_message": null,
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 0,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 0.0,
+          "bytesHashed": 0,
+          "bytesRead": 0,
+          "cargoProcesses": 0,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 0,
+          "contentReads": 0,
+          "contentSampleReads": 0,
+          "directoryEnumerationSessions": 0,
+          "directoryFirstVisitCount": 0,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 0,
+          "fileContentReads": 0,
+          "fullContentHashes": 0,
+          "gitProcesses": 0,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 0,
+          "indexRowsRead": 0,
+          "manifestReads": 0,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 0,
+          "otherProcesses": 0,
+          "processNames": {},
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 0,
+          "verificationReads": 0
+        },
+        "finished_at_ms": 1798825636543,
+        "first_result_ms": null,
+        "index_bytes": 42726368,
+        "index_elapsed_ms": 0,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {},
+        "module_reuse_reasons": {},
+        "modules": {
+          "dev": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "dupes": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": "unchanged",
+            "state": "skipped"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 0,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 0,
+          "disk_dirs": 100,
+          "disk_files": 100000,
+          "dupes_groups": 0,
+          "dupes_state": "completed",
+          "large_found": 0,
+          "large_state": "completed",
+          "smart_items": 0,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": null,
+        "modules_skipped_unchanged": true,
+        "peak_rss_kib": 77808,
+        "rss_after_kib": 77808,
+        "rss_before_kib": 77760,
+        "rss_delta_peak_kib": 48,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798825636535,
+        "state": "completed",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 100000,
+        "wal_peak_bytes": 19149792,
+        "wall_ms": 5,
+        "watcher_unavailable": false
+      }
+    },
+    "real_develop_dir": {
+      "dataset": "real_develop_dir",
+      "first_full": {
+        "accounting_mode": null,
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": true,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 65983,
+            "excluded_count": 0,
+            "observed_files": 773723,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 2
+          }
+        ],
+        "derive_disk_ms": 720,
+        "directories_enumerated_inventory": 65983,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 21332,
+        "entries_observed": 847390,
+        "entries_refreshed": 0,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 216,
+        "files_observed": 773723,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.00012124335056,
+          "bytesHashed": 65093763,
+          "bytesRead": 119631200,
+          "cargoProcesses": 171,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 11,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 21,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 65991,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 847462,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 65989,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 11,
+          "contentReads": 21,
+          "contentSampleReads": 21,
+          "directoryEnumerationSessions": 65991,
+          "directoryFirstVisitCount": 65983,
+          "directoryReenumerationSessions": 8,
+          "externalProcesses": 216,
+          "fileContentReads": 0,
+          "fullContentHashes": 11,
+          "gitProcesses": 34,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 21828,
+          "indexRowsRead": 1871760,
+          "manifestReads": 990,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 847462,
+          "otherProcesses": 12,
+          "processNames": {
+            "cargo": 171,
+            "git": 34,
+            "go": 2,
+            "mount": 2,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 65983,
+          "verificationReads": 5
+        },
+        "finished_at_ms": 1798825661420,
+        "first_result_ms": 12289,
+        "index_bytes": 303569856,
+        "index_elapsed_ms": 8894,
+        "index_errors": 2,
+        "index_fallback_reason": "full_rebuild_requested",
+        "index_fell_back_to_full": true,
+        "module_ms": {
+          "dev": 9028,
+          "disk": 720,
+          "dupes": 319,
+          "large": 108,
+          "smart": 107
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 616,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 128408068096,
+          "disk_dirs": 65982,
+          "disk_files": 657947,
+          "dupes_groups": 4,
+          "dupes_state": "completed",
+          "large_found": 4,
+          "large_state": "completed",
+          "smart_items": 0,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 9750,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 326240,
+        "rss_after_kib": 326240,
+        "rss_before_kib": 15056,
+        "rss_delta_peak_kib": 311184,
+        "scan_mode": "full",
+        "started_at_ms": 1798825640070,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 657947,
+        "wal_peak_bytes": 65903552,
+        "wall_ms": 21347,
+        "watcher_unavailable": false
+      },
+      "no_change": {
+        "accounting_mode": "reused",
+        "changeset": {
+          "added": 0,
+          "changed_directories": 0,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": false,
+          "updated": 0
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 65983,
+            "excluded_count": 0,
+            "observed_files": 773723,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 2
+          }
+        ],
+        "derive_disk_ms": null,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 0,
+        "elapsed_status_ms": 30,
+        "entries_observed": 0,
+        "entries_refreshed": 0,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 0,
+        "events_received": 0,
+        "external_subprocesses": 0,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 0.0,
+          "bytesHashed": 0,
+          "bytesRead": 0,
+          "cargoProcesses": 0,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 0,
+          "contentReads": 0,
+          "contentSampleReads": 0,
+          "directoryEnumerationSessions": 0,
+          "directoryFirstVisitCount": 0,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 0,
+          "fileContentReads": 0,
+          "fullContentHashes": 0,
+          "gitProcesses": 0,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 0,
+          "indexRowsRead": 0,
+          "manifestReads": 0,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 0,
+          "otherProcesses": 0,
+          "processNames": {},
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 0,
+          "verificationReads": 0
+        },
+        "finished_at_ms": 1798825661455,
+        "first_result_ms": null,
+        "index_bytes": 303569856,
+        "index_elapsed_ms": 0,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {},
+        "module_reuse_reasons": {},
+        "modules": {
+          "dev": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "disk": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "dupes": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "large": {
+            "message": "unchanged",
+            "state": "skipped"
+          },
+          "smart": {
+            "message": "unchanged",
+            "state": "skipped"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 616,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 128408068096,
+          "disk_dirs": 65982,
+          "disk_files": 657947,
+          "dupes_groups": 4,
+          "dupes_state": "completed",
+          "large_found": 4,
+          "large_state": "completed",
+          "smart_items": 0,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": null,
+        "modules_skipped_unchanged": true,
+        "peak_rss_kib": 330416,
+        "rss_after_kib": 330416,
+        "rss_before_kib": 330352,
+        "rss_delta_peak_kib": 64,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798825661422,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 657947,
+        "wal_peak_bytes": 65903552,
+        "wall_ms": 30,
+        "watcher_unavailable": false
+      }
+    },
+    "real_home": {
+      "dataset": "real_home",
+      "first_full": {
+        "accounting_mode": "full_recompute",
+        "changeset": {
+          "added": 1,
+          "changed_directories": 19,
+          "invalidated_subtrees": 0,
+          "removed": 1,
+          "truncated": true,
+          "updated": 30
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 378398,
+            "excluded_count": 0,
+            "observed_files": 2504973,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 3
+          }
+        ],
+        "derive_disk_ms": 2572,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 25,
+        "elapsed_status_ms": 58479,
+        "entries_observed": 0,
+        "entries_refreshed": 853,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 154,
+        "events_received": 177,
+        "external_subprocesses": 136,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0000977806436608,
+          "bytesHashed": 144892484,
+          "bytesRead": 291227103,
+          "cargoProcesses": 75,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 23,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 33,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 378435,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 2937059,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 378431,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 23,
+          "contentReads": 33,
+          "contentSampleReads": 33,
+          "directoryEnumerationSessions": 378435,
+          "directoryFirstVisitCount": 378398,
+          "directoryReenumerationSessions": 37,
+          "externalProcesses": 136,
+          "fileContentReads": 0,
+          "fullContentHashes": 23,
+          "gitProcesses": 48,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 41870,
+          "indexRowsRead": 5994847,
+          "manifestReads": 1018,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 2937059,
+          "otherProcesses": 13,
+          "processNames": {
+            "cargo": 75,
+            "git": 48,
+            "go": 2,
+            "mount": 3,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 378398,
+          "verificationReads": 12
+        },
+        "finished_at_ms": 1798822419966,
+        "first_result_ms": 45157,
+        "index_bytes": 1027180536,
+        "index_elapsed_ms": 39811,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {
+          "dev": 13278,
+          "disk": 2572,
+          "dupes": 541,
+          "large": 125,
+          "smart": 215
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1306,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 239761354752,
+          "disk_dirs": 378397,
+          "disk_files": 2382959,
+          "dupes_groups": 9,
+          "dupes_state": "completed",
+          "large_found": 33,
+          "large_state": "completed",
+          "smart_items": 376,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 15867,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 925312,
+        "rss_after_kib": 925312,
+        "rss_before_kib": 14768,
+        "rss_delta_peak_kib": 910544,
+        "scan_mode": "full",
+        "started_at_ms": 1798822361469,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 2382959,
+        "wal_peak_bytes": 187381752,
+        "wall_ms": 58494,
+        "watcher_unavailable": false
+      },
+      "no_change": {
+        "accounting_mode": "full_recompute",
+        "changeset": {
+          "added": 0,
+          "changed_directories": 15,
+          "invalidated_subtrees": 0,
+          "removed": 0,
+          "truncated": false,
+          "updated": 24
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 378398,
+            "excluded_count": 0,
+            "observed_files": 2504973,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 3
+          }
+        ],
+        "derive_disk_ms": 2551,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 17,
+        "elapsed_status_ms": 16419,
+        "entries_observed": 0,
+        "entries_refreshed": 382,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 87,
+        "events_received": 104,
+        "external_subprocesses": 134,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 144892484,
+          "bytesRead": 291227103,
+          "cargoProcesses": 75,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 23,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 33,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 29,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 463,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 29,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 23,
+          "contentReads": 33,
+          "contentSampleReads": 33,
+          "directoryEnumerationSessions": 29,
+          "directoryFirstVisitCount": 29,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 134,
+          "fileContentReads": 0,
+          "fullContentHashes": 23,
+          "gitProcesses": 47,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 41865,
+          "indexRowsRead": 5994842,
+          "manifestReads": 1018,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 463,
+          "otherProcesses": 12,
+          "processNames": {
+            "cargo": 75,
+            "git": 47,
+            "go": 2,
+            "mount": 2,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 29,
+          "verificationReads": 12
+        },
+        "finished_at_ms": 1798822436389,
+        "first_result_ms": 3705,
+        "index_bytes": 1027180536,
+        "index_elapsed_ms": 1097,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {
+          "dev": 12675,
+          "disk": 2563,
+          "dupes": 442,
+          "large": 127,
+          "smart": 111
+        },
+        "module_reuse_reasons": {
+          "dev": "affected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "affected_by_changes",
+          "large": "affected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1306,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 239761354752,
+          "disk_dirs": 378397,
+          "disk_files": 2382959,
+          "dupes_groups": 9,
+          "dupes_state": "completed",
+          "large_found": 33,
+          "large_state": "completed",
+          "smart_items": 376,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 15267,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 1138880,
+        "rss_after_kib": 1138896,
+        "rss_before_kib": 925312,
+        "rss_delta_peak_kib": 213568,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798822419968,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 2382959,
+        "wal_peak_bytes": 187381752,
+        "wall_ms": 16418,
+        "watcher_unavailable": false
+      }
+    },
+    "real_internal_disk": {
+      "dataset": "real_internal_disk",
+      "first_full": {
+        "accounting_mode": "full_recompute",
+        "changeset": {
+          "added": 3,
+          "changed_directories": 86,
+          "invalidated_subtrees": 1,
+          "removed": 1,
+          "truncated": true,
+          "updated": 107
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 744007,
+            "excluded_count": 1,
+            "observed_files": 3469980,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 289
+          }
+        ],
+        "derive_disk_ms": 4798,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 95,
+        "elapsed_status_ms": 95655,
+        "entries_observed": 0,
+        "entries_refreshed": 106737,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 532,
+        "events_received": 625,
+        "external_subprocesses": 137,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.000143815851195,
+          "bytesHashed": 1894987910,
+          "bytesRead": 3969732195,
+          "cargoProcesses": 75,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 105,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 367,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 744114,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 4461540,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 743823,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 105,
+          "contentReads": 367,
+          "contentSampleReads": 367,
+          "directoryEnumerationSessions": 744114,
+          "directoryFirstVisitCount": 744007,
+          "directoryReenumerationSessions": 107,
+          "externalProcesses": 137,
+          "fileContentReads": 0,
+          "fullContentHashes": 105,
+          "gitProcesses": 48,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 42037,
+          "indexRowsRead": 8686221,
+          "manifestReads": 1018,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 4461540,
+          "otherProcesses": 14,
+          "processNames": {
+            "cargo": 75,
+            "git": 48,
+            "go": 2,
+            "mount": 4,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 744007,
+          "verificationReads": 19
+        },
+        "finished_at_ms": 1798822330458,
+        "first_result_ms": 75818,
+        "index_bytes": 1549226544,
+        "index_elapsed_ms": 68044,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {
+          "dev": 19786,
+          "disk": 4798,
+          "dupes": 5027,
+          "large": 129,
+          "smart": 325
+        },
+        "module_reuse_reasons": {
+          "dev": "changeset_truncated",
+          "disk": "derived_from_index",
+          "dupes": "changeset_truncated",
+          "large": "changeset_truncated",
+          "smart": "changeset_truncated"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1306,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 376667873280,
+          "disk_dirs": 743997,
+          "disk_files": 3293863,
+          "dupes_groups": 14,
+          "dupes_state": "completed",
+          "large_found": 68,
+          "large_state": "completed",
+          "smart_items": 380,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 24602,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 1215104,
+        "rss_after_kib": 802848,
+        "rss_before_kib": 14960,
+        "rss_delta_peak_kib": 1200144,
+        "scan_mode": "full",
+        "started_at_ms": 1798822234783,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 3293827,
+        "wal_peak_bytes": 284865072,
+        "wall_ms": 95672,
+        "watcher_unavailable": false
+      },
+      "no_change": {
+        "accounting_mode": "full_recompute",
+        "changeset": {
+          "added": 1,
+          "changed_directories": 29,
+          "invalidated_subtrees": 1,
+          "removed": 1,
+          "truncated": false,
+          "updated": 47
+        },
+        "coverage": [
+          {
+            "coverage_state": "partial",
+            "enumerated_directories": 744007,
+            "excluded_count": 1,
+            "observed_files": 3469980,
+            "partial_reasons": [
+              "permission_denied"
+            ],
+            "permission_denied": 289
+          }
+        ],
+        "derive_disk_ms": 3939,
+        "directories_enumerated_inventory": 0,
+        "directories_refreshed": 37,
+        "elapsed_status_ms": 30425,
+        "entries_observed": 0,
+        "entries_refreshed": 16307,
+        "error_code": "PARTIAL_COVERAGE",
+        "error_message": "coverage partial",
+        "events_merged": 186,
+        "events_received": 229,
+        "external_subprocesses": 135,
+        "files_observed": 0,
+        "filesystem_access": {
+          "baseEnumerationFactor": 1.0,
+          "bytesHashed": 1894987910,
+          "bytesRead": 3969732195,
+          "cargoProcesses": 75,
+          "consumerContentHashes": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 105,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerContentReads": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 367,
+            "index_read": 0,
+            "inventory": 0,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerDirectoryVisits": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 49,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerMetadataLookups": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 16388,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "consumerNativeBulk": {
+            "accounting": 0,
+            "application": 0,
+            "developer": 0,
+            "disk": 0,
+            "dupes": 0,
+            "index_read": 0,
+            "inventory": 49,
+            "large": 0,
+            "smart": 0,
+            "snapshot": 0,
+            "verification": 0
+          },
+          "contentHashes": 105,
+          "contentReads": 367,
+          "contentSampleReads": 367,
+          "directoryEnumerationSessions": 49,
+          "directoryFirstVisitCount": 49,
+          "directoryReenumerationSessions": 0,
+          "externalProcesses": 135,
+          "fileContentReads": 0,
+          "fullContentHashes": 105,
+          "gitProcesses": 47,
+          "hashCacheHits": 0,
+          "hashCacheMisses": 0,
+          "indexQueries": 42032,
+          "indexRowsRead": 8686208,
+          "manifestReads": 1018,
+          "metadataFallbackLookups": 0,
+          "metadataLookups": 16388,
+          "otherProcesses": 13,
+          "processNames": {
+            "cargo": 75,
+            "git": 47,
+            "go": 2,
+            "mount": 3,
+            "npm": 1,
+            "pkgutil": 1,
+            "pnpm": 1,
+            "python3": 2,
+            "uv": 2,
+            "yarn": 1
+          },
+          "securityRevalidationReads": 0,
+          "uniqueDirectoryObjects": 49,
+          "verificationReads": 19
+        },
+        "finished_at_ms": 1798822360889,
+        "first_result_ms": 8225,
+        "index_bytes": 1549312560,
+        "index_elapsed_ms": 4170,
+        "index_errors": 0,
+        "index_fallback_reason": null,
+        "index_fell_back_to_full": false,
+        "module_ms": {
+          "dev": 22111,
+          "disk": 3978,
+          "dupes": 4931,
+          "large": 127,
+          "smart": 215
+        },
+        "module_reuse_reasons": {
+          "dev": "affected_by_changes",
+          "disk": "derived_from_index",
+          "dupes": "affected_by_changes",
+          "large": "affected_by_changes",
+          "smart": "affected_by_changes"
+        },
+        "modules": {
+          "dev": {
+            "message": null,
+            "state": "done"
+          },
+          "disk": {
+            "message": null,
+            "state": "done"
+          },
+          "dupes": {
+            "message": null,
+            "state": "done"
+          },
+          "large": {
+            "message": null,
+            "state": "done"
+          },
+          "smart": {
+            "message": null,
+            "state": "done"
+          }
+        },
+        "modules_output": {
+          "dev_projects": 1306,
+          "dev_state": "Completed",
+          "disk_allocated_bytes": 376667873280,
+          "disk_dirs": 743997,
+          "disk_files": 3293863,
+          "dupes_groups": 14,
+          "dupes_state": "completed",
+          "large_found": 68,
+          "large_state": "completed",
+          "smart_items": 380,
+          "smart_state": "completed"
+        },
+        "modules_phase_ms": 26158,
+        "modules_skipped_unchanged": false,
+        "peak_rss_kib": 1350496,
+        "rss_after_kib": 878432,
+        "rss_before_kib": 802848,
+        "rss_delta_peak_kib": 547648,
+        "scan_mode": "incremental",
+        "started_at_ms": 1798822330461,
+        "state": "partial",
+        "subtrees_refreshed": 0,
+        "unique_file_objects": 3293826,
+        "wal_peak_bytes": 284865072,
+        "wall_ms": 30425,
+        "watcher_unavailable": false
+      }
+    }
+  },
+  "note": "All dataset rows now come from the same candidate commit 7d396ba and same release benchmark binary sha256 de6db64d.... Real HOME/internal scans had natural filesystem churn; strict no-change measured on controlled fixtures."
+}

@@ -1,0 +1,46 @@
+{
+  "platform": "x86_64-pc-windows-msvc",
+  "installed_rust_targets": [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-linux-android",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-musl"
+  ],
+  "checks": {
+    "muxlayer-cleanup_cross_check": {
+      "status": "PASS",
+      "exit_code": 0,
+      "command": "cargo check -p muxlayer-cleanup --target x86_64-pc-windows-msvc --offline",
+      "notes": "3 dead-code warnings only (existing platform cfg warnings)"
+    },
+    "muxlayer-index_cross_check": {
+      "status": "BLOCKED",
+      "exit_code": 101,
+      "error": "libsqlite3-sys cc build for x86_64-pc-windows-msvc fails: clang fatal error: stdlib.h file not found (MSVC SDK not installed)",
+      "command": "cargo check -p muxlayer-index --target x86_64-pc-windows-msvc --offline"
+    },
+    "tauri_windows_check": {
+      "status": "BLOCKED",
+      "exit_code": 101,
+      "error": "failed to download vswhom v0.1.0 (offline crates missing for Windows Tauri target)",
+      "command": "cargo check --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc --offline"
+    }
+  },
+  "windows_native_runtime": "BLOCKED (no Windows machine/VM; no system SDK installation attempted)",
+  "windows_acceptance_package": [
+    "scripts/cleanup-engine-audit/windows/acceptance.ps1",
+    "benchmark.ps1",
+    "inventory-validation.ps1",
+    "incremental-validation.ps1",
+    "index-validation.ps1",
+    "coverage-validation.ps1",
+    "accounting-validation.ps1",
+    "desktop-validation.md",
+    "README.md"
+  ],
+  "safety": "No destructive Windows execution capability claimed; unverified paths remain gated/disabled."
+}

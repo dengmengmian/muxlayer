@@ -1,0 +1,20 @@
+{
+  "app_bundle_path": "src-tauri/target/debug/bundle/macos/MuxLayer.app",
+  "app_identifier": "com.mengmian.agentgate.cleanup-r8-acceptance",
+  "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+  "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+  "binary_hash": "01d3dca279aebecb58b7486d23e63afe99cfac00b379f08da3698aa006e78f81",
+  "build_profile": "debug",
+  "build_result": "PASS",
+  "process_id": 30452,
+  "real_webview": true,
+  "real_tauri_backend": true,
+  "isolated_appdata": "/private/tmp/muxlayer-r9-a-final-desktop-lab/lab/home/Library/Application Support/com.mengmian.agentgate.cleanup-r8-acceptance",
+  "test_method": "scripts/cleanup-acceptance/s_r8_desktop.py --mode lab (AX/CGEvent via r3ui)",
+  "automation_result": "BLOCKED_DISPLAY_SHIELD: r3ui trusted=true but windows list only Window Server Display Shield/loginwindow; no MuxLayer AX tree/screenshot/interaction",
+  "app_log": [
+    "[gateway-manager] Agent Gateway start failed: Agent Gateway CLI is not installed"
+  ],
+  "D01_D40": "NOT_EXECUTED/BLOCKED (visibility); see desktop-acceptance.md",
+  "note": "No system permission or lock bypass attempted; app process was stopped and isolated lab cleaned."
+}
