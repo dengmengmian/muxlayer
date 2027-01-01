@@ -1,11 +1,13 @@
 //! Cross-module cleanup candidate selection and physical-space accounting.
 //!
 //! Business modules (Developer, Smart, Large, Dupes, Apps) may each discover
-//! the same path or the same physical file object. This module is the single
-//! authority that merges candidates by path, enforces conservative protection
-//! and duplicate-keep constraints, removes parent/child overlap, and computes
-//! `eligible_bytes`, `recommended_bytes`, `selected_bytes` and
-//! `estimated_reclaimable_bytes` from one selected set.
+//! the same path or the same physical file object. This module provides the
+//! unified candidate model that merges candidates by path, enforces
+//! conservative protection and duplicate-keep constraints, removes
+//! parent/child overlap, and computes `eligible_bytes`, `recommended_bytes`,
+//! `selected_bytes` and `estimated_reclaimable_bytes` from one selected set.
+//! It is not yet wired into the production UI/IPC plan pipeline; `fileplans`
+//! keeps its own execution-time safety checks until that adapter lands.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -248,6 +250,8 @@ impl Default for GlobalAccounting {
 #[derive(Debug, Clone, Default)]
 pub struct GlobalCandidateSet {
     candidates: Vec<CleanupCandidate>,
+    /// Source candidate ids (from any module) mapped to the merged primary id.
+    aliases: BTreeMap<String, String>,
 }
 
 impl GlobalCandidateSet {
@@ -257,22 +261,29 @@ impl GlobalCandidateSet {
     /// per-path accounting is counted once (max of module estimates).
     pub fn from_candidates(input: Vec<CleanupCandidate>) -> Self {
         let mut by_path: BTreeMap<PathBuf, CleanupCandidate> = BTreeMap::new();
+        let mut aliases: BTreeMap<String, String> = BTreeMap::new();
         for mut cand in input {
             let norm = cand.normalized_path();
             cand.path = norm.to_string_lossy().into_owned();
+            let source_id = cand.candidate_id.clone();
             match by_path.get_mut(&norm) {
-                Some(existing) => merge_into(existing, cand),
+                Some(existing) => {
+                    aliases.insert(source_id, existing.candidate_id.clone());
+                    merge_into(existing, cand);
+                }
                 None => {
                     cand.source_modules.sort();
                     cand.source_modules.dedup();
                     cand.matched_rules.sort();
                     cand.matched_rules.dedup();
+                    aliases.insert(source_id, cand.candidate_id.clone());
                     by_path.insert(norm, cand);
                 }
             }
         }
         Self {
             candidates: by_path.into_values().collect(),
+            aliases,
         }
     }
 
@@ -285,14 +296,30 @@ impl GlobalCandidateSet {
     /// reported in `blocked_candidates` and contribute only to
     /// `protected_bytes` (never to eligible/recommended/selected/reclaimable).
     pub fn summarize_selection(&self, selected: &[String]) -> GlobalAccounting {
-        let selected_set: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+        // Resolve every module's source candidate id to the merged primary id.
+        let selected_set: BTreeSet<String> = selected
+            .iter()
+            .filter_map(|id| {
+                self.aliases
+                    .get(id)
+                    .cloned()
+                    .or_else(|| self.candidates.iter().any(|c| &c.candidate_id == id).then(|| id.clone()))
+            })
+            .collect();
         let mut out = GlobalAccounting::default();
-        // Global eligible/recommended based on all candidates, using the same
-        // overlap and physical dedup rules as a selection.
+        let all_keeps: BTreeSet<PathBuf> = self
+            .candidates
+            .iter()
+            .filter_map(|c| c.keep_path.as_deref().map(normalize))
+            .collect();
+        // Eligible/recommended use the same keep/protection/eligibility rules
+        // and overlap/physical dedup as an actual selection.
         let eligible = self.resolve_roots(
             self.candidates
                 .iter()
-                .filter(|c| c.eligible && c.protection == ProtectionState::Allowed && !c.contains_protected)
+                .filter(|c| {
+                    c.eligible && self.blocked_reason(c, &all_keeps).is_none()
+                })
                 .cloned()
                 .collect(),
             &mut Vec::new(),
@@ -302,7 +329,9 @@ impl GlobalCandidateSet {
         let recommended = self.resolve_roots(
             self.candidates
                 .iter()
-                .filter(|c| c.eligible && c.default_selected && c.protection == ProtectionState::Allowed && !c.contains_protected)
+                .filter(|c| {
+                    c.eligible && c.default_selected && self.blocked_reason(c, &all_keeps).is_none()
+                })
                 .cloned()
                 .collect(),
             &mut Vec::new(),
@@ -312,18 +341,12 @@ impl GlobalCandidateSet {
 
         // Selected candidates: enforce protection, keep-copy, parent/child and
         // duplicate-group constraints before physical accounting.
-        let all_keeps: BTreeSet<PathBuf> = self
-            .candidates
-            .iter()
-            .filter_map(|c| c.keep_path.as_deref().map(normalize))
-            .collect();
         let mut selected_candidates: Vec<CleanupCandidate> = Vec::new();
         for cand in &self.candidates {
-            if !selected_set.contains(cand.candidate_id.as_str()) {
+            if !selected_set.contains(&cand.candidate_id) {
                 continue;
             }
-            let blocked_reason = self.blocked_reason(cand, &all_keeps, &selected_set);
-            if let Some(reason) = blocked_reason {
+            if let Some(reason) = self.blocked_reason(cand, &all_keeps) {
                 out.blocked_candidates.push(format!("{}:{reason}", cand.candidate_id));
                 if matches!(reason, "protected" | "contains_protected" | "keep_copy") {
                     out.protected_bytes = out.protected_bytes.saturating_add(cand.accounting.allocated_bytes);
@@ -351,7 +374,6 @@ impl GlobalCandidateSet {
         &self,
         cand: &CleanupCandidate,
         all_keeps: &BTreeSet<PathBuf>,
-        selected_set: &BTreeSet<&str>,
     ) -> Option<&'static str> {
         let cand_path = cand.normalized_path();
         if cand.protection != ProtectionState::Allowed {
@@ -359,6 +381,9 @@ impl GlobalCandidateSet {
         }
         if cand.kind == CandidateKind::Dir && cand.contains_protected {
             return Some("contains_protected");
+        }
+        if !cand.eligible {
+            return Some("ineligible");
         }
         if let Some(keep) = cand.keep_path.as_deref() {
             if path_truthy_prefix(&cand.path, keep) {
@@ -380,11 +405,8 @@ impl GlobalCandidateSet {
                 return Some("contains_protected");
             }
         }
-        // Duplicate group keep safety: if every other member of a duplicate
-        // group is selected and the keep path is inside a selected directory,
-        // that parent was already rejected above. If a candidate itself is the
-        // keep path, it is rejected by the keep path checks.
-        let _ = selected_set;
+        // Duplicate group keep safety: keep paths and directories containing a
+        // keep path are already rejected above.
         None
     }
 
@@ -832,17 +854,35 @@ mod tests {
         copy.duplicate_group = Some("g1".into());
         copy.keep_path = Some(keep.into());
         let keep_cand = file_candidate("keep", CandidateModule::Dupes, keep, 2048, None);
-        let mut parent = dir_candidate("parent", CandidateModule::Smart, "/Users/x", 2048);
+        let mut parent = dir_candidate("parent", CandidateModule::Smart, "/Users/x", 9999);
         parent.default_selected = true;
         let set = GlobalCandidateSet::from_candidates(vec![copy, keep_cand, parent]);
         let keep_summary = set.summarize_selection(&ids(&["keep"]));
         assert_eq!(keep_summary.selected_bytes, 0);
         assert!(keep_summary.blocked_candidates.iter().any(|b| b.contains("keep_copy")));
+        assert_eq!(keep_summary.eligible_bytes, 2048, "parent containing keep is not eligible");
         let parent_summary = set.summarize_selection(&ids(&["parent"]));
         assert_eq!(parent_summary.selected_bytes, 0);
         assert!(parent_summary.blocked_candidates.iter().any(|b| b.contains("keep_copy")));
+        assert_eq!(parent_summary.recommended_bytes, 2048, "recommended excludes keep-containing parent");
         let copy_summary = set.summarize_selection(&ids(&["copy"]));
         assert_eq!(copy_summary.selected_bytes, 2048);
+    }
+
+    #[test]
+    fn merged_module_aliases_select_the_same_candidate_and_ineligible_is_not_selected() {
+        let dev = file_candidate("dev-1", CandidateModule::Developer, "/w/target/debug/app", 2_000_000, None);
+        let large = file_candidate("large-1", CandidateModule::Large, "/w/target/debug/app", 2_000_000, None);
+        let mut ineligible = file_candidate("no", CandidateModule::Smart, "/Users/x/no.bin", 1024, None);
+        ineligible.eligible = false;
+        let set = GlobalCandidateSet::from_candidates(vec![dev, large, ineligible]);
+        let by_alias = set.summarize_selection(&ids(&["large-1"]));
+        assert_eq!(by_alias.selected_bytes, 2_000_000);
+        assert_eq!(by_alias.estimated_reclaimable_bytes, 2_000_000);
+        let blocked = set.summarize_selection(&ids(&["no"]));
+        assert_eq!(blocked.selected_bytes, 0);
+        assert!(blocked.blocked_candidates.iter().any(|b| b.contains("ineligible")));
+        assert_eq!(blocked.eligible_bytes, 2_000_000, "ineligible candidate excluded from eligible");
     }
 
     #[test]

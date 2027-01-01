@@ -1699,11 +1699,20 @@ impl CleanupManager {
                     if entry.change == "added" {
                         continue;
                     }
-                    // A deleted directory is handled through invalidated
-                    // subtrees above; a moved/renamed or metadata-updated
-                    // directory only matters when it is inside a dev root
-                    // (ancestor metadata updates do not change project data).
-                    if inside(&path) {
+                    // Metadata update of an ancestor directory (e.g. $HOME)
+                    // does not change descendant project data; an update of a
+                    // directory inside/equal to a dev root does.
+                    if entry.change == "updated" {
+                        if inside(&path) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    // A renamed/moved or removed ancestor can invalidate the
+                    // cached project path even without an invalidated subtree
+                    // (renames keep the subtree alive). Any overlap with a dev
+                    // root is therefore conservative and must re-run Developer.
+                    if overlaps(&path) {
                         return true;
                     }
                     if entry.change == "removed" {

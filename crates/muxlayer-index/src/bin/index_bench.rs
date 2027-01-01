@@ -487,10 +487,18 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
         let _ = db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let previous_files = report.accounting.files;
         for phase in ["write_1", "write_25", "write_50", "write_90", "staging_complete"] {
+            // Each phase starts from an independent copy of the checkpointed
+            // baseline so one phase's uncommitted staging rows cannot slow or
+            // contaminate the next phase's cleanup/write timing.
+            let phase_db = scale_dir.join(format!("phase-{phase}.sqlite"));
+            let _ = fs::remove_file(&phase_db);
+            let _ = fs::remove_file(format!("{}-wal", phase_db.display()));
+            let _ = fs::remove_file(format!("{}-shm", phase_db.display()));
+            fs::copy(&db_path, &phase_db).map_err(|e| e.to_string())?;
             let child = Command::new(&exe)
                 .args([
                     "--crash-phase",
-                    &db_path.to_string_lossy(),
+                    &phase_db.to_string_lossy(),
                     &scope,
                     &root.to_string_lossy(),
                     &scale.to_string(),
@@ -511,7 +519,7 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
                 .and_then(|l| serde_json::from_str::<serde_json::Value>(l.trim_start_matches("CRASH_CHILD_JSON:")).ok())
                 .unwrap_or_else(|| json!({}));
             let t_open = Instant::now();
-            let check = IndexDb::open(&db_path).map_err(|e| e.to_string())?;
+            let check = IndexDb::open(&phase_db).map_err(|e| e.to_string())?;
             let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
             let t_summary = Instant::now();
             let active_summary = query::summary(&check.conn, &scope)
@@ -546,6 +554,10 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
                 obj.insert("actual_exit_code".into(), json!(child.status.code()));
             }
             crash_matrix.push(row);
+            drop(check);
+            let _ = fs::remove_file(&phase_db);
+            let _ = fs::remove_file(format!("{}-wal", phase_db.display()));
+            let _ = fs::remove_file(format!("{}-shm", phase_db.display()));
         }
     }
 

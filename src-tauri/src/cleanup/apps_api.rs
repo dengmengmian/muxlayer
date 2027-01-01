@@ -71,19 +71,40 @@ fn path_stat_evidence(path: &std::path::Path) -> String {
     }
 }
 
+fn dir_children_evidence(dir: &std::path::Path) -> String {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return "missing".to_string();
+    };
+    let mut entries: Vec<String> = Vec::new();
+    for entry in read.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        entries.push(format!("{}={}", name, path_stat_evidence(&entry.path())));
+        if entries.len() >= 256 {
+            entries.push("truncated".to_string());
+            break;
+        }
+    }
+    entries.sort();
+    entries.join(",")
+}
+
 pub(crate) fn app_bundle_evidence(app: &AppInfo) -> String {
     let root = std::path::Path::new(&app.path);
     let contents = root.join("Contents");
     let info = contents.join("Info.plist");
     format!(
-        "{}|{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
         app.path,
         app.bundle_id.as_deref().unwrap_or(""),
         app.version.as_deref().unwrap_or(""),
         app.build_version.as_deref().unwrap_or(""),
         path_stat_evidence(root),
         path_stat_evidence(&contents),
-        path_stat_evidence(&info)
+        path_stat_evidence(&info),
+        path_stat_evidence(&contents.join("MacOS")),
+        dir_children_evidence(&contents.join("MacOS")),
+        dir_children_evidence(&contents.join("PlugIns")),
+        dir_children_evidence(&contents.join("Frameworks"))
     )
 }
 
@@ -825,6 +846,19 @@ mod tests {
         std::fs::write(bundle.join("Contents/payload"), b"v1").unwrap();
         let modified = app_bundle_evidence(&app);
         assert_ne!(same, modified, "bundle content mtime/size must change evidence");
+
+        let macos = bundle.join("Contents/MacOS");
+        std::fs::create_dir_all(&macos).unwrap();
+        let binary = macos.join("Test");
+        std::fs::write(&binary, b"binary-v1").unwrap();
+        let before_nested = app_bundle_evidence(&app);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::fs::write(&binary, b"binary-v2-longer").unwrap();
+        let nested_changed = app_bundle_evidence(&app);
+        assert_ne!(
+            before_nested, nested_changed,
+            "in-place nested bundle binary replacement must invalidate cached mdls"
+        );
 
         app.version = Some("2.0".to_string());
         let upgraded = app_bundle_evidence(&app);

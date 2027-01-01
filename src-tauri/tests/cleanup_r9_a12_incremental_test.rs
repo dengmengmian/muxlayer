@@ -721,4 +721,21 @@ fn ancestor_directory_update_does_not_invalidate_developer_scope() {
         manager.dev_changes_affect(&inside),
         "directory inside project root must still affect Developer"
     );
+    // Renaming/removing an ancestor directory without invalidated subtree facts
+    // (e.g. ~/code -> ~/code2 while project root ~/code/app moved) must still
+    // invalidate Developer rather than reusing stale project paths.
+    let removed_ancestor = ChangeSet {
+        removed_entries: vec![ChangeEntry {
+            change: "removed".to_string(),
+            ..entry(
+                fx.home.parent().unwrap().to_string_lossy().into_owned(),
+                "dir",
+            )
+        }],
+        ..Default::default()
+    };
+    assert!(
+        manager.dev_changes_affect(&removed_ancestor),
+        "removed/renamed ancestor directory must invalidate Developer"
+    );
 }

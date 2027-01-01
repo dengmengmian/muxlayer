@@ -114,8 +114,6 @@ pub fn is_corruption_text(text: &str) -> bool {
     lower.contains("malformed")
         || lower.contains("not a database")
         || lower.contains("corrupt")
-        || lower.contains("no such table")
-        || lower.contains("no such column")
         || lower.contains("file is encrypted")
         || lower.contains("database disk image is malformed")
 }
@@ -208,4 +206,18 @@ fn move_aside_corrupt(path: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod corruption_classifier_tests {
+    use super::is_corruption_text;
+
+    #[test]
+    fn schema_migration_errors_are_not_destructive_corruption() {
+        assert!(!is_corruption_text("no such column: storage_key"));
+        assert!(!is_corruption_text("no such table: index_scopes"));
+        assert!(is_corruption_text("database disk image is malformed"));
+        assert!(is_corruption_text("file is not a database"));
+    }
 }

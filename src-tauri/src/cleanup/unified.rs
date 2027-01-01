@@ -569,12 +569,18 @@ pub(crate) fn recover_corrupt_index(
     }
     let path = index_db_path(shared);
     let result: Result<Option<PathBuf>, AppError> = (|| {
+        // Serialize recovery with every writer through the index_db lock
+        // BEFORE taking the publication lock. No other ensure_index_db /
+        // sync_index call can open or recreate the database while we move it
+        // aside and install a fresh connection, and publication operations
+        // never wait on a long-running index operation.
+        let mut guard = shared
+            .index_db
+            .lock()
+            .map_err(|_| AppError::internal("索引状态不可用"))?;
+        *guard = None;
         {
             let publication = shared.publication_guard();
-            if let Ok(mut guard) = shared.index_db.lock() {
-                // Drop the writer connection so WAL/SHM files can be moved.
-                *guard = None;
-            }
             if let Ok(mut watchers) = shared.index_watchers.lock() {
                 watchers.clear();
             }
@@ -585,7 +591,12 @@ pub(crate) fn recover_corrupt_index(
         }
         let quarantined = muxlayer_index::db::quarantine_database_files(&path, "corrupt")
             .map_err(|e| AppError::internal(format!("无法隔离损坏索引：{e}")))?;
-        ensure_index_db(shared)?;
+        let (db, reopened_recovered) = open_or_recover(&path)
+            .map_err(|e| AppError::internal(format!("无法重新打开扫描索引：{e}")))?;
+        if reopened_recovered {
+            eprintln!("[cleanup] corrupt index database moved aside during reopen");
+        }
+        *guard = Some(db);
         Ok(quarantined)
     })();
     let now = now_ms();
@@ -594,13 +605,21 @@ pub(crate) fn recover_corrupt_index(
         .lock()
         .map_err(|_| AppError::internal("索引恢复状态不可用"))?;
     state.recovering = false;
-    state.last_at_ms = Some(now);
-    state.recovery_count = state.recovery_count.saturating_add(1);
-    if let Ok(Some(q)) = &result {
-        state.quarantined_path = Some(q.to_string_lossy().into_owned());
-    }
-    if result.is_err() {
-        state.reason = Some(format!("{}: {}", state.reason.clone().unwrap_or_default(), "recovery_failed"));
+    match &result {
+        Ok(quarantined) => {
+            state.last_at_ms = Some(now);
+            state.recovery_count = state.recovery_count.saturating_add(1);
+            if let Some(q) = quarantined {
+                state.quarantined_path = Some(q.to_string_lossy().into_owned());
+            }
+        }
+        Err(e) => {
+            state.reason = Some(format!(
+                "{}: recovery_failed: {}",
+                state.reason.clone().unwrap_or_default(),
+                e.message
+            ));
+        }
     }
     let evidence_path = shared
         .app_data_dir
@@ -1015,11 +1034,13 @@ fn run_index_sync(
             let corrupt = muxlayer_index::db::is_corruption_text(&msg);
             drop(guard);
             if corrupt {
-                let _ = recover_corrupt_index(shared, &msg);
-                return Err(AppError::new(
-                    "INDEX_RECOVERED",
-                    "扫描索引文件损坏，已隔离并重建索引；请重新扫描",
-                ));
+                return match recover_corrupt_index(shared, &msg) {
+                    Ok(()) => Err(AppError::new(
+                        "INDEX_RECOVERED",
+                        "扫描索引文件损坏，已隔离并重建索引；请重新扫描",
+                    )),
+                    Err(recovery_err) => Err(recovery_err),
+                };
             }
             return Err(AppError::internal(format!("索引同步失败：{msg}")));
         }
@@ -2225,9 +2246,11 @@ fn run_coordinator(
         }
         Err(e) => {
             let corrupt = muxlayer_index::db::is_corruption_text(&e.message);
-            if corrupt {
-                let _ = recover_corrupt_index(&shared, &e.message);
-            }
+            let recovery_error = if corrupt {
+                recover_corrupt_index(&shared, &e.message).err()
+            } else {
+                None
+            };
             // Cancellation keeps the previous snapshot and generation valid.
             // Any other failure invalidates caches but still preserves the
             // previous snapshot for display/rollback.
@@ -2237,6 +2260,9 @@ fn run_coordinator(
             }
             set_module(&shared, &job_id, "disk", "failed", Some(e.message.clone()));
             failures.push(format!("disk:{}", e.message));
+            if let Some(recovery_err) = recovery_error {
+                failures.push(format!("index_recovery:{}", recovery_err.message));
+            }
             for idx in [0usize, 1usize, 2usize] {
                 runtimes[idx].started = true;
                 runtimes[idx].terminal = true;
