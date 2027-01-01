@@ -81,9 +81,8 @@ mod stub {
                     && a.kind == b.kind
                     && a.dev == b.dev
                     && a.ino == b.ino
-                    && a.size == b.size
+                    && (a.kind != "file" || (a.size == b.size && a.blocks == b.blocks))
                     && a.mtime_ns == b.mtime_ns
-                    && a.blocks == b.blocks
             })
     }
 

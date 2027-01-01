@@ -66,7 +66,8 @@ use app::events::{PetClickThroughChanged, PetMemoryReset, PetOpenGateway, PetOpe
 use app::state::AppState;
 #[cfg(feature = "desktop")]
 use cleanup::events::{
-    CleanupPlanFinished, CleanupPlanProgress, CleanupScanFinished, CleanupScanProgress,
+    CleanupIndexUpdated, CleanupPlanFinished, CleanupPlanProgress, CleanupScanFinished,
+    CleanupScanProgress,
 };
 #[cfg(feature = "desktop")]
 use models::gateway::GatewayRuntimeState;
@@ -611,6 +612,17 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_scope_incremental_refresh,
             commands::cleanup_scope_incremental_refresh_cancel,
             commands::cleanup_open_full_disk_access_settings,
+            commands::cleanup_unified_scan_start,
+            commands::cleanup_unified_scan_status,
+            commands::cleanup_unified_scan_cancel,
+            commands::cleanup_index_status,
+            commands::cleanup_index_summary,
+            commands::cleanup_index_children,
+            commands::cleanup_index_files,
+            commands::cleanup_index_top,
+            commands::cleanup_index_lookup,
+            commands::cleanup_index_refresh,
+            commands::cleanup_index_reset,
         ])
         // tauri-specta removes the placeholder Channel type when registering events.
         .events(collect_events![
@@ -633,6 +645,7 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             CleanupScanFinished,
             CleanupPlanProgress,
             CleanupPlanFinished,
+            CleanupIndexUpdated,
         ])
 }
 

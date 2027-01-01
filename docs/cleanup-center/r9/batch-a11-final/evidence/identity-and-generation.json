@@ -1,0 +1,57 @@
+{
+  "batch": "A.1.1 Final",
+  "model": {
+    "FileIdentity": "dev, ino, ino_hi, size, mtime_ns, nlink, blocks, regular",
+    "ObjectIdentity": "volume, object_hi, object_lo",
+    "SnapDir/SnapFile": "ino + ino_hi",
+    "InventoryVersion": "scopes[{scope_fingerprint,root,volume_id,storage_key,generation,root_dir_id,coverage_partial}], protection_revision, configuration_revision"
+  },
+  "tests": [
+    {
+      "name": "high_bit_file_identities_are_preserved_and_not_zeroed",
+      "status": "passed",
+      "values": [
+        "0x8000000000000001",
+        "0xFFFFFFFFFFFFFFFE"
+      ],
+      "checks": []
+    },
+    {
+      "name": "windows_128bit_identities_are_distinct_and_cross_scope_hardlinks_dedupe_physically",
+      "status": "passed",
+      "values": [
+        "hi=1/2/3 lo=100 distinct",
+        "same volume+hi+lo counted once across scopes",
+        "all paths visible in snapshot"
+      ],
+      "checks": []
+    },
+    {
+      "name": "inventory_source_reads_one_fixed_generation_while_writer_publishes_next",
+      "status": "passed",
+      "checks": [
+        "fixed read transaction snapshot",
+        "new generation not visible to open source",
+        "verify_inventory_version false for old version",
+        "fresh source sees new generation"
+      ]
+    },
+    {
+      "name": "derived_disk_and_snapshot_match_index_without_filesystem_enumeration",
+      "status": "passed",
+      "checks": [
+        "derive 0 dir enumeration",
+        "verify_inventory_version",
+        "snapshot validation"
+      ]
+    }
+  ],
+  "fixes": {
+    "R9-068": "derive_views + IndexInventorySource use read transactions; writer test",
+    "R9-069": "identity_hi/lo read in derive and inventory source; symlink object stored; Windows public layer tests pass; Windows index cross-compile blocked by missing MSVC stdlib.h",
+    "R9-070": "removed .max(0) as u64 on identity; bit-preserving casts; boundary tests pass",
+    "R9-071/074": "InventoryVersion captured inside derive; verify_inventory_version checks active_generation/storage_key/volume/root; prepare CAS generation; DiskCache version validation",
+    "R9-072": "global hardlink dedup key (volume_id, hi, lo); path visibility retained",
+    "R9-075": "TreeSnapshot non-file identity match relaxed to kind/dev/ino/mtime; symlink metadata indexed; secure delete test passes"
+  }
+}

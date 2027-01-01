@@ -1,0 +1,49 @@
+{
+  "generatedAtMs": 1798785777812,
+  "note": "Synthetic metadata benchmark on local APFS; OS page cache is warm after first scale; no real user files touched.",
+  "results": [
+    {
+      "accounting": {
+        "allocatedBytes": 347064893440,
+        "attributedBytes": 357795299328,
+        "cloneAliases": 9990,
+        "confidence": "estimated",
+        "dirs": 625136,
+        "eligibleBytes": 0,
+        "estimatedReclaimableBytes": 347054407680,
+        "files": 5000000,
+        "hardlinksDeduped": 2499,
+        "logicalBytes": 357540167680,
+        "observedFreeSpaceDeltaBytes": null,
+        "quarantinedBytes": 0,
+        "recommendedBytes": 0,
+        "sharedBytes": 10740891648,
+        "symlinks": 0,
+        "symlinksBytes": 0,
+        "unknownBytes": 0
+      },
+      "batchUpdateMs": 0.473333,
+      "crashRecoveryMs": 0.9625,
+      "dbBytes": 1538428928,
+      "dirs": 625136,
+      "entries": 5627635,
+      "files": 5002499,
+      "finishMs": 15961.909875,
+      "identityMs": 0.031834,
+      "initMs": 4.008249999999999,
+      "largeDirRenameMs": 0.194334,
+      "pageMs": 317.854208,
+      "pageTotal": 5000000,
+      "peakRssKb": 527888,
+      "scale": 5000000,
+      "singleUpdateMs": 0.012208,
+      "summaryMs": 0.006541,
+      "top100Ms": 87.011583,
+      "top100Rows": 100,
+      "walPeakBytes": 22326312,
+      "writeMs": 43719.473,
+      "writeThroughputFilesPerSec": 83778.21959106205,
+      "writeTotalMs": 59681.382875
+    }
+  ]
+}

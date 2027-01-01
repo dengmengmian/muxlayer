@@ -1,0 +1,245 @@
+{
+  "batch": "A.1.1 Final",
+  "automated_fixture": {
+    "developer_projects": {
+      "fs_reference": 3,
+      "inventory_derived": 3,
+      "details": "Node/Python/Swift projects; per-project total/build/deps/source/other/activity bytes and kinds match; excluded project omitted"
+    },
+    "developer_assets": {
+      "fs_reference": 4,
+      "inventory_derived": 4,
+      "kinds": [
+        "node_modules",
+        "python_venv",
+        "python_cache",
+        "swift_build"
+      ],
+      "match": "allocated/cleanable/default_selected/reasons match"
+    },
+    "smart_rules": {
+      "parity": "FS reference vs index source identical ordered item signature",
+      "rules_covered_by_inventory_source_tests": [
+        "smart.app_cache.v1",
+        "smart.cache_generic.v1",
+        "smart.app_logs.v1",
+        "smart.crash_reports.v1"
+      ],
+      "rules_covered_by_integration_fixture": [
+        "smart.cache_generic.v1",
+        "smart.installers.v1",
+        "smart.crash_reports.v1",
+        "smart.browser_cache.chrome.v1",
+        "smart.leftovers.v1",
+        "smart.user_temp.files.v1",
+        "smart.user_temp.dirs.v1"
+      ],
+      "rule_implementation": "all 13 rule definitions/collectors consume InventorySource; browser vendor variants share one collector",
+      "directory_enumeration_sessions": 0
+    },
+    "rust_project": {
+      "projects": 1,
+      "kind": "rust",
+      "inventory_directory_visits": 0
+    },
+    "disk_large_dupes": {
+      "derive_directory_visits": 0,
+      "disk_nodes": 4,
+      "snapshot_files": 5,
+      "large_candidates": 1,
+      "dupe_groups": 1,
+      "cross_scope_hardlink_physical_count": 1,
+      "snapshot_paths_retained": 3,
+      "execution_time_secure_delete": "Completed (incl. symlink)"
+    },
+    "secure_delete_from_index_snapshot": "Completed (directory tree with symlink)",
+    "partial_coverage": "summary/list blocked (accessible=false,error=inventory_partial); asset_tree Err; dev sizing records incomplete error"
+  },
+  "datasets": {
+    "dataset_a_multi_ecosystem_fixture": {
+      "modules_output": {
+        "dev_projects": 3,
+        "dev_state": "Completed",
+        "disk_allocated_bytes": 6369280,
+        "disk_dirs": 17,
+        "disk_files": 16,
+        "dupes_groups": 1,
+        "dupes_state": "completed",
+        "large_found": 3,
+        "large_state": "completed",
+        "smart_items": 2,
+        "smart_state": "completed"
+      },
+      "modules": {
+        "dev": {
+          "message": null,
+          "state": "done"
+        },
+        "disk": {
+          "message": null,
+          "state": "done"
+        },
+        "dupes": {
+          "message": null,
+          "state": "done"
+        },
+        "large": {
+          "message": null,
+          "state": "done"
+        },
+        "smart": {
+          "message": null,
+          "state": "done"
+        }
+      }
+    },
+    "dataset_b_100k_files": {
+      "modules_output": {
+        "dev_projects": 0,
+        "dev_state": "Completed",
+        "disk_allocated_bytes": 0,
+        "disk_dirs": 100,
+        "disk_files": 100000,
+        "dupes_groups": 0,
+        "dupes_state": "completed",
+        "large_found": 0,
+        "large_state": "completed",
+        "smart_items": 0,
+        "smart_state": "completed"
+      },
+      "modules": {
+        "dev": {
+          "message": null,
+          "state": "done"
+        },
+        "disk": {
+          "message": null,
+          "state": "done"
+        },
+        "dupes": {
+          "message": null,
+          "state": "done"
+        },
+        "large": {
+          "message": null,
+          "state": "done"
+        },
+        "smart": {
+          "message": null,
+          "state": "done"
+        }
+      }
+    },
+    "real_develop_dir": {
+      "modules_output": {
+        "dev_projects": 616,
+        "dev_state": "Completed",
+        "disk_allocated_bytes": 112085327872,
+        "disk_dirs": 65416,
+        "disk_files": 644209,
+        "dupes_groups": 4,
+        "dupes_state": "completed",
+        "large_found": 4,
+        "large_state": "completed",
+        "smart_items": 0,
+        "smart_state": "completed"
+      },
+      "modules": {
+        "dev": {
+          "message": null,
+          "state": "done"
+        },
+        "disk": {
+          "message": null,
+          "state": "done"
+        },
+        "dupes": {
+          "message": null,
+          "state": "done"
+        },
+        "large": {
+          "message": null,
+          "state": "done"
+        },
+        "smart": {
+          "message": null,
+          "state": "done"
+        }
+      }
+    },
+    "real_home": {
+      "modules_output": {
+        "dev_projects": 1306,
+        "dev_state": "Completed",
+        "disk_allocated_bytes": 223699132416,
+        "disk_dirs": 377695,
+        "disk_files": 2368278,
+        "dupes_groups": 9,
+        "dupes_state": "completed",
+        "large_found": 32,
+        "large_state": "completed",
+        "smart_items": 376,
+        "smart_state": "completed"
+      },
+      "modules": {
+        "dev": {
+          "message": null,
+          "state": "done"
+        },
+        "disk": {
+          "message": null,
+          "state": "done"
+        },
+        "dupes": {
+          "message": null,
+          "state": "done"
+        },
+        "large": {
+          "message": null,
+          "state": "done"
+        },
+        "smart": {
+          "message": null,
+          "state": "done"
+        }
+      }
+    },
+    "real_internal_disk": {
+      "modules_output": {
+        "dev_projects": 1306,
+        "dev_state": "Completed",
+        "disk_allocated_bytes": 359004942336,
+        "disk_dirs": 734684,
+        "disk_files": 3276487,
+        "dupes_groups": 14,
+        "dupes_state": "completed",
+        "large_found": 68,
+        "large_state": "completed",
+        "smart_items": 380,
+        "smart_state": "completed"
+      },
+      "modules": {
+        "dev": {
+          "message": null,
+          "state": "done"
+        },
+        "disk": {
+          "message": null,
+          "state": "done"
+        },
+        "dupes": {
+          "message": null,
+          "state": "done"
+        },
+        "large": {
+          "message": null,
+          "state": "done"
+        },
+        "smart": {
+          "message": null,
+          "state": "done"
+        }
+      }
+    }
+  }
+}

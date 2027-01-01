@@ -1,0 +1,156 @@
+{
+  "runtime": "NOT_EXECUTED",
+  "note": "No interactive real Tauri Desktop session/screenshots were captured in this batch.",
+  "cases": [
+    {
+      "id": "D01",
+      "scenario": "\u9996\u6b21\u6253\u5f00\u6e05\u7406\u4e2d\u5fc3",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D02",
+      "scenario": "\u65e0\u5df2\u6709\u7d22\u5f15\u65f6\u5f00\u59cb\u5168\u76d8\u626b\u63cf",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D03",
+      "scenario": "\u70b9\u51fb\u626b\u63cf\u540e\u7acb\u5373\u53cd\u9988",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D04",
+      "scenario": "\u4e09\u79d2\u5185\u5c55\u793a\u9996\u6279\u771f\u5b9e\u7ed3\u679c",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D05",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5207\u6362\u667a\u80fd\u6e05\u7406",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D06",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5207\u6362\u5f00\u53d1\u6e05\u7406",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D07",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5207\u6362\u78c1\u76d8\u5206\u6790",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D08",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5207\u6362\u5927\u6587\u4ef6",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D09",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5207\u6362\u91cd\u590d\u6587\u4ef6",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D10",
+      "scenario": "\u5207\u6362\u9875\u9762\u540e\u4efb\u52a1\u7ee7\u7eed\u6267\u884c",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D11",
+      "scenario": "\u91cd\u590d\u70b9\u51fb\u626b\u63cf\u4e0d\u4f1a\u542f\u52a8\u591a\u4e2a\u4efb\u52a1",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D12",
+      "scenario": "\u626b\u63cf\u9014\u4e2d\u53d6\u6d88",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D13",
+      "scenario": "\u53d6\u6d88\u540e\u7acb\u5373\u91cd\u65b0\u626b\u63cf",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D14",
+      "scenario": "\u90e8\u5206\u6a21\u5757\u5931\u8d25\u51c6\u786e\u5c55\u793a",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D15",
+      "scenario": "\u65e0\u6743\u9650\u4f4d\u7f6e\u51c6\u786e\u5c55\u793a",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D16",
+      "scenario": "\u5df2\u6709\u7d22\u5f15\u91cd\u542f\u6062\u590d",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D17",
+      "scenario": "\u65e0\u53d8\u5316\u91cd\u65b0\u626b\u63cf",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D18",
+      "scenario": "\u521b\u5efa\u5939\u5177\u6587\u4ef6\u540e\u589e\u91cf\u66f4\u65b0",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D19",
+      "scenario": "\u5220\u9664\u5939\u5177\u6587\u4ef6\u540e\u589e\u91cf\u66f4\u65b0",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D20",
+      "scenario": "\u5927\u76ee\u5f55\u6539\u540d\u540e\u7ed3\u679c\u66f4\u65b0",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D21",
+      "scenario": "\u6392\u9664\u89c4\u5219\u65b0\u589e\u751f\u6548",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D22",
+      "scenario": "\u6392\u9664\u89c4\u5219\u79fb\u9664\u540e\u8865\u626b",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D23",
+      "scenario": "\u65e7\u7ed3\u679c\u4e0d\u4f1a\u8986\u76d6\u65b0\u7ed3\u679c",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D24",
+      "scenario": "\u5927\u91cf\u7ed3\u679c\u5206\u9875\u3001\u641c\u7d22\u548c\u6392\u5e8f",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D25",
+      "scenario": "\u78c1\u76d8\u5206\u6790\u76ee\u5f55\u5c55\u5f00",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D26",
+      "scenario": "\u5355\u4e2a\u6a21\u5757\u91cd\u65b0\u8fdb\u5165\u4e0d\u89e6\u53d1\u5168\u76d8\u91cd\u626b",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D27",
+      "scenario": "\u7d22\u5f15\u4e0d\u53ef\u7528\u65f6\u5b89\u5168\u6062\u590d",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D28",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5173\u95ed\u5e76\u91cd\u65b0\u6253\u5f00\u7a97\u53e3",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D29",
+      "scenario": "\u626b\u63cf\u671f\u95f4\u5e94\u7528\u9000\u51fa\u53ca\u91cd\u542f",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "D30",
+      "scenario": "\u6240\u6709\u9875\u9762\u7ed3\u679c\u4e0e\u540e\u53f0\u7edf\u8ba1\u4e00\u81f4",
+      "status": "NOT_EXECUTED"
+    }
+  ]
+}

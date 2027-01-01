@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use muxlayer_cleanup::execute::{execute_plan, ExecuteOptions};
-use muxlayer_cleanup::fs_safety::{acquire_lock, probe_lock, LockState};
+use muxlayer_cleanup::fs_safety::{
+    acquire_lock, probe_cargo_locks, probe_lock, CargoLockState, LockState,
+};
 use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::scan::{scan, ScanOptions};
@@ -31,7 +33,9 @@ fn cargo(dir: &Path, args: &[&str], slow_ms: Option<u64>) -> Command {
     cmd.args(args).current_dir(dir);
     cmd.env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR");
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1");
     if let Some(ms) = slow_ms {
         cmd.env("SLOW_BUILD_MS", ms.to_string());
     }
@@ -620,6 +624,59 @@ fn negative_controls_changed_content_missing_lock_protection_rename_expiry_and_b
         assert_eq!(err.code, "BUILD_IN_PROGRESS");
         let status = child.wait().unwrap();
         assert!(status.success());
+    }
+
+    // (i) Holding only a secondary Cargo lock (artifact/build lock) must block
+    // the plan even while `.cargo-lock` itself is idle.
+    {
+        let (_tmp, root, _dirs, snap, id) = setup_single("neg-i");
+        let now = now_ms();
+        let roots = vec![root.clone()];
+        let plan = make_plan(&snap, &[id.clone()], &[], &roots, now, 600_000, true).unwrap();
+        let locks = match probe_cargo_locks(Path::new(&plan.items[0].candidate.profile_dir)) {
+            CargoLockState::Idle(locks) => locks,
+            other => panic!("expected idle locks, got {other:?}"),
+        };
+        assert_eq!(
+            plan.items[0].candidate.locks.len(),
+            locks.len(),
+            "plan must snapshot every Cargo lock present in the profile dir"
+        );
+        if locks.len() < 2 {
+            eprintln!("skip secondary-lock assertion: this Cargo writes only {} lock file", locks.len());
+            return;
+        }
+        let (secondary_path, secondary_id) = locks.last().unwrap().clone();
+        let guard = acquire_lock(&secondary_path, &secondary_id).unwrap();
+        let err = make_plan(&snap, &[id], &[], &roots, now, 600_000, true).unwrap_err();
+        assert_eq!(err.code, "BUILD_IN_PROGRESS", "{err:?}");
+        guard.unlock();
+    }
+
+    // (j) A lock file appearing after scan (lock set changed) must make the
+    // stale plan fail closed instead of assuming the old lock set is complete.
+    {
+        let (_tmp, root, _dirs, snap, id) = setup_single("neg-j");
+        let now = now_ms();
+        let roots = vec![root.clone()];
+        let plan = make_plan(&snap, &[id], &[], &roots, now, 600_000, true).unwrap();
+        let profile = PathBuf::from(&plan.items[0].candidate.profile_dir);
+        // Remove a lock before scanning: scan snapshots the reduced set.
+        let extra = profile.join(".cargo-artifact-lock");
+        let had_extra = extra.is_file();
+        let extra_data = if had_extra { fs::read(&extra).unwrap() } else { Vec::new() };
+        if had_extra {
+            fs::remove_file(&extra).unwrap();
+        }
+        let snap2 = scan_root(&root, vec![]);
+        let id2 = ids_for(&snap2, &root.join("neg-j")).pop().expect("candidate");
+        let plan2 = make_plan(&snap2, &[id2.clone()], &[], &roots, now + 1, 600_000, true).unwrap();
+        // Restore/create the extra lock after scan -> set differs from snapshot.
+        fs::write(&extra, &extra_data).unwrap();
+        let err = make_plan(&snap2, &[id2], &[], &roots, now + 2, 600_000, true).unwrap_err();
+        assert_eq!(err.code, "BUILD_STATE_UNKNOWN", "{err:?}");
+        let _ = plan;
+        let _ = plan2;
     }
 }
 

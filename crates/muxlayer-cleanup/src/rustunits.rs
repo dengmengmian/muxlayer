@@ -28,9 +28,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
+use crate::fsmeta::MetaExt;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{display_path, path_within_roots, stable_id};
 use crate::tree::{tree_snapshot_cancellable, tree_snapshots_match, TreeEntry, TreeSnapshot};

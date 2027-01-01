@@ -77,6 +77,12 @@ mod imp {
     }
 
     impl MetaExt for Metadata {
+        // `std::os::windows::fs::MetadataExt` file-index / link-count accessors
+        // are still unstable (`windows_by_handle`) as of Rust 1.98, and the
+        // trait impl here only receives `&Metadata` (no path/handle). Native
+        // Windows identity/allocation is implemented in `platform::win` and
+        // wired in at path-based call sites; these defaults remain
+        // conservative (no fabricated link count or allocation size).
         fn dev(&self) -> u64 {
             0
         }
@@ -87,7 +93,7 @@ mod imp {
             1
         }
         fn blocks(&self) -> u64 {
-            self.len().div_ceil(512)
+            0
         }
         fn mtime(&self) -> i64 {
             self.modified()

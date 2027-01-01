@@ -3806,6 +3806,94 @@ async cleanupOpenFullDiskAccessSettings() : Promise<Result<boolean, AppError>> {
     if(e instanceof Error) throw e;
     else return { status: "error", error: e  as any };
 }
+},
+async cleanupUnifiedScanStart(scopeJson: string | null, forceFull: boolean | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_unified_scan_start", { scopeJson, forceFull }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupUnifiedScanStatus() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_unified_scan_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupUnifiedScanCancel() : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_unified_scan_cancel") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexStatus() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_status") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexSummary() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_summary") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexChildren(scopeFingerprint: string | null, path: string | null, dirId: number | null, offset: number | null, limit: number | null, sort: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_children", { scopeFingerprint, path, dirId, offset, limit, sort }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexFiles(scopeFingerprint: string | null, offset: number | null, limit: number | null, minBytes: number | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_files", { scopeFingerprint, offset, limit, minBytes }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexTop(scopeFingerprint: string | null, kind: string, limit: number | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_top", { scopeFingerprint, kind, limit }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexLookup(scopeFingerprint: string | null, identityHi: number | null, identityLo: number) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_lookup", { scopeFingerprint, identityHi, identityLo }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexRefresh(scopeJson: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_refresh", { scopeJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupIndexReset() : Promise<Result<boolean, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_index_reset") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
 }
 }
 
@@ -3813,6 +3901,7 @@ async cleanupOpenFullDiskAccessSettings() : Promise<Result<boolean, AppError>> {
 
 
 export const events = __makeEvents__<{
+cleanupIndexUpdated: CleanupIndexUpdated,
 cleanupPlanFinished: CleanupPlanFinished,
 cleanupPlanProgress: CleanupPlanProgress,
 cleanupScanFinished: CleanupScanFinished,
@@ -3833,6 +3922,7 @@ petOpenSettings: PetOpenSettings,
 petSettingsChanged: PetSettingsChanged,
 quitRequested: QuitRequested
 }>({
+cleanupIndexUpdated: "cleanup-index-updated",
 cleanupPlanFinished: "cleanup-plan-finished",
 cleanupPlanProgress: "cleanup-plan-progress",
 cleanupScanFinished: "cleanup-scan-finished",
@@ -4053,6 +4143,7 @@ applied_profile_id: string | null;
  */
 deployment_mode: string | null }
 export type CleanupConfirmRequest = { token: string }
+export type CleanupIndexUpdated = { job_id: string; generation: number; files: number; allocated_bytes: number }
 export type CleanupPlanFinished = { plan_id: string; status: string; freed_bytes: number; skipped_bytes: number; failed_bytes: number; completed_items: number; failed_items: number; cancelled: boolean; history_id: string; history_error: string | null; error_message: string | null }
 export type CleanupPlanProgress = { plan_id: string; done_items: number; total_items: number; completed_items: number; skipped_items: number; failed_items: number; freed_bytes: number; current_project: string | null; current_path: string | null }
 export type CleanupPreview = { token: string; affected_entries: number; affected_favorites: number }

@@ -16,16 +16,17 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::accounting::{stat_file, summarize_dir, SizeSummary};
 use crate::ecosystem::asset_stable_id;
 use crate::fs_safety::{
-    is_valid_crate_unit_name, is_valid_session_name, probe_lock, unit_snapshot, LockState,
+    cargo_lock_path, is_valid_crate_unit_name, is_valid_session_name, probe_cargo_locks,
+    unit_snapshot, CargoLockState,
 };
-use crate::platform::{meta_dev, meta_ino, meta_mtime_ms, os_bytes};
+use crate::inventory_source::{FsInventorySource, InventorySource};
+use crate::platform::{meta_dev, meta_ino, os_bytes};
 use crate::proc::{run_command_cancellable, CmdOutput};
 use crate::protection::lexical_normalize;
 use crate::protection::ProtectionPolicy;
-use crate::tree::{tree_snapshot_cancellable, TreeEntry, TreeSnapshot};
+use crate::tree::{TreeEntry, TreeSnapshot};
 use crate::types::{
     AssetCandidate, BuildState, Candidate, FileIdentity, LockSnapshot, Millis, ProjectKind,
     RowKind, RowStatus, RustAnalysis, RustProfile, RustRow, TreeTarget, UnitSnapshot,
@@ -453,6 +454,9 @@ pub struct RustBase {
     /// Actual `cargo --version` of the pinned toolchain binary that produced
     /// the metadata probe (None when no usable pin or the probe was skipped).
     pub pinned_probe_version: Option<String>,
+    /// Workspace member manifests reported by this probe (canonical paths);
+    /// reused to avoid one `cargo metadata` per workspace member.
+    pub member_manifests: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -688,7 +692,13 @@ pub fn resolve_pinned_toolchain(
         return Some(pin);
     }
     let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
+        Ok(t) => {
+            crate::access::record_manifest_read(
+                crate::access::current_consumer(),
+                t.len() as u64,
+            );
+            t
+        }
         Err(_) => {
             pin.error = Some("工具链配置文件无法读取".to_string());
             return Some(pin);
@@ -841,6 +851,7 @@ pub fn probe_project_cancellable(
         pinned: None,
         pin_key: None,
         pinned_probe_version: None,
+        member_manifests: Vec::new(),
     };
     let env = sanitized_env();
     resolve_pin_for_base(&mut base, &env);
@@ -872,6 +883,7 @@ pub fn probe_project_with_env(
         pinned: None,
         pin_key: None,
         pinned_probe_version: None,
+        member_manifests: Vec::new(),
     };
     resolve_pin_for_base(&mut base, env);
     probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
@@ -975,9 +987,13 @@ fn probe_project_into(
             base.build_dir_from_legacy_default = true;
         }
     }
+    base.member_manifests.clear();
     if let Some(packages) = json.get("packages").and_then(|v| v.as_array()) {
         let mut bins = HashSet::new();
         for pkg in packages {
+            if let Some(mp) = pkg.get("manifest_path").and_then(|v| v.as_str()) {
+                base.member_manifests.push(canon_path(Path::new(mp)));
+            }
             if let Some(targets) = pkg.get("targets").and_then(|v| v.as_array()) {
                 for target in targets {
                     let is_bin = target
@@ -1003,7 +1019,13 @@ fn probe_project_into(
         .map(|p| p.len() > 1)
         .unwrap_or(false)
         || fs::read_to_string(base.workspace_root.join("Cargo.toml"))
-            .map(|text| text.lines().any(|l| l.trim().starts_with("[workspace")))
+            .map(|text| {
+                crate::access::record_manifest_read(
+                    crate::access::current_consumer(),
+                    text.len() as u64,
+                );
+                text.lines().any(|l| l.trim().starts_with("[workspace"))
+            })
             .unwrap_or(false);
 }
 pub struct AnalyzeContext<'a> {
@@ -1019,24 +1041,50 @@ pub struct AnalyzeContext<'a> {
     pub cargo_verified: bool,
     /// Optional cancellation check threaded into tree snapshots.
     pub cancel: Option<&'a dyn Fn() -> bool>,
+    /// Shared inventory source; when present all target/profile listing and
+    /// directory summaries come from the published index (no WalkDir).
+    pub source: Option<&'a dyn InventorySource>,
 }
 
-fn dir_stats(path: &Path) -> (u64, u64, u64, Option<i64>, Option<String>) {
-    let summary = summarize_dir(path, &|_| false);
+static FS_SOURCE: FsInventorySource = FsInventorySource;
+
+fn source_of<'a>(source: Option<&'a dyn InventorySource>) -> &'a dyn InventorySource {
+    source.unwrap_or(&FS_SOURCE)
+}
+
+fn dir_stats(
+    source: &dyn InventorySource,
+    path: &Path,
+) -> (u64, u64, u64, Option<i64>, Option<String>) {
+    let facts = source.summary(path);
+    let err = if facts.accessible && facts.size_known {
+        None
+    } else {
+        facts.error.or_else(|| Some("inventory_incomplete".to_string()))
+    };
     (
-        summary.size.allocated_bytes,
-        summary.size.logical_bytes,
-        summary.size.files,
-        summary.newest_mtime_ms,
-        summary.error,
+        facts.allocated_bytes,
+        facts.logical_bytes,
+        facts.files,
+        facts.mtime_ms,
+        err,
     )
 }
 
-fn file_stats(path: &Path) -> Option<(u64, u64, u64, Option<i64>)> {
-    let s: SizeSummary = stat_file(path)?;
-    let meta = fs::symlink_metadata(path).ok()?;
-    let ms = meta_mtime_ms(&meta);
-    Some((s.allocated_bytes, s.logical_bytes, s.files, Some(ms)))
+fn file_stats(
+    source: &dyn InventorySource,
+    path: &Path,
+) -> Option<(u64, u64, u64, Option<i64>)> {
+    let facts = source.summary(path);
+    if facts.kind != "file" {
+        return None;
+    }
+    Some((
+        facts.allocated_bytes,
+        facts.logical_bytes,
+        facts.files,
+        facts.mtime_ms,
+    ))
 }
 
 #[derive(Debug, Clone)]
@@ -1049,25 +1097,35 @@ struct ProfileDir {
 }
 
 fn has_lock(dir: &Path) -> bool {
-    match fs::symlink_metadata(dir.join(".cargo-lock")) {
-        Ok(meta) => meta.file_type().is_file(),
-        Err(_) => false,
-    }
+    cargo_lock_path(dir).is_some()
 }
 
-fn has_markers(dir: &Path) -> bool {
+/// Path of the Cargo lock file for a profile dir. Falls back to `.cargo-lock`
+/// only for display; callers already failed the state check when no lock
+/// exists.
+fn lock_path_for(dir: &Path) -> PathBuf {
+    cargo_lock_path(dir).unwrap_or_else(|| dir.join(".cargo-lock"))
+}
+
+fn has_markers(source: &dyn InventorySource, dir: &Path) -> bool {
     ["incremental", ".fingerprint", "deps", "build"]
         .iter()
-        .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+        .any(|name| !source.summary(&dir.join(name)).kind.is_empty())
 }
 
-fn discover_profile_dirs(build_dir: &Path, target_dir: &Path) -> (Vec<ProfileDir>, Option<String>) {
+fn discover_profile_dirs(
+    source: &dyn InventorySource,
+    build_dir: &Path,
+    target_dir: &Path,
+) -> (Vec<ProfileDir>, Option<String>) {
     let mut found = Vec::new();
-    let entries = match fs::read_dir(build_dir) {
+    let entries = match source.list_dir(build_dir) {
         Ok(entries) => entries,
         // Never built (target dir absent) is a normal idle project, not a
         // metadata/read failure.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (found, None),
+        Err(e) if e.contains("not found") || e.contains("No such file") || e.contains("not_found_in_inventory") || e.contains("not_in_inventory") => {
+            return (found, None)
+        }
         Err(e) => {
             return (
                 found,
@@ -1075,16 +1133,13 @@ fn discover_profile_dirs(build_dir: &Path, target_dir: &Path) -> (Vec<ProfileDir
             )
         }
     };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
+    for entry in entries {
+        if !entry.is_dir() {
             continue;
         }
-        let dir = entry.path();
-        if has_lock(&dir) && has_markers(&dir) {
-            let name = entry.file_name().to_string_lossy().to_string();
+        let dir = entry.path.clone();
+        if has_lock(&dir) && has_markers(source, &dir) {
+            let name = entry.name.clone();
             let target_profile = if build_dir == target_dir {
                 dir.clone()
             } else {
@@ -1099,20 +1154,17 @@ fn discover_profile_dirs(build_dir: &Path, target_dir: &Path) -> (Vec<ProfileDir
             });
             continue;
         }
-        let Ok(children) = fs::read_dir(&dir) else {
+        let Ok(children) = source.list_dir(&dir) else {
             continue;
         };
-        for child in children.flatten() {
-            let Ok(ct) = child.file_type() else {
-                continue;
-            };
-            if !ct.is_dir() {
+        for child in children {
+            if !child.is_dir() {
                 continue;
             }
-            let grand = child.path();
-            if has_lock(&grand) && has_markers(&grand) {
-                let triple = entry.file_name().to_string_lossy().to_string();
-                let label = child.file_name().to_string_lossy().to_string();
+            let grand = child.path.clone();
+            if has_lock(&grand) && has_markers(source, &grand) {
+                let triple = entry.name.clone();
+                let label = child.name.clone();
                 let relative = format!("{triple}/{label}");
                 let target_profile = if build_dir == target_dir {
                     grand.clone()
@@ -1181,17 +1233,18 @@ fn row(
 }
 
 fn stat_row_for_dir(
+    source: &dyn InventorySource,
     dir: &Path,
     kind: RowKind,
     name: &str,
     profile: &str,
     triple: &Option<String>,
 ) -> Option<RustRow> {
-    let meta = fs::symlink_metadata(dir).ok()?;
-    if !meta.file_type().is_dir() {
+    let facts = source.summary(dir);
+    if facts.kind != "dir" {
         return None;
     }
-    let (alloc, logical, files, newest, error) = dir_stats(dir);
+    let (alloc, logical, files, newest, error) = dir_stats(source, dir);
     let (status, reasons) = if let Some(err) = error {
         (
             RowStatus::Unknown,
@@ -1221,6 +1274,7 @@ pub fn analyze_rust(
     base: &RustBase,
     ctx: &AnalyzeContext<'_>,
 ) -> (RustAnalysis, Vec<Candidate>, Vec<AssetCandidate>) {
+    let source = source_of(ctx.source);
     let pin_key = base.pin_key.clone();
     let mut analysis = RustAnalysis {
         manifest_path: display_path(&base.manifest_path),
@@ -1336,7 +1390,7 @@ pub fn analyze_rust(
             .push("共享构建目录（被多个项目共用），默认保护".to_string());
     }
 
-    let (profiles, discovery_error) = discover_profile_dirs(build_dir, target_dir);
+    let (profiles, discovery_error) = discover_profile_dirs(source, build_dir, target_dir);
     if profiles.is_empty() {
         if let Some(err) = discovery_error {
             analysis.build_state = BuildState::Unknown;
@@ -1358,21 +1412,46 @@ pub fn analyze_rust(
         if ctx.cancel.map(|f| f()).unwrap_or(false) {
             break;
         }
-        let build_probe = probe_lock(&p.build_profile);
-        let (build_state, build_identity) = match &build_probe {
-            LockState::Idle(id) => (BuildState::Idle, Some(id.clone())),
-            LockState::Building => (BuildState::Building, None),
-            LockState::Unknown(_) => (BuildState::Unknown, None),
+        let build_probe = probe_cargo_locks(&p.build_profile);
+        let (build_state, build_lock_snapshots) = match &build_probe {
+            CargoLockState::Idle(locks) => (
+                BuildState::Idle,
+                locks
+                    .iter()
+                    .map(|(path, id)| LockSnapshot {
+                        path: display_path(path),
+                        identity: id.clone(),
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            CargoLockState::Building => (BuildState::Building, Vec::new()),
+            CargoLockState::Unknown(_) => (BuildState::Unknown, Vec::new()),
         };
-        let (target_state, target_identity) = if same_dir {
-            (build_state, None)
+        let build_identity = build_lock_snapshots.first().map(|l| l.identity.clone());
+        let (target_state, target_lock_snapshots) = if same_dir {
+            (build_state, Vec::new())
         } else {
-            match probe_lock(&p.target_profile) {
-                LockState::Idle(id) => (BuildState::Idle, Some(id)),
-                LockState::Building => (BuildState::Building, None),
-                LockState::Unknown(_) => (BuildState::Unknown, None),
+            match probe_cargo_locks(&p.target_profile) {
+                CargoLockState::Idle(locks) => (
+                    BuildState::Idle,
+                    locks
+                        .iter()
+                        .map(|(path, id)| LockSnapshot {
+                            path: display_path(path),
+                            identity: id.clone(),
+                        })
+                        .collect::<Vec<_>>(),
+                ),
+                CargoLockState::Building => (BuildState::Building, Vec::new()),
+                CargoLockState::Unknown(_) => (BuildState::Unknown, Vec::new()),
             }
         };
+        let target_identity = target_lock_snapshots.first().map(|l| l.identity.clone());
+        let all_lock_snapshots: Vec<LockSnapshot> = build_lock_snapshots
+            .iter()
+            .chain(target_lock_snapshots.iter())
+            .cloned()
+            .collect();
         let profile_state =
             if build_state == BuildState::Building || target_state == BuildState::Building {
                 BuildState::Building
@@ -1405,11 +1484,11 @@ pub fn analyze_rust(
             dir: display_path(&p.build_profile),
             label: p.label.clone(),
             triple: p.triple.clone(),
-            lock_path: display_path(&p.build_profile.join(".cargo-lock")),
+            lock_path: display_path(&lock_path_for(&p.build_profile)),
             target_lock_path: if same_dir {
                 None
             } else {
-                Some(display_path(&p.target_profile.join(".cargo-lock")))
+                Some(display_path(&lock_path_for(&p.target_profile)))
             },
             build_state: profile_state,
             build_state_reasons: profile_reasons.clone(),
@@ -1432,15 +1511,16 @@ pub fn analyze_rust(
         let mut inc_inodes: HashSet<(u64, u64)> = HashSet::new();
         let mut incremental_all_cleanable = true;
         let incremental = p.build_profile.join("incremental");
-        match fs::symlink_metadata(&incremental) {
-            Ok(meta) if meta.file_type().is_dir() => {
+        let inc_facts = source.summary(&incremental);
+        if inc_facts.kind == "dir" {
+            {
                 let mut cleanable_rows = Vec::new();
                 let mut unknown_rows = Vec::new();
                 let mut lock_bytes = 0u64;
-                match fs::read_dir(&incremental) {
+                match source.list_dir(&incremental) {
                     Err(e) => {
                         incremental_all_cleanable = false;
-                        let (a, l, f, newest, _) = dir_stats(&incremental);
+                        let (a, l, f, newest, _) = dir_stats(source, &incremental);
                         let reason = format!(
                             "无法读取 incremental 目录（{}），占用统计可能不完整，保留",
                             e
@@ -1461,21 +1541,17 @@ pub fn analyze_rust(
                         ));
                     }
                     Ok(entries) => {
-                        for entry in entries.flatten() {
+                        for entry in entries {
                             if ctx.cancel.map(|f| f()).unwrap_or(false) {
                                 incremental_all_cleanable = false;
                                 break;
                             }
-                            let crate_path = entry.path();
-                            let crate_name = entry.file_name().to_string_lossy().to_string();
-                            let Ok(ft) = entry.file_type() else {
-                                incremental_all_cleanable = false;
-                                continue;
-                            };
-                            if !ft.is_dir() {
+                            let crate_path = entry.path.clone();
+                            let crate_name = entry.name.clone();
+                            if !entry.is_dir() {
                                 let (a, l, f, newest) =
-                                    file_stats(&crate_path).unwrap_or((0, 0, 0, None));
-                                if ft.is_file() && crate_name == "CACHEDIR.TAG" {
+                                    file_stats(source, &crate_path).unwrap_or((0, 0, 0, None));
+                                if entry.is_file() && crate_name == "CACHEDIR.TAG" {
                                     lock_bytes = lock_bytes.saturating_add(a);
                                     continue;
                                 }
@@ -1497,7 +1573,7 @@ pub fn analyze_rust(
                             }
                             if !is_valid_crate_unit_name(&crate_name) {
                                 incremental_all_cleanable = false;
-                                let (a, l, f, newest, _) = dir_stats(&crate_path);
+                                let (a, l, f, newest, _) = dir_stats(source, &crate_path);
                                 unknown_rows.push(row(
                                     RowKind::IncrementalUnit,
                                     crate_name.clone(),
@@ -1513,7 +1589,7 @@ pub fn analyze_rust(
                                 ));
                                 continue;
                             }
-                            let Ok(children) = fs::read_dir(&crate_path) else {
+                            let Ok(children) = source.list_dir(&crate_path) else {
                                 incremental_all_cleanable = false;
                                 unknown_rows.push(row(
                                     RowKind::IncrementalUnit,
@@ -1530,30 +1606,26 @@ pub fn analyze_rust(
                                 ));
                                 continue;
                             };
-                            for child in children.flatten() {
-                                let unit_path = child.path();
-                                let unit_name = child.file_name().to_string_lossy().to_string();
-                                let Ok(cft) = child.file_type() else {
-                                    incremental_all_cleanable = false;
-                                    continue;
-                                };
-                                if cft.is_file()
+                            for child in children {
+                                let unit_path = child.path.clone();
+                                let unit_name = child.name.clone();
+                                if child.is_file()
                                     && unit_name.ends_with(".lock")
                                     && is_valid_session_name(unit_name.trim_end_matches(".lock"))
                                 {
-                                    if let Some((a, _, _, _)) = file_stats(&unit_path) {
+                                    if let Some((a, _, _, _)) = file_stats(source, &unit_path) {
                                         lock_bytes = lock_bytes.saturating_add(a);
                                     }
                                     continue;
                                 }
                                 let full_name = format!("{crate_name}/{unit_name}");
-                                if !cft.is_dir() || !is_valid_session_name(&unit_name) {
+                                if !child.is_dir() || !is_valid_session_name(&unit_name) {
                                     incremental_all_cleanable = false;
-                                    let (a, l, f, newest, _) = if cft.is_dir() {
-                                        dir_stats(&unit_path)
+                                    let (a, l, f, newest, _) = if child.is_dir() {
+                                        dir_stats(source, &unit_path)
                                     } else {
                                         let (a, l, f, newest) =
-                                            file_stats(&unit_path).unwrap_or((0, 0, 0, None));
+                                            file_stats(source, &unit_path).unwrap_or((0, 0, 0, None));
                                         (a, l, f, newest, None)
                                     };
                                     unknown_rows.push(row(
@@ -1574,7 +1646,7 @@ pub fn analyze_rust(
                                 match unit_snapshot(&unit_path) {
                                     Err(e) => {
                                         incremental_all_cleanable = false;
-                                        let (a, l, f, newest, _) = dir_stats(&unit_path);
+                                        let (a, l, f, newest, _) = dir_stats(source, &unit_path);
                                         unknown_rows.push(row(
                                             RowKind::IncrementalUnit,
                                             full_name,
@@ -1679,10 +1751,9 @@ pub fn analyze_rust(
                                                 } else {
                                                     target_identity.clone().map(|tid| {
                                                         LockSnapshot {
-                                                            path: display_path(
-                                                                &p.target_profile
-                                                                    .join(".cargo-lock"),
-                                                            ),
+                                                            path: display_path(&lock_path_for(
+                                                                &p.target_profile,
+                                                            )),
                                                             identity: tid,
                                                         }
                                                     })
@@ -1745,11 +1816,12 @@ pub fn analyze_rust(
                                                     snapshot: snapshot.clone(),
                                                     lock: LockSnapshot {
                                                         path: display_path(
-                                                            &p.build_profile.join(".cargo-lock"),
+                                                            &lock_path_for(&p.build_profile),
                                                         ),
                                                         identity: build_id.clone(),
                                                     },
                                                     target_lock: target_lock_snapshot,
+                                                    locks: all_lock_snapshots.clone(),
                                                     allocated_bytes: snapshot.allocated_bytes,
                                                     reclaimable_bytes: reclaimable,
                                                     shared_hardlink_bytes: snapshot
@@ -1798,25 +1870,23 @@ pub fn analyze_rust(
                 prof.rows.extend(cleanable_rows);
                 prof.rows.extend(unknown_rows);
             }
-            Ok(_) => {
-                incremental_all_cleanable = false;
-                let (a, l, f, newest, _) = dir_stats(&incremental);
-                prof.rows.push(row(
-                    RowKind::IncrementalUnit,
-                    "incremental",
-                    &incremental,
-                    &p.relative,
-                    &p.triple,
-                    RowStatus::Protected,
-                    a,
-                    l,
-                    f,
-                    newest,
-                    vec!["incremental 不是普通目录（符号链接等），保留".to_string()],
-                ));
-                prof.incremental_bytes = a;
-            }
-            Err(_) => {}
+        } else if !inc_facts.kind.is_empty() {
+            incremental_all_cleanable = false;
+            let (a, l, f, newest, _) = dir_stats(source, &incremental);
+            prof.rows.push(row(
+                RowKind::IncrementalUnit,
+                "incremental",
+                &incremental,
+                &p.relative,
+                &p.triple,
+                RowStatus::Protected,
+                a,
+                l,
+                f,
+                newest,
+                vec!["incremental 不是普通目录（符号链接等），保留".to_string()],
+            ));
+            prof.incremental_bytes = a;
         }
 
         // ---- profile-level generated artifact bundle (single snapshot pass) ----
@@ -1841,13 +1911,13 @@ pub fn analyze_rust(
             ("build", RowKind::Build, "build"),
         ] {
             let dir = p.build_profile.join(dir_name);
-            let meta = match fs::symlink_metadata(&dir) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+            let dir_facts = source.summary(&dir);
+            if dir_facts.kind.is_empty() {
+                continue;
+            }
+            if dir_facts.kind != "dir" || dir_facts.error.as_deref() == Some("symlink") {
                 bundle_blockers.push(format!("{dir_name} 不是普通目录，保留"));
-                if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                if let Some(r) = stat_row_for_dir(source, &dir, kind, label, &p.relative, &p.triple) {
                     match kind {
                         RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
                         RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
@@ -1858,8 +1928,9 @@ pub fn analyze_rust(
                 }
                 continue;
             }
-            let is_empty = fs::read_dir(&dir)
-                .map(|mut it| it.next().is_none())
+            let is_empty = source
+                .list_dir(&dir)
+                .map(|entries| entries.is_empty())
                 .unwrap_or(false);
             if let Some(reason) = ctx.policy.is_protected(&dir) {
                 bundle_blockers.push(format!("{dir_name} 命中保护规则：{reason}"));
@@ -1870,7 +1941,7 @@ pub fn analyze_rust(
                 // Cargo creates empty build/ examples/ dirs for packages without
                 // build scripts. An empty directory has nothing to delete and
                 // must not block the rest of the profile bundle.
-                if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                if let Some(r) = stat_row_for_dir(source, &dir, kind, label, &p.relative, &p.triple) {
                     match kind {
                         RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
                         RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
@@ -1881,7 +1952,7 @@ pub fn analyze_rust(
                 }
                 continue;
             }
-            match tree_snapshot_cancellable(&dir, ctx.cancel) {
+            match source.asset_tree(&dir, ctx.cancel).map_err(|msg| crate::fs_safety::FsError::new("tree_snapshot", msg)) {
                 Ok(snap) => {
                     let r = row(
                         kind,
@@ -1907,7 +1978,7 @@ pub fn analyze_rust(
                 }
                 Err(e) => {
                     bundle_blockers.push(format!("{dir_name} 无法验证：{}", e.message));
-                    if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+                    if let Some(r) = stat_row_for_dir(source, &dir, kind, label, &p.relative, &p.triple) {
                         match kind {
                             RowKind::Fingerprint => prof.fingerprint_bytes = r.allocated_bytes,
                             RowKind::Deps => prof.deps_bytes = r.allocated_bytes,
@@ -1975,7 +2046,7 @@ pub fn analyze_rust(
             ("examples", RowKind::Examples, "examples"),
         ] {
             let dir = p.build_profile.join(dir_name);
-            if let Some(r) = stat_row_for_dir(&dir, kind, label, &p.relative, &p.triple) {
+            if let Some(r) = stat_row_for_dir(source, &dir, kind, label, &p.relative, &p.triple) {
                 match kind {
                     RowKind::Doc => prof.doc_bytes = r.allocated_bytes,
                     RowKind::Examples => prof.examples_bytes = r.allocated_bytes,
@@ -2179,17 +2250,18 @@ pub fn analyze_rust(
                                 .to_string(),
                             evidence,
                             lock: build_identity.clone().map(|id| LockSnapshot {
-                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                path: display_path(&lock_path_for(&p.build_profile)),
                                 identity: id,
                             }),
                             target_lock: if same_dir {
                                 None
                             } else {
                                 target_identity.clone().map(|id| LockSnapshot {
-                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    path: display_path(&lock_path_for(&p.target_profile)),
                                     identity: id,
                                 })
                             },
+                            locks: all_lock_snapshots.clone(),
                             cargo_version: Some(effective_version.clone()),
                             manifest_path: Some(display_path(&base.manifest_path)),
                             workspace_root: Some(display_path(&base.workspace_root)),
@@ -2287,17 +2359,18 @@ pub fn analyze_rust(
                                     .to_string(),
                             evidence,
                             lock: build_identity.clone().map(|id| LockSnapshot {
-                                path: display_path(&p.build_profile.join(".cargo-lock")),
+                                path: display_path(&lock_path_for(&p.build_profile)),
                                 identity: id,
                             }),
                             target_lock: if same_dir {
                                 None
                             } else {
                                 target_identity.clone().map(|id| LockSnapshot {
-                                    path: display_path(&p.target_profile.join(".cargo-lock")),
+                                    path: display_path(&lock_path_for(&p.target_profile)),
                                     identity: id,
                                 })
                             },
+                            locks: all_lock_snapshots.clone(),
                             cargo_version: Some(effective_version.clone()),
                             manifest_path: Some(display_path(&base.manifest_path)),
                             workspace_root: Some(display_path(&base.workspace_root)),
@@ -2350,29 +2423,25 @@ pub fn analyze_rust(
                               prof: &mut RustProfile,
                               is_target_root: bool,
                               root_unknown_count: &mut u64| {
-            let Ok(entries) = fs::read_dir(dir) else {
+            let Ok(entries) = source.list_dir(dir) else {
                 *root_unknown_count += 1;
                 return;
             };
             let mut file_rows = Vec::new();
             let mut dir_rows = Vec::new();
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
+            for entry in entries {
+                let path = entry.path.clone();
+                let name = entry.name.clone();
                 if matches!(
                     name.as_str(),
                     ".cargo-lock" | ".cargo-artifact-lock" | ".cargo-build-lock" | "CACHEDIR.TAG"
                 ) {
                     continue;
                 }
-                let Ok(ft) = entry.file_type() else {
-                    *root_unknown_count += 1;
-                    continue;
-                };
                 let protected_reason = ctx.policy.is_protected_lexical(&path);
-                if ft.is_file() {
+                if entry.is_file() {
                     if let Some(reason) = protected_reason {
-                        let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        let (a, l, f, newest) = file_stats(source, &path).unwrap_or((0, 0, 0, None));
                         *root_unknown_count += 1;
                         prof.unknown_bytes = prof.unknown_bytes.saturating_add(a);
                         file_rows.push(row(
@@ -2389,7 +2458,7 @@ pub fn analyze_rust(
                             vec![format!("命中保护规则：{reason}")],
                         ));
                     } else if !is_target_root && base.bin_names.contains(&name) {
-                        let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        let (a, l, f, newest) = file_stats(source, &path).unwrap_or((0, 0, 0, None));
                         let r = row(
                             RowKind::Binary,
                             name.clone(),
@@ -2406,7 +2475,7 @@ pub fn analyze_rust(
                         prof.binary_bytes = prof.binary_bytes.saturating_add(a);
                         file_rows.push(r);
                     } else if is_cargo_root_output(&name) {
-                        let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        let (a, l, f, newest) = file_stats(source, &path).unwrap_or((0, 0, 0, None));
                         let r = row(
                             RowKind::Binary,
                             name.clone(),
@@ -2423,7 +2492,7 @@ pub fn analyze_rust(
                         prof.binary_bytes = prof.binary_bytes.saturating_add(a);
                         file_rows.push(r);
                     } else {
-                        let (a, l, f, newest) = file_stats(&path).unwrap_or((0, 0, 0, None));
+                        let (a, l, f, newest) = file_stats(source, &path).unwrap_or((0, 0, 0, None));
                         *root_unknown_count += 1;
                         let r = row(
                             RowKind::Unknown,
@@ -2441,14 +2510,14 @@ pub fn analyze_rust(
                         prof.unknown_bytes = prof.unknown_bytes.saturating_add(a);
                         file_rows.push(r);
                     }
-                } else if ft.is_dir() {
+                } else if entry.is_dir() {
                     if matches!(
                         name.as_str(),
                         "incremental" | ".fingerprint" | "deps" | "build" | "doc" | "examples"
                     ) {
                         continue;
                     }
-                    let (a, l, f, newest, _) = dir_stats(&path);
+                    let (a, l, f, newest, _) = dir_stats(source, &path);
                     *root_unknown_count += 1;
                     let r = row(
                         RowKind::Unknown,
@@ -2565,27 +2634,23 @@ pub fn analyze_rust(
             .iter()
             .map(|s| s.as_str())
             .collect();
-        let all_ok = match fs::read_dir(build_dir) {
+        let all_ok = match source.list_dir(build_dir) {
             Ok(entries) => {
                 let mut any = false;
                 let mut ok = true;
-                for entry in entries.flatten() {
-                    let Ok(ft) = entry.file_type() else {
-                        ok = false;
-                        break;
-                    };
+                for entry in entries {
                     any = true;
-                    if ft.is_file() {
-                        let name = entry.file_name();
-                        let meta_ok = entry.metadata().map(|m| m.len() <= 65_536).unwrap_or(false);
+                    if entry.is_file() {
+                        let name = entry.name.as_str();
+                        let meta_ok = entry.facts.logical_bytes <= 65_536;
                         // Cargo writes CACHEDIR.TAG and .rustc_info.json at the
                         // target root; both are regenerable metadata.
                         if (name == "CACHEDIR.TAG" || name == ".rustc_info.json") && meta_ok {
                             continue;
                         }
                     }
-                    if ft.is_dir() {
-                        let path = display_path(&entry.path());
+                    if entry.is_dir() {
+                        let path = display_path(&entry.path);
                         if regen_set.contains(path.as_str()) {
                             continue;
                         }

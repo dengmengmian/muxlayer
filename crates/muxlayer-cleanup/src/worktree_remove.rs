@@ -497,7 +497,7 @@ pub enum WorktreeBuildState {
 }
 
 fn dir_has_cargo_profile_markers(dir: &Path) -> bool {
-    dir.join(".cargo-lock").exists()
+    crate::fs_safety::cargo_lock_path(dir).is_some()
         || ["incremental", ".fingerprint", "deps", "build"]
             .iter()
             .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())

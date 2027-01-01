@@ -511,6 +511,8 @@ export interface DupCopy {
   mtimeMs: number;
   identity: FileIdentity;
   warningTags: string[];
+  /** Other paths that are hard links to the same file object (not copies). */
+  hardlinkPaths?: string[];
   selectable: boolean;
   recommendedKeep: boolean;
 }

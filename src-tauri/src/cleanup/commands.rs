@@ -128,7 +128,11 @@ pub async fn cleanup_protections_remove(
 pub async fn cleanup_scan_start(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let scan_id = manager.start_scan()?;
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        let resolved = crate::cleanup::unified::prepare_shared_inventory(
+            &manager, None, None, None,
+        )?;
+        let scan_id = manager.start_scan_with_resolved(Some(&resolved))?;
         to_json(&serde_json::json!({ "scanId": scan_id }))
     })
     .await
@@ -399,7 +403,11 @@ pub async fn cleanup_app_icon(path: String) -> Result<Option<String>, AppError> 
 pub async fn cleanup_smart_scan_start(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let view = crate::cleanup::smart_api::start_smart_scan(&manager)?;
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        let resolved = crate::cleanup::unified::prepare_shared_inventory(
+            &manager, None, None, None,
+        )?;
+        let view = crate::cleanup::smart_api::start_smart_scan_scoped(&manager, Some(resolved))?;
         to_json(&view)
     })
     .await
@@ -476,6 +484,29 @@ pub async fn cleanup_trash_purge(confirm: bool, manager: Manager<'_>) -> Result<
     .await
 }
 
+/// Single-module legacy commands use the same resolved scope service as the
+/// coordinator. Explicit roots are folded into a ScanScope; an empty root
+/// list keeps the saved unified scope.
+fn normalize_module_scope(scope_json: Option<String>, roots: &[String]) -> Option<String> {
+    if scope_json.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        return scope_json;
+    }
+    let cleaned: Vec<String> = roots
+        .iter()
+        .map(|r| r.trim().to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let scope = if cleaned.len() == 1 && cleaned[0] == "/" {
+        muxlayer_cleanup::scope::ScanScope::entire_mac()
+    } else {
+        muxlayer_cleanup::scope::ScanScope::directories(cleaned)
+    };
+    serde_json::to_string(&scope).ok()
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn cleanup_disk_state(manager: Manager<'_>) -> Result<String, AppError> {
@@ -496,8 +527,15 @@ pub async fn cleanup_disk_scan_start(
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job = crate::cleanup::diskj::start_disk_scan(&manager, root, scope_json)?;
-        to_json(&job)
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        crate::cleanup::unified::prepare_shared_inventory(
+            &manager,
+            scope_json,
+            root,
+            None,
+        )?;
+        let state = crate::cleanup::diskj::disk_state(&manager.shared)?;
+        to_json(&state.job)
     })
     .await
 }
@@ -564,8 +602,20 @@ pub async fn cleanup_large_scan_start(
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job =
-            crate::cleanup::largej::start_large_scan(&manager, roots, min_size_mb, scope_json)?;
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        let effective_scope = normalize_module_scope(scope_json, &roots);
+        let min_bytes = min_size_mb.map(|mb| u64::from(mb) * 1024 * 1024);
+        crate::cleanup::unified::prepare_shared_inventory(
+            &manager,
+            effective_scope.clone(),
+            None,
+            min_bytes,
+        )?;
+        let job = crate::cleanup::largej::start_large_scan_from_inventory(
+            &manager,
+            min_size_mb,
+            effective_scope,
+        )?;
         to_json(&job)
     })
     .await
@@ -640,8 +690,20 @@ pub async fn cleanup_dupes_scan_start(
 ) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {
-        let job =
-            crate::cleanup::dupesj::start_dupes_scan(&manager, roots, min_size_mb, scope_json)?;
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        let effective_scope = normalize_module_scope(scope_json, &roots);
+        let min_bytes = min_size_mb.map(|mb| u64::from(mb) * 1024 * 1024);
+        crate::cleanup::unified::prepare_shared_inventory(
+            &manager,
+            effective_scope.clone(),
+            None,
+            min_bytes,
+        )?;
+        let job = crate::cleanup::dupesj::start_dupes_scan_from_inventory(
+            &manager,
+            min_size_mb,
+            effective_scope,
+        )?;
         to_json(&job)
     })
     .await
@@ -945,4 +1007,185 @@ pub async fn cleanup_scope_incremental_refresh_cancel(manager: Manager<'_>) -> R
 #[specta::specta]
 pub async fn cleanup_open_full_disk_access_settings() -> Result<bool, AppError> {
     blocking(crate::cleanup::platform::open_full_disk_access_settings).await
+}
+
+// ===========================================================================
+// R9 Batch A: unified scan coordinator + persistent index queries.
+// ===========================================================================
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_unified_scan_start(
+    scope_json: Option<String>,
+    force_full: Option<bool>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        crate::cleanup::unified::ensure_monitor_started(&manager);
+        let status = crate::cleanup::unified::start_unified_scan(
+            manager,
+            scope_json,
+            force_full.unwrap_or(false),
+        )?;
+        to_json(&status)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_unified_scan_status(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let status = crate::cleanup::unified::unified_status(&manager.shared);
+        to_json(&status)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_unified_scan_cancel(manager: Manager<'_>) -> Result<bool, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || Ok(crate::cleanup::unified::cancel_unified_scan(&manager.shared))).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_status(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let value = crate::cleanup::unified::index_status(&manager.shared)?;
+        to_json(&value)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_summary(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let summary = crate::cleanup::unified::index_summary(&manager.shared)?;
+        to_json(&summary)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_children(
+    scope_fingerprint: Option<String>,
+    path: Option<String>,
+    dir_id: Option<i64>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    sort: Option<String>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let page = crate::cleanup::unified::index_children(
+            &manager.shared,
+            scope_fingerprint,
+            path,
+            dir_id,
+            offset.unwrap_or(0),
+            limit.unwrap_or(100),
+            sort.unwrap_or_else(|| "size".to_string()),
+        )?;
+        to_json(&page)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_files(
+    scope_fingerprint: Option<String>,
+    offset: Option<u32>,
+    limit: Option<u32>,
+    min_bytes: Option<u64>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let page = crate::cleanup::unified::index_files(
+            &manager.shared,
+            scope_fingerprint,
+            offset.unwrap_or(0),
+            limit.unwrap_or(100),
+            min_bytes.unwrap_or(0),
+        )?;
+        to_json(&page)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_top(
+    scope_fingerprint: Option<String>,
+    kind: String,
+    limit: Option<u32>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let value = crate::cleanup::unified::index_top(
+            &manager.shared,
+            scope_fingerprint,
+            &kind,
+            limit.unwrap_or(100),
+        )?;
+        to_json(&value)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_lookup(
+    scope_fingerprint: Option<String>,
+    identity_hi: Option<u64>,
+    identity_lo: u64,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let value = crate::cleanup::unified::index_lookup(
+            &manager.shared,
+            scope_fingerprint,
+            identity_hi.unwrap_or(0),
+            identity_lo,
+        )?;
+        to_json(&value)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_refresh(
+    scope_json: Option<String>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let info = crate::cleanup::unified::explicit_refresh_with_monitor(&manager, scope_json)?;
+        to_json(&info)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_index_reset(manager: Manager<'_>) -> Result<bool, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        crate::cleanup::unified::reset_index(&manager.shared)?;
+        Ok(true)
+    })
+    .await
 }

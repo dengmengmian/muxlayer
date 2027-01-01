@@ -21,9 +21,12 @@ use muxlayer_cleanup::fs_safety::normalize_absolute;
 use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
+use muxlayer_cleanup::inventory_source::InventorySource;
 use muxlayer_cleanup::scan::{
-    recompute_totals, scan, scan_with_observer, ScanOptions, ScanPartialEvent,
+    recompute_totals, scan, scan_with_source, ScanOptions, ScanPartialEvent,
 };
+use muxlayer_index::db::IndexDb;
+use muxlayer_index::inventory_source::IndexInventorySource;
 use muxlayer_cleanup::types::{
     AssetView, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState,
     PlanView, Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
@@ -218,6 +221,8 @@ struct ActiveScan {
 struct CurrentScan {
     snapshot: Arc<ScanSnapshot>,
     stale: bool,
+    protection_revision: u64,
+    configuration_revision: u64,
 }
 
 /// Resolved configuration for one development scan. Whole-disk default scans
@@ -262,7 +267,7 @@ struct ManagerState {
 }
 
 pub struct CleanupManager {
-    app: AppHandle,
+    app: Option<AppHandle>,
     db: crate::storage::db::DbPool,
     extra_protected: Vec<PathBuf>,
     state: Mutex<ManagerState>,
@@ -288,6 +293,24 @@ impl ManagerState {
 impl CleanupManager {
     pub fn new(
         app: AppHandle,
+        db: crate::storage::db::DbPool,
+        app_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, AppError> {
+        Self::new_with_app(Some(app), db, app_data_dir)
+    }
+
+    /// Headless production service used by benchmarks/integration tests. It
+    /// owns the exact same coordinator, modules, index, settings and cleanup
+    /// pipeline as the desktop app; only UI event emission is skipped.
+    pub fn new_headless(
+        db: crate::storage::db::DbPool,
+        app_data_dir: PathBuf,
+    ) -> Result<Arc<Self>, AppError> {
+        Self::new_with_app(None, db, app_data_dir)
+    }
+
+    fn new_with_app(
+        app: Option<AppHandle>,
         db: crate::storage::db::DbPool,
         app_data_dir: PathBuf,
     ) -> Result<Arc<Self>, AppError> {
@@ -342,6 +365,15 @@ impl CleanupManager {
             .recovery_pending
             .store(!recovery_ok, Ordering::SeqCst);
         Ok(manager)
+    }
+
+    /// Shared runtime state accessor for headless benchmark/test harnesses.
+    pub fn shared_state(&self) -> &Arc<CleanupShared> {
+        &self.shared
+    }
+
+    pub(crate) fn app_handle(&self) -> Option<&AppHandle> {
+        self.app.as_ref()
     }
 
     /// Retry startup recovery if it failed earlier (e.g. transient DB error).
@@ -464,6 +496,8 @@ impl CleanupManager {
         st.current = Some(CurrentScan {
             snapshot: Arc::new(snapshot),
             stale: !valid,
+            protection_revision: 0,
+            configuration_revision: 0,
         });
         st.status = Some(status);
     }
@@ -775,6 +809,8 @@ impl CleanupManager {
         }
         let old_scope = settings.smart_scope_json.clone();
         let old_extras = settings.app_extra_dirs.clone();
+        let old_large_mb = settings.large_file_threshold_mb;
+        let old_dupes_mb = settings.duplicate_min_size_mb;
         if let Some(v) = input.large_file_threshold_mb {
             if !(1..=102400).contains(&v) {
                 return Err(AppError::new(
@@ -844,14 +880,22 @@ impl CleanupManager {
             let conn = self.conn()?;
             store::save_settings(&conn, &settings)?;
         }
-        if settings.keep_days != old_keep_days
+        let dev_affected = settings.keep_days != old_keep_days;
+        if dev_affected
             || settings.smart_scope_json != old_scope
             || settings.app_extra_dirs != old_extras
+            || settings.large_file_threshold_mb != old_large_mb
+            || settings.duplicate_min_size_mb != old_dupes_mb
         {
             if let Ok(mut st) = self.lock() {
                 st.config_epoch = st.config_epoch.wrapping_add(1);
-                if let Some(cur) = st.current.as_mut() {
-                    cur.stale = true;
+                // Only settings that affect Developer results mark the dev
+                // snapshot stale; threshold/smart-scope changes invalidate
+                // only their own module (R9-095).
+                if dev_affected {
+                    if let Some(cur) = st.current.as_mut() {
+                        cur.stale = true;
+                    }
                 }
             }
             self.shared.bump_generation();
@@ -926,8 +970,21 @@ impl CleanupManager {
     // -------- scanning --------
 
     pub fn start_scan(self: &Arc<Self>) -> Result<String, AppError> {
+        self.start_scan_with_resolved(None)
+    }
+
+    /// Start a development scan bound to the coordinator's resolved scope:
+    /// the same roots and user exclusions apply as for the index/disk scan
+    /// (R9-038), instead of re-reading a possibly stale saved scope setting.
+    pub fn start_scan_with_resolved(
+        self: &Arc<Self>,
+        resolved: Option<&muxlayer_cleanup::scope::ResolvedScope>,
+    ) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
-        let plan = self.dev_scan_plan(&settings, rules.clone())?;
+        let plan = self.dev_scan_plan_with(&settings, rules.clone(), resolved)?;
+        // Fail early when a persisted index exists but the resolved roots have
+        // no published scope; never silently fall back to an independent walk.
+        let _ = self.dev_inventory_source(&plan.roots)?;
         let mut st = self.lock()?;
         if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
@@ -994,12 +1051,16 @@ impl CleanupManager {
     /// remain a user-configured restriction; otherwise the unified ScanScope
     /// (default: Entire Mac) applies and authorization is derived from the
     /// discovered projects.
-    fn dev_scan_plan(
+    fn dev_scan_plan_with(
         &self,
         settings: &CleanupSettings,
         rules: Vec<ProtectionRule>,
+        resolved_override: Option<&muxlayer_cleanup::scope::ResolvedScope>,
     ) -> Result<DevScanPlan, AppError> {
-        if !settings.dev_roots.is_empty() {
+        // When the unified coordinator supplies a resolved scope, it is the
+        // single authority for roots and exclusions (legacy dev_roots does not
+        // override it, otherwise excluded paths could leak into dev results).
+        if resolved_override.is_none() && !settings.dev_roots.is_empty() {
             let roots = Self::authorized_roots(&settings.dev_roots);
             if roots.is_empty() {
                 return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
@@ -1011,8 +1072,13 @@ impl CleanupManager {
                 rules,
             });
         }
-        let scope = super::scope_api::parse_scope(&settings.scan_scope_json)?;
-        let resolved = super::scope_api::resolve_for_shared(&self.shared, &scope)?;
+        let resolved = match resolved_override {
+            Some(r) => r.clone(),
+            None => {
+                let scope = super::scope_api::parse_scope(&settings.scan_scope_json)?;
+                super::scope_api::resolve_for_shared(&self.shared, &scope)?
+            }
+        };
         let roots: Vec<PathBuf> = resolved.roots.iter().map(PathBuf::from).collect();
         if roots.is_empty() {
             return Err(AppError::new("NOT_FOUND", "扫描范围为空，请重新配置并扫描"));
@@ -1139,6 +1205,44 @@ impl CleanupManager {
         }
     }
 
+    fn dev_inventory_source(&self, roots: &[PathBuf]) -> Result<Option<IndexInventorySource>, AppError> {
+        let path = super::unified::index_db_path(&self.shared);
+        if !path.exists() {
+            return Err(AppError::new(
+                "INVENTORY_NOT_READY",
+                "共享清单尚未就绪，请先完成统一扫描",
+            ));
+        }
+        let conn = IndexDb::open_reader(&path)
+            .map_err(|e| AppError::internal(format!("无法读取共享清单索引：{e}")))?;
+        let mut fps: Vec<String> = Vec::new();
+        for root in roots {
+            let scope = muxlayer_index::query::find_scope_by_root(&conn, root)
+                .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?
+                .ok_or_else(|| {
+                    AppError::new("INVENTORY_NOT_READY", "共享清单尚未就绪，请先完成统一扫描")
+                })?;
+            if !fps.contains(&scope.scope_fingerprint) {
+                fps.push(scope.scope_fingerprint);
+            }
+        }
+        if fps.is_empty() {
+            return Ok(None);
+        }
+        let protection_revision =
+            super::unified::current_protection_revision(&self.shared)?;
+        let configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared)?;
+        IndexInventorySource::new_with_revisions(
+            conn,
+            &fps,
+            protection_revision,
+            configuration_revision,
+        )
+        .map(Some)
+        .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scan(
         self: Arc<Self>,
@@ -1152,6 +1256,10 @@ impl CleanupManager {
         config_epoch: u64,
     ) {
         let started = Instant::now();
+        let scan_protection_revision =
+            super::unified::current_protection_revision(&self.shared).unwrap_or(0);
+        let scan_configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared).unwrap_or(0);
         let roots: Vec<PathBuf> = plan.roots.clone();
         let raw_env = self.raw_env();
         let cancel_flag_env = cancel.clone();
@@ -1174,6 +1282,12 @@ impl CleanupManager {
             discover_authorized_roots: plan.discover_authorized,
             home_dir: Some(self.shared.home.clone()),
         };
+        let index_source_res = self.dev_inventory_source(&options.roots);
+        let source_error = index_source_res.as_ref().err().map(|e| e.message.clone());
+        let index_source = index_source_res.ok().flatten();
+        let inventory_version = index_source
+            .as_ref()
+            .and_then(|s| s.inventory_version());
         let cancel_for_cb = cancel.clone();
         let cancel_for_scan = cancel.clone();
         let manager = self.clone();
@@ -1200,8 +1314,10 @@ impl CleanupManager {
                     errors_total: p.errors_total,
                     elapsed_ms: elapsed,
                 };
-                if let Err(e) = payload.emit(&app) {
-                    eprintln!("[cleanup] scan progress emit failed: {e}");
+                if let Some(app) = &app {
+                    if let Err(e) = payload.emit(app) {
+                        eprintln!("[cleanup] scan progress emit failed: {e}");
+                    }
                 }
             }
         };
@@ -1221,25 +1337,70 @@ impl CleanupManager {
                 }
             }
         };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scan_with_observer(
-                &options,
-                &move || cancel_for_scan.load(Ordering::Relaxed),
-                &mut progress,
-                &mut observer,
-            )
-        }));
+        let outcome = if let Some(err) = source_error.clone() {
+            eprintln!("[cleanup] developer inventory unavailable: {err}");
+            None
+        } else {
+            Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let source_ref = index_source.as_ref().map(|s| s as &dyn InventorySource);
+                scan_with_source(
+                    &options,
+                    source_ref,
+                    &move || cancel_for_scan.load(Ordering::Relaxed),
+                    &mut progress,
+                    &mut observer,
+                )
+            })))
+        };
         let elapsed_ms = started.elapsed().as_millis() as u64;
         let finished_ms = now_ms();
+        let version_changed = inventory_version
+            .as_ref()
+            .map(|v| {
+                !super::unified::verify_inventory_version_for_module(
+                    &self.shared,
+                    v,
+                    scan_protection_revision,
+                    scan_configuration_revision,
+                )
+            })
+            .unwrap_or(false);
 
-        let (state, snapshot, error_message) = match outcome {
-            Ok(snapshot) => (snapshot.state, Some(snapshot), None),
-            Err(_) => (
-                ScanState::Failed,
-                None,
-                Some("扫描任务发生内部错误，请重试".to_string()),
-            ),
+        let (state, snapshot, error_message) = if let Some(err) = source_error {
+            (ScanState::Failed, None, Some(err))
+        } else {
+            match outcome.unwrap() {
+                Ok(_snapshot) if version_changed => (
+                    ScanState::Failed,
+                    None,
+                    Some("扫描期间共享清单版本已变化，请重新扫描".to_string()),
+                ),
+                Ok(snapshot) => (snapshot.state, Some(snapshot), None),
+                Err(_) => (
+                    ScanState::Failed,
+                    None,
+                    Some("扫描任务发生内部错误，请重试".to_string()),
+                ),
+            }
         };
+        if std::env::var_os("MUXLAYER_SCAN_TIMING").is_some() {
+            if let Some(snap) = snapshot.as_ref() {
+                eprintln!(
+                    "[scan-timing] discovery={} sizing={} analysis={} worktrees={} global={} metadata={} total={} projects={} rust={} entries_disc={} entries_sized={}",
+                    snap.stats.discovery_ms,
+                    snap.stats.sizing_ms,
+                    snap.stats.analysis_ms,
+                    snap.stats.worktrees_ms,
+                    snap.stats.global_ms,
+                    snap.stats.metadata_ms,
+                    snap.stats.total_ms,
+                    snap.projects.len(),
+                    snap.stats.rust_projects,
+                    snap.stats.entries_discovered,
+                    snap.stats.entries_sized,
+                );
+            }
+        }
         let projects = snapshot
             .as_ref()
             .map(|s| s.projects.len() as u32)
@@ -1312,6 +1473,8 @@ impl CleanupManager {
                         st.current = Some(CurrentScan {
                             snapshot,
                             stale: config_stale,
+                            protection_revision: scan_protection_revision,
+                            configuration_revision: scan_configuration_revision,
                         });
                     }
                 }
@@ -1337,8 +1500,10 @@ impl CleanupManager {
                 elapsed_ms,
                 error_message,
             };
-            if let Err(e) = payload.emit(&self.app) {
-                eprintln!("[cleanup] scan finish emit failed: {e}");
+            if let Some(app) = &self.app {
+                if let Err(e) = payload.emit(app) {
+                    eprintln!("[cleanup] scan finish emit failed: {e}");
+                }
             }
         }
     }
@@ -1359,6 +1524,188 @@ impl CleanupManager {
 
     pub fn scan_status(&self) -> Result<Option<ScanStatusView>, AppError> {
         Ok(self.lock()?.status.clone())
+    }
+
+    /// True when the stored development scan result is a completed, current
+    /// snapshot that a no-change unified scan may reuse without re-analysing
+    /// projects. Any config/generation change marks it stale first.
+    pub fn dev_scan_reusable(&self) -> bool {
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        if st.active_scan.is_some() || st.refreshing {
+            return false;
+        }
+        let Some(current) = st.current.as_ref() else {
+            return false;
+        };
+        let Some(status) = st.status.as_ref() else {
+            return false;
+        };
+        !current.stale && status.state == ScanState::Completed
+    }
+
+    /// Scope-bound variant (R9-067): a completed dev result is reusable only
+    /// when its scanned root set equals the coordinator's resolved roots.
+    pub fn dev_scan_reusable_for(
+        &self,
+        resolved: &muxlayer_cleanup::scope::ResolvedScope,
+    ) -> bool {
+        if !self.dev_scan_reusable() {
+            return false;
+        }
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        let Some(current) = st.current.as_ref() else {
+            return false;
+        };
+        let mut snap_roots: Vec<std::path::PathBuf> = current
+            .snapshot
+            .roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let mut want_roots: Vec<std::path::PathBuf> =
+            resolved.roots.iter().map(std::path::PathBuf::from).collect();
+        snap_roots.sort();
+        want_roots.sort();
+        snap_roots == want_roots
+    }
+
+    /// True when the cached dev result matches the current configuration and
+    /// protection revisions and resolved scope (generation may have advanced
+    /// for unrelated file changes).
+    pub fn dev_cache_matches_scope(
+        &self,
+        resolved: &muxlayer_cleanup::scope::ResolvedScope,
+        protection_revision: u64,
+        configuration_revision: u64,
+    ) -> bool {
+        if !self.dev_scan_reusable_for(resolved) {
+            return false;
+        }
+        let Ok(st) = self.state.lock() else {
+            return false;
+        };
+        st.current
+            .as_ref()
+            .map(|c| {
+                !c.stale
+                    && c.protection_revision == protection_revision
+                    && c.configuration_revision == configuration_revision
+            })
+            .unwrap_or(false)
+    }
+
+    /// True when any changed path could affect developer project discovery,
+    /// project sizing, assets, candidates or Git/worktree analysis. Used to
+    /// skip the developer module for unrelated file changes (R9-091).
+    pub fn dev_changes_affect(
+        &self,
+        changes: &muxlayer_index::incremental::ChangeSet,
+    ) -> bool {
+        if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+            return true;
+        }
+        let st = match self.state.lock() {
+            Ok(s) => s,
+            Err(_) => return true,
+        };
+        let Some(current) = st.current.as_ref() else {
+            return true;
+        };
+        let snapshot = &current.snapshot;
+        let project_roots: Vec<PathBuf> = snapshot
+            .projects
+            .iter()
+            .map(|p| PathBuf::from(&p.path))
+            .collect();
+        let worktree_roots: Vec<PathBuf> = snapshot
+            .worktrees
+            .iter()
+            .map(|w| PathBuf::from(&w.path))
+            .collect();
+        let global_roots: Vec<PathBuf> = snapshot
+            .global_caches
+            .iter()
+            .map(|g| PathBuf::from(&g.path))
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect();
+        let marker_names = [
+            "Cargo.toml",
+            "Cargo.lock",
+            "package.json",
+            "package-lock.json",
+            "npm-shrinkwrap.json",
+            "pnpm-lock.yaml",
+            "pnpm-workspace.yaml",
+            "yarn.lock",
+            "pyproject.toml",
+            "requirements.txt",
+            "Pipfile",
+            "poetry.lock",
+            "Package.swift",
+            "go.mod",
+            "go.sum",
+            ".git",
+            ".gitmodules",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+        ];
+        let entries = changes
+            .added_entries
+            .iter()
+            .chain(changes.removed_entries.iter())
+            .chain(changes.updated_entries.iter());
+        for entry in entries {
+            let path = PathBuf::from(&entry.path);
+            if entry.kind != "file" {
+                // A newly created directory is covered by its added marker /
+                // source file entries. A directory metadata update matters
+                // only inside a known project/worktree/global-cache root;
+                // unrelated directory mtime churn (Library/system caches)
+                // must not re-run Developer analysis.
+                if entry.kind == "dir" && entry.change == "added" {
+                    continue;
+                }
+                if entry.kind == "dir" && entry.change == "updated" {
+                    let inside = project_roots
+                        .iter()
+                        .chain(worktree_roots.iter())
+                        .chain(global_roots.iter())
+                        .any(|root| {
+                            !root.as_os_str().is_empty()
+                                && (path == *root || path.starts_with(root))
+                        });
+                    if !inside {
+                        continue;
+                    }
+                    return true;
+                }
+                return true;
+            }
+            if path
+                .components()
+                .any(|c| c.as_os_str().to_string_lossy() == ".git")
+            {
+                return true;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if marker_names.iter().any(|m| name.eq_ignore_ascii_case(m)) {
+                    return true;
+                }
+            }
+            if project_roots
+                .iter()
+                .chain(worktree_roots.iter())
+                .chain(global_roots.iter())
+                .any(|root| !root.as_os_str().is_empty() && (path == *root || path.starts_with(root)))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn scan_result_json(&self) -> Result<String, AppError> {
@@ -1715,8 +2062,10 @@ impl CleanupManager {
                 current_project: p.current_project,
                 current_path: p.current_path,
             };
-            if let Err(e) = payload.emit(&app) {
-                eprintln!("[cleanup] plan progress emit failed: {e}");
+            if let Some(app) = &app {
+                if let Err(e) = payload.emit(app) {
+                    eprintln!("[cleanup] plan progress emit failed: {e}");
+                }
             }
         };
         let cancel_fn = || cancel.load(Ordering::Relaxed);
@@ -1826,8 +2175,10 @@ impl CleanupManager {
             history_error,
             error_message,
         };
-        if let Err(e) = payload.emit(&self.app) {
-            eprintln!("[cleanup] plan finish emit failed: {e}");
+        if let Some(app) = &self.app {
+            if let Err(e) = payload.emit(app) {
+                eprintln!("[cleanup] plan finish emit failed: {e}");
+            }
         }
     }
 
@@ -2345,9 +2696,15 @@ impl CleanupManager {
                 ));
             }
             st.generation = merged.generation;
+            let refresh_protection_revision =
+                super::unified::current_protection_revision(&self.shared).unwrap_or(0);
+            let refresh_configuration_revision =
+                super::unified::dev_configuration_revision(&self.shared).unwrap_or(0);
             st.current = Some(CurrentScan {
                 snapshot: Arc::new(merged.clone()),
                 stale: false,
+                protection_revision: refresh_protection_revision,
+                configuration_revision: refresh_configuration_revision,
             });
             let now = merged.refreshed_at_ms.unwrap_or_else(now_ms);
             let refresh_elapsed = merged.refresh_duration_ms.unwrap_or(0);

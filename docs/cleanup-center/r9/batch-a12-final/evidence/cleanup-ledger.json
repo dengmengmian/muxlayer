@@ -1,0 +1,29 @@
+{
+  "date": "2027-01-01",
+  "branch": "cleanup-engine-r9",
+  "baseline": "c136424d043c8adda772a96974f0a83ab9ee0a73",
+  "code_candidate": "b558e8df243261ace23918f9c5747e049a7d7076",
+  "code_candidate_tree": "470661607b136bdc8b36de5b400ce94337ad203d",
+  "reference_main": "4fba70c29c27c1b476a95e11fd196b1e4e165f02",
+  "main_modified": false,
+  "push": "NOT_EXECUTED",
+  "tag": "NOT_EXECUTED",
+  "release": "NOT_EXECUTED",
+  "new_branch_or_worktree_created": false,
+  "temp_resources_cleaned": [
+    "/private/tmp/r9-a12-evidence",
+    "/private/tmp/muxlayer-r9-a12-bench",
+    "/private/tmp/dev-bench-tail.txt",
+    "/private/tmp/home-bench-tail.txt"
+  ],
+  "real_user_directories": "read-only; no writes to real HOME, ~/Develop or /",
+  "test_env": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 for cargo tests (sccache wrapper conflicts with incremental in local .cargo/config.toml)",
+  "evidence_files": [
+    "evidence/benchmark-summary.json",
+    "evidence/filesystem-access.json",
+    "evidence/incremental-parity.json",
+    "evidence/module-parity.json",
+    "evidence/test-summary.json",
+    "evidence/index-5m-crash.json"
+  ]
+}

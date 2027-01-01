@@ -2038,6 +2038,7 @@ fn restore_entry_inner(
         identity: FileIdentity {
             dev: entry.dev as u64,
             ino: entry.ino as u64,
+            ino_hi: 0,
             size: 0,
             mtime_ns: 0,
             nlink: 0,
@@ -2760,6 +2761,7 @@ mod closure_fault_tests {
         let scan_ident = ScanIdentity {
             dev: ident.dev,
             ino: ident.ino,
+            ino_hi: ident.ino_hi,
             size: ident.size,
             blocks: ident.blocks,
             mtime_ms: ident.mtime_ns.div_euclid(1_000_000),

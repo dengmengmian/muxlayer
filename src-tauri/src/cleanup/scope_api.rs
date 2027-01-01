@@ -302,9 +302,13 @@ pub fn scope_set(
             .and_then(|g| g.as_ref().map(|s| s.resolved.fingerprint.clone()));
         settings.scan_scope_json = serialized;
         shared.with_conn(|c| super::store::save_settings(c, &settings))?;
-        shared.clear_scan_snapshot();
-        if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
-            shared.bump_generation();
+        {
+            let publication = shared.publication_guard();
+            shared.clear_scan_snapshot();
+            if old_fp.as_deref() != Some(resolved.fingerprint.as_str()) {
+                shared.bump_generation_locked();
+            }
+            drop(publication);
         }
         manager.mark_dev_stale();
     }
@@ -377,7 +381,58 @@ pub fn snapshot_status(shared: &CleanupShared) -> SnapshotStatusView {
 pub fn incremental_refresh_scope(
     manager: &Arc<CleanupManager>,
 ) -> Result<IncrementalRefreshResult, AppError> {
-    incremental_refresh_shared(&manager.shared)
+    // Production refresh uses the shared persistent index + derivation path
+    // (same as the unified coordinator); the legacy direct-snapshot walker
+    // remains only as `incremental_refresh_shared` for historical tests.
+    let shared = &manager.shared;
+    let gen = shared.generation();
+    let cancel = shared
+        .scope_refresh
+        .try_begin(Some(uuid::Uuid::new_v4().to_string()), gen)
+        .ok_or_else(|| AppError::new("REFRESH_IN_PROGRESS", "扫描快照刷新正在进行中，请稍候"))?;
+    let cancel_fn = || cancel.load(Ordering::SeqCst);
+    let res = super::unified::prepare_shared_inventory_cancellable(
+        manager,
+        None,
+        None,
+        None,
+        Some(&cancel_fn),
+    );
+    match res {
+        Ok(_) => {
+            shared.scope_refresh.finish("completed", "done", None);
+            let meta = shared
+                .scan_snapshot
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().cloned())
+                .and_then(|s| s.snapshot.read().ok().map(|snap| snap.meta.clone()))
+                .ok_or_else(|| AppError::new("NOT_FOUND", "尚无可用扫描快照"))?;
+            let stats = IncrementalRefreshStats {
+                dirs_enumerated: 0,
+                files_checked: meta.files_total,
+                added_files: 0,
+                removed_files: 0,
+                updated_files: 0,
+                added_dirs: 0,
+                removed_dirs: 0,
+                duration_ms: meta.duration_ms,
+                version: meta.version,
+            };
+            Ok(IncrementalRefreshResult { stats, meta })
+        }
+        Err(e) => {
+            if cancel.load(Ordering::SeqCst) || e.code == "INVENTORY_VERSION_CHANGED" {
+                shared.scope_refresh.finish("cancelled", "cancelled", Some(e.message.clone()));
+                Err(AppError::new("REFRESH_CANCELLED", "刷新已取消，已保留原有快照"))
+            } else {
+                shared
+                    .scope_refresh
+                    .finish("failed", "failed", Some(e.message.clone()));
+                Err(e)
+            }
+        }
+    }
 }
 
 /// Shared-state entry point (also used directly by integration tests).
@@ -491,8 +546,9 @@ fn incremental_refresh_scope_inner(
         }
     };
     // CAS against the exact snapshot we planned from: a concurrent scope
-    // change/full scan must not be overwritten by stale results. The mutex is
-    // only held for the in-memory commit itself.
+    // change/full scan must not be overwritten by stale results. Lock order is
+    // publication -> scan_snapshot, matching the unified publisher (R9-094).
+    let publication = shared.publication_guard();
     let mut g = shared
         .scan_snapshot
         .lock()
@@ -516,7 +572,7 @@ fn incremental_refresh_scope_inner(
         drop(g);
         return Err(AppError::new("PLAN_EXPIRED", "扫描快照已过期，请重新扫描"));
     }
-    let new_generation = shared.bump_generation();
+    let new_generation = shared.bump_generation_locked();
     let stats = apply_incremental_refresh(&mut guard, plan);
     guard.meta.generation = new_generation;
     let meta = guard.meta.clone();
@@ -525,8 +581,10 @@ fn incremental_refresh_scope_inner(
         snapshot: cur.snapshot.clone(),
         resolved: cur.resolved.clone(),
         generation: new_generation,
+        inventory_version: None,
     }));
     drop(g);
+    drop(publication);
     // Keep the disk page's coverage snapshot-in-sync with the refreshed
     // shared snapshot (recorded-file aggregates and baseline-total basis).
     // The navigation tree and baseline traversal totals stay unchanged.
@@ -598,11 +656,13 @@ pub fn store_shared_snapshot(
     snapshot: muxlayer_cleanup::snapshot::ScanSnapshot,
     resolved: &ResolvedScope,
     generation: u64,
+    inventory_version: Option<muxlayer_cleanup::types::InventoryVersion>,
 ) {
     let cur = Arc::new(SharedScanSnapshot {
         snapshot: Arc::new(std::sync::RwLock::new(snapshot)),
         resolved: resolved.clone(),
         generation,
+        inventory_version,
     });
     if let Ok(mut g) = shared.scan_snapshot.lock() {
         *g = Some(cur);
@@ -620,6 +680,11 @@ pub fn reusable_snapshot(
     let Some(cur) = cur else {
         return Ok(None);
     };
+    if let Some(version) = cur.inventory_version.as_ref() {
+        if !super::unified::verify_inventory_version_for(shared, version) {
+            return Err("INVENTORY_VERSION_CHANGED");
+        }
+    }
     let valid = cur.with_snapshot(|snap| {
         if snap.meta.min_recorded_size_bytes > min_size_bytes {
             // Snapshot did not record files below its collection floor.

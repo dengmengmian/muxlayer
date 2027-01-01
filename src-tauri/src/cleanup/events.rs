@@ -62,3 +62,11 @@ pub struct CleanupPlanFinished {
     pub history_error: Option<String>,
     pub error_message: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct CleanupIndexUpdated {
+    pub job_id: String,
+    pub generation: i64,
+    pub files: u64,
+    pub allocated_bytes: u64,
+}

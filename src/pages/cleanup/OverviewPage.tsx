@@ -60,6 +60,7 @@ export function OverviewPage() {
   useEffect(() => {
     if (
       fullScanState === "completed" ||
+      fullScanState === "partial" ||
       fullScanState === "cancelled" ||
       fullScanState === "failed"
     ) {
@@ -133,7 +134,9 @@ export function OverviewPage() {
               ? t("cleanup.r8.foundSoFar", {
                   size: formatBytes(overview.smartDefaultBytes),
                 })
-              : undefined
+              : devScan && devScan.projects.length > 0
+                ? t("cleanup.scan_projects", { n: devScan.projects.length })
+                : undefined
           }
           cancelLabel={t("cleanup.r8.stop")}
           cancellingLabel={t("cleanup.r8.stopping")}
@@ -240,6 +243,14 @@ export function OverviewPage() {
         {fullScanState === "cancelled" ? (
           <div className="mb-3 rounded-lg border border-border bg-card-secondary px-3 py-2 text-xs text-text-secondary">
             {t("cleanup.r8.scanCancelled")}
+          </div>
+        ) : null}
+        {fullScanState === "partial" ? (
+          <div
+            className="mb-3 rounded-lg border border-border bg-card-secondary px-3 py-2 text-xs text-text-secondary"
+            role="status"
+          >
+            {t("cleanup.r8.scanPartial")}
           </div>
         ) : null}
 

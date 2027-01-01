@@ -1426,6 +1426,7 @@ mod tests {
                 identity: FileIdentity {
                     dev: 1,
                     ino: 1,
+                    ino_hi: 0,
                     size: 0,
                     mtime_ns: 0,
                     nlink: 1,
@@ -1434,6 +1435,7 @@ mod tests {
                 },
             },
             target_lock: None,
+            locks: Vec::new(),
             allocated_bytes: bytes,
             reclaimable_bytes: bytes,
             shared_hardlink_bytes: 0,

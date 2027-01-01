@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::accounting::summarize_dir;
+use crate::accounting::summarize_dir_fast;
 use crate::proc::CmdOutput;
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::stable_id;
@@ -20,6 +20,7 @@ use crate::types::{
 };
 
 const GIT_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const GIT_TIMEOUT_MS_PUB: u64 = GIT_TIMEOUT_MS;
 
 fn git_env() -> Vec<(OsString, OsString)> {
     let mut env = Vec::new();
@@ -256,20 +257,23 @@ pub(crate) fn git_ok_cancel(
 }
 
 fn git_version() -> Option<(u32, u32)> {
-    let out = run_git(&["--version"], None, 3_000);
-    if !out.ok() {
-        return None;
-    }
-    let text = out.stdout_lossy();
-    let mut parts = text.split_whitespace();
-    if parts.next()? != "git" || parts.next()? != "version" {
-        return None;
-    }
-    let version = parts.next()?;
-    let mut nums = version.split('.');
-    let major = nums.next()?.parse::<u32>().ok()?;
-    let minor = nums.next()?.parse::<u32>().ok()?;
-    Some((major, minor))
+    static VERSION: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let out = run_git(&["--version"], None, 3_000);
+        if !out.ok() {
+            return None;
+        }
+        let text = out.stdout_lossy();
+        let mut parts = text.split_whitespace();
+        if parts.next()? != "git" || parts.next()? != "version" {
+            return None;
+        }
+        let version = parts.next()?;
+        let mut nums = version.split('.');
+        let major = nums.next()?.parse::<u32>().ok()?;
+        let minor = nums.next()?.parse::<u32>().ok()?;
+        Some((major, minor))
+    })
 }
 
 /// One raw `git status --ignored` entry (directories collapsed by Git are
@@ -420,7 +424,7 @@ fn protected_entry_size(worktree: &Path, rel: &str) -> (u64, u64) {
         let alloc = crate::platform::meta_blocks(&meta).saturating_mul(512);
         (alloc, size)
     } else if meta.file_type().is_dir() {
-        let summary = summarize_dir(&full, &|_| false);
+        let summary = summarize_dir_fast(&full);
         (summary.size.allocated_bytes, summary.size.logical_bytes)
     } else {
         (0, 0)
@@ -712,6 +716,96 @@ fn active_task_for(path: &str, tasks: &[(PathBuf, String)]) -> Option<String> {
     None
 }
 
+/// Resolve the common git directory statically when possible (no subprocess).
+fn static_common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let key = static_repo_common_key(dir);
+    let path = PathBuf::from(key);
+    if path.is_dir() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
+fn resolve_head_ref(git_dir: &Path, refname: &str) -> Option<String> {
+    // Ref file first (loose ref).
+    if let Ok(text) = fs::read_to_string(git_dir.join(refname)) {
+        let value = text.trim();
+        if !value.is_empty() {
+            return Some(value.to_string());
+        }
+    }
+    // Packed refs: `<sha> <refname>` lines.
+    let packed = fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+    for line in packed.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let sha = parts.next()?;
+        let name = parts.next().unwrap_or("");
+        if name == refname {
+            return Some(sha.to_string());
+        }
+    }
+    None
+}
+
+/// Fast path for the overwhelmingly common case: a repository whose `.git`
+/// is a real directory and has no linked worktree registrations. Returns the
+/// same record `git worktree list --porcelain -z` would produce for the main
+/// worktree, without spawning git. Any uncertainty returns None so the
+/// caller falls back to the authoritative Git query.
+fn static_main_only_worktree(
+    cwd: &Path,
+    common_git_dir: &Path,
+) -> Option<ParsedWorktree> {
+    let dot = cwd.join(".git");
+    let meta = fs::symlink_metadata(&dot).ok()?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        return None;
+    }
+    match fs::read_dir(common_git_dir.join("worktrees")) {
+        Ok(mut entries) => {
+            if entries.next().is_some() {
+                return None;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let head_text = fs::read_to_string(common_git_dir.join("HEAD")).ok()?;
+    let head_line = head_text.trim();
+    if let Some(refname) = head_line.strip_prefix("ref:") {
+        let refname = refname.trim();
+        if refname.is_empty() {
+            return None;
+        }
+        let head = resolve_head_ref(common_git_dir, refname)?;
+        return Some(ParsedWorktree {
+            path: crate::rustmod::display_path(&crate::rustmod::canon_path(cwd)),
+            head: Some(head),
+            branch: Some(refname.to_string()),
+            detached: false,
+            locked: None,
+            prunable: None,
+        });
+    }
+    // Detached HEAD: a full object id only.
+    if head_line.len() >= 40 && head_line.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Some(ParsedWorktree {
+            path: crate::rustmod::display_path(&crate::rustmod::canon_path(cwd)),
+            head: Some(head_line.to_string()),
+            branch: None,
+            detached: true,
+            locked: None,
+            prunable: None,
+        });
+    }
+    None
+}
+
 /// Discover repositories and their worktrees from read-only Git queries.
 pub fn discover_worktrees(
     repo_dirs: &[PathBuf],
@@ -744,19 +838,25 @@ pub fn discover_worktrees(
         if !cwd.is_dir() {
             continue;
         }
-        let common_git_dir = git_ok_cancel(&["rev-parse", "--git-common-dir"], &cwd, cancel)
-            .filter(|s| !s.is_empty())
-            .map(|s| resolve_path(&cwd, s.lines().next().unwrap_or("")))
-            .unwrap_or_else(|| crate::rustmod::canon_path(&cwd.join(".git")));
+        let common_git_dir = static_common_git_dir(&cwd).unwrap_or_else(|| {
+            git_ok_cancel(&["rev-parse", "--git-common-dir"], &cwd, cancel)
+                .filter(|s| !s.is_empty())
+                .map(|s| resolve_path(&cwd, s.lines().next().unwrap_or("")))
+                .unwrap_or_else(|| crate::rustmod::canon_path(&cwd.join(".git")))
+        });
         let common_git_str = crate::rustmod::display_path(&common_git_dir);
         let repository_id = stable_id("repo", common_git_str.as_bytes());
+        // Fast path: main-only repository, no git subprocess needed.
+        let records = if let Some(record) = static_main_only_worktree(&cwd, &common_git_dir) {
+            vec![record]
+        } else {
         let z_out = run_git_c(
             &["worktree", "list", "--porcelain", "-z"],
             Some(&cwd),
             GIT_TIMEOUT_MS,
             Some(cancel),
         );
-        let records = if z_out.ok() {
+        if z_out.ok() {
             parse_worktree_records(&z_out.stdout)
         } else if z_out.truncated {
             errors.push(format!(
@@ -794,6 +894,7 @@ pub fn discover_worktrees(
                 ));
                 continue;
             }
+        }
         };
         if records.is_empty() {
             continue;
@@ -1114,13 +1215,18 @@ pub fn discover_worktrees_parallel(
             let chunk_ref = chunk;
             handles.push(scope.spawn(move || {
                 let mut local_errors = Vec::new();
-                let repos = discover_worktrees(
-                    chunk_ref,
-                    roots,
-                    policy,
-                    active_tasks,
-                    cancel,
-                    &mut local_errors,
+                let repos = crate::access::with_consumer(
+                    crate::access::ScanConsumer::Developer,
+                    || {
+                        discover_worktrees(
+                            chunk_ref,
+                            roots,
+                            policy,
+                            active_tasks,
+                            cancel,
+                            &mut local_errors,
+                        )
+                    },
                 );
                 (repos, local_errors)
             }));
@@ -1257,6 +1363,7 @@ pub fn regen_roots_for_worktree(
                     crate::rustmod::cargo_version_cancellable(Some(cancel)).unwrap_or_default();
                 let verified = crate::rustmod::is_verified_cargo_version(&cargo_version);
                 let ctx = crate::rustmod::AnalyzeContext {
+                    source: None,
                     project_id: "worktree-live",
                     project_name: "worktree",
                     root: roots.first().map(|p| p.as_path()).unwrap_or(worktree),

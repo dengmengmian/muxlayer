@@ -92,6 +92,11 @@ pub struct DupCopy {
     pub mtime_ms: i64,
     pub identity: FileIdentity,
     pub warning_tags: Vec<String>,
+    /// Other paths (inside the scan) that are hard links to the same file
+    /// object. The object is represented once in the group; these aliases are
+    /// not independent copies and do not add reclaimable space.
+    #[serde(default)]
+    pub hardlink_paths: Vec<String>,
     pub selectable: bool,
     pub recommended_keep: bool,
 }
@@ -242,6 +247,7 @@ fn identity_from_meta(meta: &fs::Metadata) -> FileIdentity {
     FileIdentity {
         dev: meta.dev(),
         ino: meta.ino(),
+        ino_hi: 0,
         size: meta.len(),
         mtime_ns: mtime,
         nlink: meta.nlink(),
@@ -357,24 +363,35 @@ fn quick_fingerprint_inner(
     let mut hasher = Sha256::new();
     hasher.update(size.to_le_bytes());
     let mut buf = vec![0u8; 4096];
-    let read_range =
-        |file: &mut fs::File, off: u64, len: usize, buf: &mut [u8]| -> Result<usize, ReadErr> {
-            if cancel() {
-                return Err(ReadErr::Cancelled);
-            }
-            file.seek(SeekFrom::Start(off))
-                .map_err(|_| ReadErr::Unreadable)?;
-            let mut total = 0usize;
-            while total < len {
-                match file.read(&mut buf[total..len]) {
-                    Ok(0) => break,
-                    Ok(n) => total += n,
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return Err(ReadErr::Unreadable),
+    crate::access::record_for(crate::access::ScanConsumer::Duplicates, crate::access::AccessKind::ContentSampleRead, 1);
+    let read_range = |file: &mut fs::File,
+                      off: u64,
+                      len: usize,
+                      buf: &mut [u8]|
+     -> Result<usize, ReadErr> {
+        if cancel() {
+            return Err(ReadErr::Cancelled);
+        }
+        file.seek(SeekFrom::Start(off))
+            .map_err(|_| ReadErr::Unreadable)?;
+        let mut total = 0usize;
+        while total < len {
+            match file.read(&mut buf[total..len]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    total += n;
+                    crate::access::record_for(
+                        crate::access::ScanConsumer::Duplicates,
+                        crate::access::AccessKind::ContentSampleReadBytes,
+                        n as u64,
+                    );
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ReadErr::Unreadable),
             }
-            Ok(total)
-        };
+        }
+        Ok(total)
+    };
     let head_len = size.min(4096) as usize;
     let n = read_range(&mut file, 0, head_len, &mut buf)?;
     hasher.update(&buf[..n]);
@@ -427,6 +444,11 @@ fn full_hash_inner(
     let mut file = open_verified(path, expected)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
+    crate::access::record_for(
+        crate::access::ScanConsumer::Duplicates,
+        crate::access::AccessKind::ContentHash,
+        1,
+    );
     loop {
         if cancel() {
             return Err(ReadErr::Cancelled);
@@ -436,6 +458,11 @@ fn full_hash_inner(
             Ok(n) => {
                 hasher.update(&buf[..n]);
                 *bytes_hashed += n as u64;
+                crate::access::record_for(
+                    crate::access::ScanConsumer::Duplicates,
+                    crate::access::AccessKind::ContentHashBytes,
+                    n as u64,
+                );
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => return Err(ReadErr::Unreadable),
@@ -479,6 +506,7 @@ pub fn verify_duplicate_copy(
     expected_sha256: &str,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), String> {
+    crate::access::record_security_verification(crate::access::ScanConsumer::Verification);
     let meta = fs::symlink_metadata(path).map_err(|_| "changed".to_string())?;
     if !meta.file_type().is_file() {
         return Err("changed".to_string());
@@ -522,7 +550,7 @@ pub fn verify_duplicate_keep(keep: &DupKeepRef, cancel: &dyn Fn() -> bool) -> Re
     verify_duplicate_copy(Path::new(&keep.path), &keep.identity, &keep.sha256, cancel)
 }
 
-type HardlinkMap = HashMap<(u64, u64), Vec<(String, u64, u64)>>;
+type HardlinkMap = HashMap<(u64, u64, u64), Vec<(String, u64, u64)>>;
 
 struct DupAnalyzeInput {
     candidates: Vec<Candidate>,
@@ -553,6 +581,11 @@ fn compare_files_verified(
 ) -> Result<bool, ReadErr> {
     let mut a = open_verified(rep_path, rep_ident)?;
     let mut b = open_verified(other_path, other_ident)?;
+    crate::access::record_for(
+        crate::access::ScanConsumer::Duplicates,
+        crate::access::AccessKind::VerificationRead,
+        1,
+    );
     let mut buf_a = vec![0u8; 1024 * 1024];
     let mut buf_b = vec![0u8; 1024 * 1024];
     loop {
@@ -571,6 +604,11 @@ fn compare_files_verified(
             return Ok(false);
         }
         *bytes_read += (na + nb) as u64;
+        crate::access::record_for(
+            crate::access::ScanConsumer::Duplicates,
+            crate::access::AccessKind::ContentReadBytes,
+            (na + nb) as u64,
+        );
     }
     verify_fd_identity(&a, rep_ident)?;
     verify_fd_identity(&b, other_ident)?;
@@ -786,6 +824,16 @@ fn analyze_duplicates(
             .iter()
             .map(|&idx| {
                 let c = &candidates[idx];
+                let hardlink_paths = hardlinks
+                    .get(&(c.identity.dev, c.identity.ino_hi, c.identity.ino))
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .filter(|(p, _, _)| p != &c.path_str)
+                            .map(|(p, _, _)| p.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 DupCopy {
                     path: c.path_str.clone(),
                     name: c.name.clone(),
@@ -795,6 +843,7 @@ fn analyze_duplicates(
                     mtime_ms: c.mtime_ms,
                     identity: c.identity.clone(),
                     warning_tags: c.warning_tags.clone(),
+                    hardlink_paths,
                     selectable: true,
                     recommended_keep: false,
                 }
@@ -815,6 +864,9 @@ fn analyze_duplicates(
             .iter()
             .enumerate()
             .filter(|(i, _)| *i != keep_index)
+            // A copy that still has other hard links only frees space when the
+            // last link is removed; keep the estimate conservative.
+            .filter(|(_, c)| c.identity.nlink <= 1)
             .map(|(_, c)| c.allocated_bytes)
             .sum();
         groups.push(DupGroup {
@@ -847,7 +899,7 @@ fn analyze_duplicates(
     let mut hardlink_groups: Vec<DupHardlinkGroup> = hardlinks
         .iter()
         .filter(|(_, paths)| paths.len() >= 2)
-        .map(|((dev, ino), paths)| {
+        .map(|((dev, _hi, ino), paths)| {
             let size = paths[0].1;
             let alloc = paths[0].2;
             DupHardlinkGroup {
@@ -1112,15 +1164,18 @@ fn enumerate_candidates(
                 }
                 let nlink = meta.nlink();
                 if nlink > 1 {
-                    hardlinks
-                        .entry((meta.dev(), meta.ino()))
-                        .or_default()
-                        .push((
-                            path.to_string_lossy().into_owned(),
-                            size,
-                            meta.blocks().saturating_mul(512),
-                        ));
-                    continue;
+                    let key = (meta.dev(), 0u64, meta.ino());
+                    let first_link = !hardlinks.contains_key(&key);
+                    hardlinks.entry(key).or_default().push((
+                        path.to_string_lossy().into_owned(),
+                        size,
+                        meta.blocks().saturating_mul(512),
+                    ));
+                    // One representative per file object participates in content
+                    // comparison; extra hard links are aliases, not copies.
+                    if !first_link {
+                        continue;
+                    }
                 }
                 if candidates.len() >= max_candidates {
                     *truncated = true;
@@ -1418,12 +1473,16 @@ pub fn scan_duplicates_from_snapshot(
             continue;
         }
         if sf.nlink > 1 {
-            hardlinks.entry((sf.dev, sf.ino)).or_default().push((
+            let key = (sf.dev, sf.ino_hi, sf.ino);
+            let first_link = !hardlinks.contains_key(&key);
+            hardlinks.entry(key).or_default().push((
                 path.to_string_lossy().into_owned(),
                 sf.size,
                 sf.allocated,
             ));
-            continue;
+            if !first_link {
+                continue;
+            }
         }
         if candidates.len() >= max_candidates {
             truncated = true;
@@ -1432,6 +1491,7 @@ pub fn scan_duplicates_from_snapshot(
         let identity = FileIdentity {
             dev: sf.dev,
             ino: sf.ino,
+            ino_hi: sf.ino_hi,
             size: sf.size,
             mtime_ns: (sf.mtime_ms / 1000)
                 .saturating_mul(1_000_000_000)

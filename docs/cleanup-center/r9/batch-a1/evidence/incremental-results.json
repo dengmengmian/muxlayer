@@ -1,0 +1,210 @@
+{
+  "summary": {
+    "PASS": 20,
+    "PARTIAL": 11,
+    "NOT_EXECUTED": 4,
+    "FAIL": 5
+  },
+  "cases": [
+    {
+      "id": "I01",
+      "scenario": "\u65b0\u589e\u666e\u901a\u6587\u4ef6",
+      "status": "PASS"
+    },
+    {
+      "id": "I02",
+      "scenario": "\u5220\u9664\u666e\u901a\u6587\u4ef6",
+      "status": "PASS"
+    },
+    {
+      "id": "I03",
+      "scenario": "\u4fee\u6539\u6587\u4ef6\u5927\u5c0f",
+      "status": "PASS"
+    },
+    {
+      "id": "I04",
+      "scenario": "\u5185\u5bb9\u53d8\u5316\u5927\u5c0f\u4e0d\u53d8",
+      "status": "PASS"
+    },
+    {
+      "id": "I05",
+      "scenario": "\u6587\u4ef6\u6539\u540d",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I06",
+      "scenario": "\u76ee\u5f55\u6539\u540d",
+      "status": "PASS"
+    },
+    {
+      "id": "I07",
+      "scenario": "\u8de8\u76ee\u5f55\u79fb\u52a8",
+      "status": "PASS"
+    },
+    {
+      "id": "I08",
+      "scenario": "\u5927\u76ee\u5f55\u6574\u4f53\u79fb\u52a8",
+      "status": "PASS"
+    },
+    {
+      "id": "I09",
+      "scenario": "\u5220\u9664\u540e\u540c\u540d\u91cd\u5efa",
+      "status": "PASS"
+    },
+    {
+      "id": "I10",
+      "scenario": "\u76ee\u5f55\u53d8\u6587\u4ef6",
+      "status": "PASS"
+    },
+    {
+      "id": "I11",
+      "scenario": "\u6587\u4ef6\u53d8\u76ee\u5f55",
+      "status": "PASS"
+    },
+    {
+      "id": "I12",
+      "scenario": "\u521b\u5efa\u786c\u94fe\u63a5",
+      "status": "PASS"
+    },
+    {
+      "id": "I13",
+      "scenario": "\u5220\u9664\u4e00\u4e2a\u786c\u94fe\u63a5",
+      "status": "PASS"
+    },
+    {
+      "id": "I14",
+      "scenario": "\u5220\u9664\u6700\u540e\u4e00\u4e2a\u786c\u94fe\u63a5",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I15",
+      "scenario": "\u521b\u5efa APFS clone",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "I16",
+      "scenario": "\u4fee\u6539 clone",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "I17",
+      "scenario": "\u521b\u5efa\u7b26\u53f7\u94fe\u63a5\u6307\u5411\u5916\u90e8",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I18",
+      "scenario": "\u7b26\u53f7\u94fe\u63a5\u76ee\u6807\u6539\u53d8",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "I19",
+      "scenario": "\u6743\u9650\u53d8\u5316",
+      "status": "PASS"
+    },
+    {
+      "id": "I20",
+      "scenario": "\u6587\u4ef6\u5728\u626b\u63cf\u4e2d\u53d8\u5316",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I21",
+      "scenario": "\u7528\u6237\u65b0\u589e\u6392\u9664\u89c4\u5219",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I22",
+      "scenario": "\u7528\u6237\u79fb\u9664\u6392\u9664\u89c4\u5219",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I23",
+      "scenario": "\u4e8b\u4ef6\u5927\u91cf\u5408\u5e76",
+      "status": "PASS"
+    },
+    {
+      "id": "I24",
+      "scenario": "\u4e8b\u4ef6\u961f\u5217\u6ea2\u51fa",
+      "status": "PASS"
+    },
+    {
+      "id": "I25",
+      "scenario": "watcher \u542f\u52a8\u5931\u8d25",
+      "status": "PASS"
+    },
+    {
+      "id": "I26",
+      "scenario": "watcher \u8fd0\u884c\u4e2d\u65ad",
+      "status": "NOT_EXECUTED"
+    },
+    {
+      "id": "I27",
+      "scenario": "\u8fdb\u7a0b\u9000\u51fa\u671f\u95f4\u53d1\u751f\u53d8\u5316",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I28",
+      "scenario": "\u6e38\u6807\u4e22\u5931",
+      "status": "PASS"
+    },
+    {
+      "id": "I29",
+      "scenario": "\u6e38\u6807\u56de\u9000\u6216\u5931\u6548",
+      "status": "PASS"
+    },
+    {
+      "id": "I30",
+      "scenario": "\u5377\u8eab\u4efd\u6539\u53d8",
+      "status": "PASS"
+    },
+    {
+      "id": "I31",
+      "scenario": "\u7d22\u5f15\u6784\u5efa\u4e2d\u65ad",
+      "status": "PASS"
+    },
+    {
+      "id": "I32",
+      "scenario": "\u589e\u91cf\u66f4\u65b0\u4e2d\u53d6\u6d88",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I33",
+      "scenario": "\u7d22\u5f15\u6784\u5efa\u671f\u95f4\u7528\u6237\u518d\u6b21\u626b\u63cf",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I34",
+      "scenario": "\u7d22\u5f15\u53d1\u5e03\u671f\u95f4\u524d\u7aef\u67e5\u8be2",
+      "status": "PARTIAL"
+    },
+    {
+      "id": "I35",
+      "scenario": "\u65b0\u589e\u9879\u76ee Manifest",
+      "status": "FAIL"
+    },
+    {
+      "id": "I36",
+      "scenario": "Workspace \u6210\u5458\u6539\u53d8",
+      "status": "FAIL"
+    },
+    {
+      "id": "I37",
+      "scenario": "Git tracked \u72b6\u6001\u6539\u53d8",
+      "status": "FAIL"
+    },
+    {
+      "id": "I38",
+      "scenario": "\u667a\u80fd\u6e05\u7406\u5019\u9009\u6d88\u5931",
+      "status": "FAIL"
+    },
+    {
+      "id": "I39",
+      "scenario": "\u91cd\u590d\u6587\u4ef6\u5185\u5bb9\u53d8\u5316",
+      "status": "FAIL"
+    },
+    {
+      "id": "I40",
+      "scenario": "\u8fde\u7eed\u591a\u8f6e\u53d8\u5316\u540e\u6700\u7ec8\u6536\u655b",
+      "status": "PARTIAL"
+    }
+  ]
+}

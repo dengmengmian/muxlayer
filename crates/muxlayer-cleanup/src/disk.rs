@@ -174,6 +174,7 @@ fn is_network_fs(fs_type: &str) -> bool {
     )
 }
 
+#[cfg(unix)]
 pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
     let vfs = rustix::fs::statvfs(path).ok()?;
     let frsize = if vfs.f_frsize > 0 {
@@ -238,6 +239,13 @@ pub fn volume_info(path: &Path) -> Option<VolumeInfo> {
         local: !network,
         network,
     })
+}
+
+/// Windows volume capacity/accounting is not implemented yet; callers treat
+/// `None` as "volume info unavailable" instead of inventing values.
+#[cfg(not(unix))]
+pub fn volume_info(_path: &Path) -> Option<VolumeInfo> {
+    None
 }
 
 /// List the startup volume and mounted local external volumes under
@@ -532,6 +540,24 @@ pub fn is_package_name(name: &str) -> bool {
     crate::snapshot::is_package_dir_name(name)
 }
 
+/// Category for a file/dir known from the shared inventory (no filesystem
+/// stat): derives the same cache/log path context and extension rules as the
+/// direct disk walker.
+pub fn categorize_derived(
+    name: &str,
+    parent_path: &Path,
+    in_dev_repo: bool,
+    package_ext: bool,
+) -> usize {
+    let mut ctx = PathCtx::None;
+    for comp in parent_path.components() {
+        if let Some(s) = comp.as_os_str().to_str() {
+            ctx = ctx_child(ctx, s);
+        }
+    }
+    categorize_file(name, ctx, in_dev_repo, package_ext)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PathCtx {
     None,
@@ -783,6 +809,7 @@ fn walk_package(
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => {
                 ctx.dirs_enumerated += 1;
+                crate::access::record_directory_enumeration(&dir);
                 rd
             }
             Err(e) => {
@@ -806,6 +833,7 @@ fn walk_package(
                 continue;
             }
             ctx.metadata_lookups += 1;
+            crate::access::record(crate::access::AccessKind::FileMetadata, 1);
             let Ok(meta) = fs::symlink_metadata(&p) else {
                 ctx.errors.other += 1;
                 continue;
@@ -927,6 +955,7 @@ fn scan_dir_node(
     let rd = match fs::read_dir(path) {
         Ok(rd) => {
             ctx.dirs_enumerated += 1;
+            crate::access::record_directory_enumeration(path);
             rd
         }
         Err(e) => {
@@ -952,6 +981,7 @@ fn scan_dir_node(
         let p = entry.path();
         let child_name = entry.file_name().to_string_lossy().into_owned();
         ctx.metadata_lookups += 1;
+        crate::access::record(crate::access::AccessKind::FileMetadata, 1);
         match fs::symlink_metadata(&p) {
             Ok(meta) => entries.push((p, child_name, meta)),
             Err(e) => ctx.record_error(&p, &e),

@@ -7,10 +7,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::accounting::summarize_dir;
+use crate::accounting::summarize_dir_fast;
 use crate::ecosystem::{validate_command_path, GlobalCacheEnv};
 use crate::fs_safety::{
-    acquire_lock, delete_unit, volume_available_bytes, DeleteOutcome, LockError, LockGuard,
+    acquire_lock, delete_unit, existing_cargo_lock_paths, volume_available_bytes, DeleteOutcome,
+    LockError, LockGuard,
 };
 use crate::plan::{
     revalidate_asset, revalidate_asset_for_plan, revalidate_candidate, MetadataCache,
@@ -22,7 +23,7 @@ use crate::protection::ProtectionPolicy;
 use crate::tree::{delete_selected_entries, delete_tree};
 use crate::types::{
     AssetCandidate, Candidate, ExecProgress, ExecReport, ExecTotals, FileIdentity, ItemOutcome,
-    OutcomeStatus, Plan, PlanError, PlanState, WorktreeRemovalItem,
+    LockSnapshot, OutcomeStatus, Plan, PlanError, PlanState, WorktreeRemovalItem,
 };
 use crate::worktree_remove::{
     prune_repo_registrations, remove_worktree, revalidate_removal, RemovalCheck,
@@ -179,27 +180,90 @@ fn from_delete(candidate: &Candidate, outcome: DeleteOutcome) -> ItemOutcome {
     out
 }
 
-fn lock_matches(candidate: &Candidate, first: &Candidate) -> bool {
-    if candidate.lock.path != first.lock.path || candidate.lock.identity != first.lock.identity {
-        return false;
+fn candidate_locks(candidate: &Candidate) -> Vec<LockSnapshot> {
+    if !candidate.locks.is_empty() {
+        return candidate.locks.clone();
     }
-    match (&candidate.target_lock, &first.target_lock) {
-        (Some(a), Some(b)) => a.path == b.path && a.identity == b.identity,
-        (None, None) => true,
-        _ => false,
+    // Backward compatibility for snapshots serialized before multi-lock
+    // support; new scans always populate `locks`.
+    let mut out = vec![candidate.lock.clone()];
+    if let Some(t) = &candidate.target_lock {
+        out.push(t.clone());
     }
+    out
 }
 
-fn acquire_locks_generic(
-    lock_path: &str,
-    lock_identity: &FileIdentity,
-    target_lock: Option<(&str, &FileIdentity)>,
-) -> Result<Vec<LockGuard>, PlanSkipReason> {
-    let mut requests: Vec<(&str, &FileIdentity)> = vec![(lock_path, lock_identity)];
-    if let Some(t) = target_lock {
-        requests.push(t);
+fn asset_locks(candidate: &AssetCandidate) -> Vec<LockSnapshot> {
+    if !candidate.locks.is_empty() {
+        return candidate.locks.clone();
     }
+    let mut out = Vec::new();
+    if let Some(l) = &candidate.lock {
+        out.push(l.clone());
+    }
+    if let Some(t) = &candidate.target_lock {
+        out.push(t.clone());
+    }
+    out
+}
+
+fn lock_matches(candidate: &Candidate, first: &Candidate) -> bool {
+    candidate_locks(candidate) == candidate_locks(first)
+}
+
+/// Acquire every Cargo lock observed at scan time, in stable path order.
+/// Rejects if the on-disk lock file set changed (new lock appeared or one
+/// vanished) before acquiring, and verifies each file identity.
+fn acquire_locks_generic(locks: &[LockSnapshot]) -> Result<Vec<LockGuard>, PlanSkipReason> {
+    if locks.is_empty() {
+        return Err(PlanSkipReason {
+            code: "BUILD_STATE_UNKNOWN",
+            reason: "缺少 Cargo 构建锁快照".to_string(),
+        });
+    }
+    let mut requests: Vec<(&str, &FileIdentity)> = locks
+        .iter()
+        .map(|l| (l.path.as_str(), &l.identity))
+        .collect();
     requests.sort_by(|a, b| a.0.cmp(b.0));
+    for pair in requests.windows(2) {
+        if pair[0].0 == pair[1].0 {
+            return Err(PlanSkipReason {
+                code: "BUILD_STATE_UNKNOWN",
+                reason: "Cargo 构建锁快照重复".to_string(),
+            });
+        }
+    }
+    // Reject a lock set that changed since scan (e.g. a new lock name
+    // appeared) before holding any guard.
+    let mut dirs = std::collections::BTreeSet::new();
+    for l in locks {
+        if let Some(parent) = Path::new(&l.path).parent() {
+            dirs.insert(parent.to_path_buf());
+        }
+    }
+    for dir in dirs {
+        let expected: std::collections::BTreeSet<String> = locks
+            .iter()
+            .filter(|l| {
+                Path::new(&l.path)
+                    .parent()
+                    .map(|p| p == dir.as_path())
+                    .unwrap_or(false)
+            })
+            .map(|l| l.path.clone())
+            .collect();
+        let current: std::collections::BTreeSet<String> = existing_cargo_lock_paths(&dir)
+            .into_iter()
+            .map(|p| crate::rustmod::display_path(&p))
+            .collect();
+        if expected != current {
+            return Err(PlanSkipReason {
+                code: "BUILD_STATE_UNKNOWN",
+                reason: "Cargo 构建锁集合已变化，需要重新扫描".to_string(),
+            });
+        }
+    }
     let mut guards: Vec<LockGuard> = Vec::new();
     for (path, identity) in requests {
         match acquire_lock(Path::new(path), identity) {
@@ -234,18 +298,7 @@ fn acquire_locks_generic(
 }
 
 fn acquire_group_locks(first: &Candidate) -> Result<Vec<LockGuard>, PlanSkipReason> {
-    let target = if first.build_dir != first.target_dir {
-        let Some(t) = &first.target_lock else {
-            return Err(PlanSkipReason {
-                code: "BUILD_STATE_UNKNOWN",
-                reason: "缺少目标目录构建锁快照，无法确认状态".to_string(),
-            });
-        };
-        Some((t.path.as_str(), &t.identity))
-    } else {
-        None
-    };
-    acquire_locks_generic(&first.lock.path, &first.lock.identity, target)
+    acquire_locks_generic(&candidate_locks(first))
 }
 
 fn asset_base_outcome(candidate: &AssetCandidate, status: OutcomeStatus) -> ItemOutcome {
@@ -394,7 +447,7 @@ fn execute_command_asset(
     if let Err(reason) = validate_command_path(action, cache_path, env) {
         return asset_skipped(candidate, PlanSkipReason::new("DIR_CHANGED", reason));
     }
-    let before_summary = summarize_dir(Path::new(cache_path), &|_| false);
+    let before_summary = summarize_dir_fast(Path::new(cache_path));
     let before = before_summary.size.allocated_bytes;
     let (program, args, overrides): (&str, Vec<&str>, Vec<(&str, String)>) = match action {
         "go_clean_cache" => {
@@ -440,7 +493,7 @@ fn execute_command_asset(
         Some(cancel),
     );
     if out.cancelled {
-        let after_summary = summarize_dir(Path::new(cache_path), &|_| false);
+        let after_summary = summarize_dir_fast(Path::new(cache_path));
         let freed = before.saturating_sub(after_summary.size.allocated_bytes);
         let mut o = combined_asset_outcome(
             candidate,
@@ -470,7 +523,7 @@ fn execute_command_asset(
                 .collect::<String>();
         // The official tool may have removed part of the cache before
         // failing; account for the observed before/after size change.
-        let after_summary = summarize_dir(Path::new(cache_path), &|_| false);
+        let after_summary = summarize_dir_fast(Path::new(cache_path));
         let freed = before.saturating_sub(after_summary.size.allocated_bytes);
         return combined_asset_outcome(
             candidate,
@@ -490,7 +543,7 @@ fn execute_command_asset(
             after_summary.size.files,
         );
     }
-    let after = summarize_dir(Path::new(cache_path), &|_| false)
+    let after = summarize_dir_fast(Path::new(cache_path))
         .size
         .allocated_bytes;
     let freed = before.saturating_sub(after);
@@ -930,9 +983,8 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
                     let is_rust_profile = exec_candidate.kind == "rust_profile_artifacts";
                     let is_rust_units = exec_candidate.kind == "rust_build_artifacts";
                     if is_rust_profile || is_rust_units {
-                        let split = exec_candidate.build_dir.as_deref().unwrap_or("")
-                            != exec_candidate.target_dir.as_deref().unwrap_or("");
-                        let Some(lock) = &exec_candidate.lock else {
+                        let locks = asset_locks(&exec_candidate);
+                        if locks.is_empty() {
                             let o = asset_skipped(
                                 &exec_candidate,
                                 PlanSkipReason::new("BUILD_STATE_UNKNOWN", "缺少构建锁快照"),
@@ -941,16 +993,8 @@ pub fn execute_plan(plan: &Plan, opts: &mut ExecuteOptions<'_>) -> Result<ExecRe
                             emit(&mut opts.events, ExecEvent::Outcome(idx, o.clone()));
                             outcomes[idx] = Some(o);
                             continue;
-                        };
-                        let target = if split {
-                            exec_candidate
-                                .target_lock
-                                .as_ref()
-                                .map(|t| (t.path.as_str(), &t.identity))
-                        } else {
-                            None
-                        };
-                        match acquire_locks_generic(&lock.path, &lock.identity, target) {
+                        }
+                        match acquire_locks_generic(&locks) {
                             Err(skip) => asset_skipped(&exec_candidate, skip),
                             Ok(guards) => {
                                 let o = if is_rust_units {
@@ -1231,6 +1275,7 @@ mod tests {
             evidence: Vec::new(),
             lock: None,
             target_lock: None,
+        locks: Vec::new(),
             cargo_version: None,
             manifest_path: None,
             workspace_root: None,

@@ -1,0 +1,70 @@
+{
+  "batch": "A.1.1 Final",
+  "commands": {
+    "muxlayer-cleanup": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-cleanup --offline --no-fail-fast",
+    "muxlayer-index": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-index --offline --no-fail-fast",
+    "tauri": "cargo test --test cleanup_r9_unified_test --test cleanup_r9_a11_final_test --offline",
+    "frontend": "npx vitest run ; ./node_modules/.bin/tsc --noEmit",
+    "windows_cleanup": "cargo check -p muxlayer-cleanup --target x86_64-pc-windows-msvc --offline",
+    "windows_index": "cargo check -p muxlayer-index --target x86_64-pc-windows-msvc --offline"
+  },
+  "results": {
+    "muxlayer_cleanup": {
+      "discovered": 229,
+      "executed": 229,
+      "passed": 229,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0
+    },
+    "muxlayer_index": {
+      "discovered": 56,
+      "executed": 56,
+      "passed": 56,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "breakdown": "lib 4 + derive 5 + incremental 24 + index 18 + inventory_source 5"
+    },
+    "tauri": {
+      "discovered": 7,
+      "executed": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "breakdown": "cleanup_r9_unified_test 5 + cleanup_r9_a11_final_test 2"
+    },
+    "frontend": {
+      "discovered": 1143,
+      "executed": 1143,
+      "passed": 1143,
+      "failed": 0,
+      "skipped": 0,
+      "blocked": 0,
+      "files": 82,
+      "tsc": "PASS"
+    },
+    "windows_cleanup_compile": {
+      "status": "PASS"
+    },
+    "windows_index_compile": {
+      "status": "BLOCKED",
+      "reason": "bundled SQLite cc-rs cross compile missing MSVC stdlib.h"
+    },
+    "windows_native_runtime": {
+      "status": "BLOCKED",
+      "reason": "no Windows host/VM/runner in this environment"
+    },
+    "real_benchmarks_ignored_tests": {
+      "executed": [
+        "dataset_a_multi_ecosystem_fixture_benchmark",
+        "dataset_b_100k_files_benchmark",
+        "real_develop_dir_benchmark",
+        "real_home_unified_benchmark",
+        "real_internal_disk_unified_benchmark"
+      ],
+      "status": "all executed successfully"
+    }
+  }
+}

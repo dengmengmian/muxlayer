@@ -1,0 +1,41 @@
+{
+  "cleanup": {
+    "discovered": 229,
+    "executed": 229,
+    "passed": 229,
+    "failed": 0,
+    "skipped": 0,
+    "blocked": 0
+  },
+  "index": {
+    "discovered": 49,
+    "executed": 49,
+    "passed": 49,
+    "failed": 0,
+    "breakdown": {
+      "unit": 4,
+      "incremental": 24,
+      "index_integration": 18,
+      "derive": 3
+    }
+  },
+  "tauri_cleanup_r9_unified": {
+    "discovered": 5,
+    "executed": 5,
+    "passed": 5,
+    "failed": 0
+  },
+  "frontend_typecheck": "PASS (tsc --noEmit)",
+  "frontend_scoped": {
+    "files": 9,
+    "tests": 50,
+    "passed": 50,
+    "failed": 0,
+    "note": "tsc PASS; cleanup-related tests; full 82-file suite not rerun after layout listener change"
+  },
+  "windows_cleanup_check": "PASS (cargo check --target x86_64-pc-windows-msvc)",
+  "windows_index_check": "BLOCKED (bundled SQLite cc-rs missing MSVC stdlib)",
+  "windows_native_runtime": "BLOCKED",
+  "real_desktop": "NOT_EXECUTED",
+  "fmt_check": "pre-existing repo formatting diffs; no unrelated reformat"
+}

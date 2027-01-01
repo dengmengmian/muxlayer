@@ -116,6 +116,7 @@ fn candidate_for_go(cache: &Path) -> AssetCandidate {
         evidence: Vec::new(),
         lock: None,
         target_lock: None,
+        locks: Vec::new(),
         cargo_version: None,
         manifest_path: None,
         workspace_root: None,
@@ -377,11 +378,17 @@ fn worktree_regen_scope_cannot_expand_live_and_lock_state_is_conservative() {
     assert!(doc.join(".env").exists());
     fs::remove_file(doc.join(".env")).unwrap();
 
-    // Missing Cargo lock file in a live profile dir is Unknown, not idle.
+    // Missing Cargo lock files in a live profile dir are Unknown, not idle.
     let lock = wt.join("target/debug/.cargo-lock");
     assert!(lock.is_file());
-    let backup = fs::read(&lock).unwrap();
-    fs::remove_file(&lock).unwrap();
+    let mut lock_backups = Vec::new();
+    for name in muxlayer_cleanup::fs_safety::CARGO_LOCK_NAMES {
+        let p = wt.join("target/debug").join(name);
+        if p.is_file() {
+            lock_backups.push((p.clone(), fs::read(&p).unwrap()));
+            fs::remove_file(&p).unwrap();
+        }
+    }
     assert!(
         matches!(
             worktree_build_state(&wt, &|| false),
@@ -395,7 +402,9 @@ fn worktree_regen_scope_cannot_expand_live_and_lock_state_is_conservative() {
     assert_eq!(err.reason_code, "BUILD_STATE_UNKNOWN", "{err:?}");
 
     // A held lock reports Building and blocks removal.
-    fs::write(&lock, &backup).unwrap();
+    for (p, data) in &lock_backups {
+        fs::write(p, data).unwrap();
+    }
     let f = fs::File::open(&lock).unwrap();
     {
         use std::os::fd::AsFd;

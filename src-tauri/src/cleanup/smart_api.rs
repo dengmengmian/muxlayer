@@ -8,9 +8,12 @@ use uuid::Uuid;
 
 use crate::errors::AppError;
 
+use muxlayer_cleanup::inventory_source::InventorySource;
 use muxlayer_cleanup::rules::{
-    scan_smart_cancellable, smart_rule_defs, RuleDef, SmartInput, SmartScan, SmartScope, TrashInfo,
+    scan_smart_with_source, smart_rule_defs, RuleDef, SmartInput, SmartScan, SmartScope, TrashInfo,
 };
+use muxlayer_index::db::IndexDb;
+use muxlayer_index::inventory_source::IndexInventorySource;
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
@@ -21,6 +24,9 @@ use super::shared::{CleanupShared, JobSlot, JobView};
 pub struct SmartCache {
     pub slot: JobSlot<SmartScanCache>,
     pub generation: Mutex<u64>,
+    /// Resolved-scope fingerprint the cached smart result was derived for
+    /// (R9-067); `None` = legacy/direct scan without a unified scope.
+    pub scope_fingerprint: Mutex<Option<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +34,8 @@ pub struct SmartScanCache {
     pub scan: SmartScan,
     pub generation: u64,
     pub scope: SmartScope,
+    pub protection_revision: u64,
+    pub configuration_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -41,7 +49,7 @@ pub struct SmartView {
     pub scope: SmartScope,
 }
 
-fn temp_dir() -> std::path::PathBuf {
+pub(crate) fn temp_dir() -> std::path::PathBuf {
     // Only ever scan a canonical directory inside the OS temp roots. A
     // TMPDIR pointed at user documents (e.g. from a terminal) must not turn
     // the smart temp rule into a document scanner.
@@ -73,10 +81,95 @@ fn parse_scope(shared: &CleanupShared) -> SmartScope {
         .unwrap_or_default()
 }
 
+/// Open a fixed-snapshot index source for the coordinator's resolved scope.
+/// Every root must already have a published index generation; otherwise the
+/// smart module refuses to fall back to an independent filesystem walk.
+pub(crate) fn open_all_inventory(shared: &CleanupShared) -> Result<IndexInventorySource, AppError> {
+    let path = super::unified::index_db_path(shared);
+    let conn = IndexDb::open_reader(&path)
+        .map_err(|e| AppError::internal(format!("无法打开共享清单索引：{e}")))?;
+    let scopes = muxlayer_index::query::list_scopes(&conn)
+        .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?;
+    let fps: Vec<String> = scopes.into_iter().map(|s| s.scope_fingerprint).collect();
+    if fps.is_empty() {
+        return Err(AppError::new("INVENTORY_NOT_READY", "共享清单尚未就绪，请先完成统一扫描"));
+    }
+    let protection_revision = super::unified::current_protection_revision(shared)?;
+    let configuration_revision = super::unified::smart_configuration_revision(shared)?;
+    IndexInventorySource::new_with_revisions(
+        conn,
+        &fps,
+        protection_revision,
+        configuration_revision,
+    )
+    .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+}
+
+fn open_scope_inventory(
+    shared: &CleanupShared,
+    resolved: &muxlayer_cleanup::scope::ResolvedScope,
+) -> Result<IndexInventorySource, AppError> {
+    let path = super::unified::index_db_path(shared);
+    let conn = IndexDb::open_reader(&path)
+        .map_err(|e| AppError::internal(format!("无法打开共享清单索引：{e}")))?;
+    let mut fps: Vec<String> = Vec::new();
+    for root in &resolved.roots {
+        let scope = muxlayer_index::query::find_scope_by_root(&conn, std::path::Path::new(root))
+            .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?
+            .ok_or_else(|| {
+                AppError::new("INVENTORY_NOT_READY", "共享清单尚未就绪，请先完成统一扫描")
+            })?;
+        if !fps.contains(&scope.scope_fingerprint) {
+            fps.push(scope.scope_fingerprint);
+        }
+    }
+    // Smart rules also cover home-level Library/Downloads/temp paths that may
+    // be present in other active scopes of the same index; bind all of them
+    // (still one fixed read transaction) so valid scopes are not silently lost.
+    for scope in muxlayer_index::query::list_scopes(&conn)
+        .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?
+    {
+        if !fps.contains(&scope.scope_fingerprint) {
+            fps.push(scope.scope_fingerprint);
+        }
+    }
+    if fps.is_empty() {
+        return Err(AppError::new("INVENTORY_NOT_READY", "共享清单范围为空"));
+    }
+    let protection_revision = super::unified::current_protection_revision(shared)?;
+    let configuration_revision = super::unified::smart_configuration_revision(shared)?;
+    IndexInventorySource::new_with_revisions(
+        conn,
+        &fps,
+        protection_revision,
+        configuration_revision,
+    )
+    .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+}
+
 /// Start a smart cleanup scan (single-flight, runs on a blocking thread).
 pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppError> {
+    start_smart_scan_scoped(manager, None)
+}
+
+/// Smart scan bound to the coordinator's resolved scope so user exclusions
+/// and protection rules from the same resolution apply (R9-038).
+pub fn start_smart_scan_scoped(
+    manager: &Arc<CleanupManager>,
+    resolved: Option<muxlayer_cleanup::scope::ResolvedScope>,
+) -> Result<JobView, AppError> {
     let shared = &manager.shared;
+    // Smart configuration revision includes the installed-app set signature;
+    // make sure a snapshot exists before capturing it (R9-095).
+    let apps_loaded = super::apps_api::apps_view(shared)
+        .map(|v| v.loaded)
+        .unwrap_or(false);
+    if !apps_loaded {
+        let _ = super::apps_api::refresh_apps(manager);
+    }
     let generation = shared.generation();
+    let protection_revision = super::unified::current_protection_revision(shared)?;
+    let configuration_revision = super::unified::smart_configuration_revision(shared)?;
     let scan_id = Uuid::new_v4().to_string();
     let cancel = {
         let mut slot_guard = shared
@@ -113,9 +206,14 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
             .map(|v| v.loaded && !v.stale)
             .unwrap_or(false);
         if !apps_ready {
-            if let Err(e) = super::apps_api::refresh_apps(&manager_clone) {
-                eprintln!("[cleanup] smart scan app refresh failed: {}", e.message);
-            }
+            muxlayer_cleanup::access::with_consumer(
+                muxlayer_cleanup::access::ScanConsumer::Application,
+                || {
+                    if let Err(e) = super::apps_api::refresh_apps(&manager_clone) {
+                        eprintln!("[cleanup] smart scan app refresh failed: {}", e.message);
+                    }
+                },
+            );
         }
         let snap = shared.apps.lock().ok().and_then(|g| {
             g.as_ref()
@@ -126,7 +224,11 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
         let (running, running_known) = platform::running_apps();
         let settings = shared.load_settings().unwrap_or_default();
         let scope = parse_scope(shared);
-        let policy = match shared.try_policy_now() {
+        let policy_res = match resolved.as_ref() {
+            Some(r) => super::scope_api::policy_with_scope(shared, r),
+            None => shared.try_policy_now(),
+        };
+        let policy = match policy_res {
             Ok(p) => p,
             Err(e) => {
                 if let Ok(slot_guard) = shared.smart.lock() {
@@ -147,46 +249,119 @@ pub fn start_smart_scan(manager: &Arc<CleanupManager>) -> Result<JobView, AppErr
         // immediately considered stale by plan creation.
         let gen_now = shared.generation();
         update("scanning");
-        let scan = scan_smart_cancellable(
-            &SmartInput {
-                home: &shared.home,
-                temp_dir: &temp,
-                installed_apps: &installed,
-                running: &running,
-                running_known,
-                policy: &policy,
-                now_ms: muxlayer_cleanup::util::now_ms(),
-                // Hard safety minimums from the rule definitions (7d logs/temp
-                // files/crash reports, 30d temp dirs) always apply; keep_days can
-                // only make rules stricter, never younger.
-                temp_min_age_days: settings.keep_days.max(7),
-                temp_dir_min_age_days: 30,
-                log_min_age_days: settings.keep_days.max(7),
-                crash_min_age_days: settings.keep_days.max(7),
-                scope: &scope,
-            },
-            &cancel_fn,
+        let scope_fp_for_cache = resolved
+            .as_ref()
+            .map(|r| r.fingerprint.clone());
+        let resolved_for_scan = resolved.clone().or_else(|| {
+            let raw = shared
+                .load_settings()
+                .map(|s| s.scan_scope_json)
+                .unwrap_or_default();
+            let saved = super::scope_api::parse_scope(&raw).ok()?;
+            super::scope_api::resolve_for_shared(shared, &saved).ok()
+        });
+        let source_res = match resolved_for_scan.as_ref() {
+            Some(r) => open_scope_inventory(shared, r)
+                .map(|s| (s, true))
+                .or_else(|e| {
+                    // Standalone smart command without prepared index: fail
+                    // clearly instead of silently falling back to FS walks.
+                    Err(e)
+                }),
+            None => Err(AppError::new("INVENTORY_NOT_READY", "共享清单范围未解析")),
+        };
+        let source = match source_res {
+            Ok((s, _)) => s,
+            Err(e) => {
+                if let Ok(slot_guard) = shared.smart.lock() {
+                    if let Some(cache) = slot_guard.as_ref() {
+                        cache.slot.finish(
+                            "failed",
+                            "failed",
+                            Some(format!("共享清单不可用，已拒绝独立遍历：{}", e.message)),
+                        );
+                    }
+                }
+                return;
+            }
+        };
+        let source_version = source.inventory_version();
+        let scan = muxlayer_cleanup::access::with_consumer(
+            muxlayer_cleanup::access::ScanConsumer::Smart,
+            || scan_smart_with_source(
+                &SmartInput {
+                    home: &shared.home,
+                    temp_dir: &temp,
+                    installed_apps: &installed,
+                    running: &running,
+                    running_known,
+                    policy: &policy,
+                    now_ms: muxlayer_cleanup::util::now_ms(),
+                    // Hard safety minimums from the rule definitions (7d logs/temp
+                    // files/crash reports, 30d temp dirs) always apply; keep_days can
+                    // only make rules stricter, never younger.
+                    temp_min_age_days: settings.keep_days.max(7),
+                    temp_dir_min_age_days: 30,
+                    log_min_age_days: settings.keep_days.max(7),
+                    crash_min_age_days: settings.keep_days.max(7),
+                    scope: &scope,
+                },
+                &source,
+                &cancel_fn,
+            ),
         );
-        let cancelled = cancel_fn();
+        let revisions_changed = match (
+            super::unified::current_protection_revision(shared),
+            super::unified::smart_configuration_revision(shared),
+        ) {
+            (Ok(p), Ok(c)) => p != protection_revision || c != configuration_revision,
+            _ => true,
+        };
+        let version_changed = source_version
+            .as_ref()
+            .map(|v| {
+                !super::unified::verify_inventory_version_for_module(
+                    shared,
+                    v,
+                    protection_revision,
+                    configuration_revision,
+                )
+            })
+            .unwrap_or(true)
+            || revisions_changed;
+        let cancelled = cancel_fn() || version_changed;
         if let Ok(slot_guard) = shared.smart.lock() {
             if let Some(cache) = slot_guard.as_ref() {
                 if cancelled {
                     // Discard partial scan results; keep any previous completed
                     // result (now stale by generation if files changed).
                     cache.slot.update_progress(|v| v.generation = gen_now);
-                    cache
-                        .slot
-                        .finish("cancelled", "cancelled", Some("扫描已取消".to_string()));
+                    if version_changed {
+                        cache.slot.finish(
+                            "failed",
+                            "failed",
+                            Some("扫描期间共享清单版本已变化，请重新扫描".to_string()),
+                        );
+                    } else {
+                        cache
+                            .slot
+                            .finish("cancelled", "cancelled", Some("扫描已取消".to_string()));
+                    }
                 } else {
                     if let Ok(mut r) = cache.slot.result.lock() {
                         *r = Some(SmartScanCache {
                             scan: scan.clone(),
                             generation: gen_now,
                             scope: scope.clone(),
+                            protection_revision,
+                            configuration_revision,
                         });
                     }
                     if let Ok(mut g) = cache.generation.lock() {
                         *g = gen_now;
+                    }
+                    if let Ok(mut g) = cache.scope_fingerprint.lock() {
+                        *g = scope_fp_for_cache.clone();
                     }
                     cache.slot.update_progress(|v| {
                         v.generation = gen_now;
@@ -216,6 +391,68 @@ fn smart_job(shared: &CleanupShared) -> Result<JobView, AppError> {
         .unwrap_or_else(JobView::idle);
     view.stale = view.generation != 0 && shared.is_stale(view.generation);
     Ok(view)
+}
+
+/// True when the cached smart result matches the resolved scope and current
+/// configuration/protection revisions (generation may differ).
+pub fn cache_matches_scope(
+    shared: &CleanupShared,
+    resolved: &muxlayer_cleanup::scope::ResolvedScope,
+    protection_revision: u64,
+    configuration_revision: u64,
+) -> bool {
+    let Ok(guard) = shared.smart.lock() else {
+        return false;
+    };
+    let Some(cache) = guard.as_ref() else {
+        return false;
+    };
+    if cache.slot.view_snapshot().state != "completed" {
+        return false;
+    }
+    let scope_ok = cache
+        .scope_fingerprint
+        .lock()
+        .ok()
+        .map(|s| s.as_deref() == Some(resolved.fingerprint.as_str()))
+        .unwrap_or(false);
+    if !scope_ok {
+        return false;
+    }
+    cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|r| r.as_ref().map(|r| (r.protection_revision, r.configuration_revision)))
+        .map(|(p, c)| p == protection_revision && c == configuration_revision)
+        .unwrap_or(false)
+}
+
+pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
+    let Ok(guard) = shared.smart.lock() else {
+        return false;
+    };
+    let Some(cache) = guard.as_ref() else {
+        return false;
+    };
+    let Ok(mut r) = cache.slot.result.lock() else {
+        return false;
+    };
+    let Some(old) = r.as_ref().cloned() else {
+        return false;
+    };
+    let mut inner = old;
+    inner.generation = generation;
+    *r = Some(inner);
+    if let Ok(mut g) = cache.generation.lock() {
+        *g = generation;
+    }
+    cache.slot.update_progress(|v| {
+        v.generation = generation;
+        v.stale = false;
+    });
+    true
 }
 
 pub fn smart_status(shared: &CleanupShared) -> Result<JobView, AppError> {

@@ -29,7 +29,10 @@ fn cargo_cmd(dir: &Path, args: &[&str]) -> Command {
         .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR");
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        // Isolate from user cargo config (sccache wrapper rejects incremental).
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1");
     cmd
 }
 
@@ -482,7 +485,7 @@ fn rust_rows_unknown_content_final_binary_and_protected_categories() {
     let rust = p.rust.as_ref().unwrap();
     assert!(
         rust.cargo_version_verified,
-        "local cargo should be verified 1.95.x"
+        "local cargo should be a verified capability version"
     );
     assert_eq!(rust.build_state, BuildState::Idle);
     let rows: Vec<&muxlayer_cleanup::types::RustRow> =
@@ -628,7 +631,8 @@ fn project_rust_toolchain_file_never_triggers_install_and_stays_readonly() {
         "pinned probe must still use active toolchain: {:?}",
         rust.error
     );
-    assert_eq!(rust.cargo_version, "1.95.0");
+    let active = muxlayer_cleanup::rustmod::cargo_version().expect("active cargo version");
+    assert_eq!(rust.cargo_version, active);
     assert_eq!(rust.cleanable_count, 0, "pinned project cleanup disabled");
     assert_eq!(rust.profile_cleanable_count, 0);
     assert!(snap.candidates.is_empty());
@@ -636,4 +640,24 @@ fn project_rust_toolchain_file_never_triggers_install_and_stays_readonly() {
         .build_state_reasons
         .iter()
         .any(|r| r.contains("rust-toolchain")));
+}
+
+#[test]
+fn personal_target_and_build_dirs_in_plain_git_repo_are_not_build_bytes() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = root.join("notes");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(repo.join("target")).unwrap();
+    fs::create_dir_all(repo.join("build")).unwrap();
+    fs::write(repo.join("README.md"), "notes\n").unwrap();
+    fs::write(repo.join("target/private.txt"), vec![b'a'; 8192]).unwrap();
+    fs::write(repo.join("build/private.txt"), vec![b'b'; 4096]).unwrap();
+
+    let snap = run_scan(&opts(vec![root], vec![], 0));
+    let p = snap.projects.iter().find(|p| p.name == "notes").unwrap();
+    assert_eq!(p.build_bytes, 0, "personal target/build must not count as build");
+    assert!(p.source_bytes >= 8192 + 4096);
+    assert!(snap.candidates.is_empty());
+    assert!(snap.asset_candidates.values().all(|a| !a.cleanable));
 }

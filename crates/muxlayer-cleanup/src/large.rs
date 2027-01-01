@@ -65,6 +65,8 @@ pub struct LargeFile {
     pub selectable: bool,
     pub dev: u64,
     pub ino: u64,
+    #[serde(default)]
+    pub ino_hi: u64,
     pub nlink: u64,
     pub blocks: u64,
 }
@@ -640,6 +642,7 @@ fn scan_large_inner(
                     warning_tags: class.warning_tags,
                     dev: meta.dev(),
                     ino: meta.ino(),
+                    ino_hi: 0,
                     nlink: meta.nlink(),
                     blocks: meta.blocks(),
                 });
@@ -785,7 +788,7 @@ pub fn scan_large_from_snapshot(
     let mut total_found = 0u32;
     let mut truncated = false;
     let mut cancelled = false;
-    let mut dedup: std::collections::HashSet<(u64, u64)> = std::collections::HashSet::new();
+    let mut dedup: std::collections::HashSet<(u64, u64, u64)> = std::collections::HashSet::new();
     let roots: Vec<String> = opts.roots.clone();
     let max_size = opts.max_size_bytes.unwrap_or(u64::MAX);
     // Group files by dir to avoid recomputing dir skip checks per file.
@@ -816,7 +819,7 @@ pub fn scan_large_from_snapshot(
         if dataless {
             errors.skipped_cloud_placeholders += 1;
         }
-        if sf.nlink > 1 && !dedup.insert((sf.dev, sf.ino)) {
+        if sf.nlink > 1 && !dedup.insert((sf.dev, sf.ino_hi, sf.ino)) {
             errors.hardlink_aliases += 1;
             continue;
         }
@@ -864,6 +867,7 @@ pub fn scan_large_from_snapshot(
             warning_tags: class.warning_tags,
             dev: sf.dev,
             ino: sf.ino,
+            ino_hi: sf.ino_hi,
             nlink: sf.nlink as u64,
             blocks: sf.allocated / 512,
         });

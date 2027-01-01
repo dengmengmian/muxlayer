@@ -45,6 +45,10 @@ fn cargo(dir: &Path, args: &[&str]) -> Command {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
+        // Isolate from user cargo config (e.g. sccache wrapper, which rejects
+        // CARGO_INCREMENTAL=1 and breaks real incremental tests).
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
@@ -150,23 +154,15 @@ fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
     assert!(target_profile.join(".cargo-lock").is_file());
     assert!(build_profile.join("incremental").is_dir());
     assert!(!target_profile.join("incremental").exists());
-    if !build_profile.join(".cargo-lock").is_file() {
-        // Newer Cargo (1.98+) no longer writes a separate build-dir lock. The
-        // product must report Unknown instead of claiming the build is idle.
-        assert!(
-            matches!(probe_lock(&build_profile), LockState::Unknown(_)),
-            "missing build lock must be reported as Unknown"
-        );
-        assert!(matches!(probe_lock(&target_profile), LockState::Idle(_)));
-        return;
-    }
+    let build_lock = muxlayer_cleanup::fs_safety::cargo_lock_path(&build_profile)
+        .expect("build profile must expose a Cargo lock (Cargo 1.98 split layout uses .cargo-build-lock)");
     let build_id = match probe_lock(&build_profile) {
         LockState::Idle(id) => id,
         other => panic!("build profile expected Idle, got {other:?}"),
     };
 
     // Hold the build-dir lock; cargo must wait for it.
-    let guard = acquire_lock(&build_profile.join(".cargo-lock"), &build_id).expect("build lock");
+    let guard = acquire_lock(&build_lock, &build_id).expect("build lock");
     let guard2 =
         acquire_lock(&target_profile.join(".cargo-lock"), &target_id).expect("target lock");
     let main_rs = root.join("src/main.rs");

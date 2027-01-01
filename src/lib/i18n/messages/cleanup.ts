@@ -3027,6 +3027,10 @@ export const cleanup: MessageTable = {
   "cleanup.r8.dupes.keepTag": ["保留", "Keep"],
   "cleanup.r8.dupes.removeTag": ["移除", "Remove"],
   "cleanup.r8.dupes.noGroups": ["没有发现重复文件", "No duplicate files found"],
+  "cleanup.r8.dupes.hardlinkAliases": [
+    "另有 {n} 个硬链接指向同一文件，不重复占用空间",
+    "{n} other hard link(s) point to the same file and do not use extra space",
+  ],
   "cleanup.r8.dupes.keepRequired": [
     "每组至少保留一份",
     "Keep at least one copy per group",

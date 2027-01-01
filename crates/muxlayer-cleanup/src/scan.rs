@@ -9,6 +9,7 @@
 //! runs project scripts or hooks, and never writes to the scanned tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -16,8 +17,15 @@ use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
 
-use crate::ecosystem::{analyze_project_assets, GlobalCacheEnv};
-use crate::platform::{meta_blocks, meta_dev, meta_ino, meta_mtime_ms, meta_nlink};
+use crate::ecosystem::{
+    analyze_project_assets, analyze_project_assets_with_source_and_git,
+    node_modules_git_states_for_projects, GlobalCacheEnv, NodeModulesGitState,
+};
+use crate::inventory_source::{InventorySource, ProjectSizeRequest};
+use crate::inventory::{
+    walk_inventory_with_sink, EntryKind, InventoryEntry, InventoryErrorKind, InventoryOptions,
+    InventorySink,
+};
 use crate::protection::ProtectionPolicy;
 use crate::rustmod::{
     analyze_rust, canon_path, cargo_version_cancellable, display_path, is_verified_cargo_version,
@@ -335,6 +343,7 @@ fn discover_root(
         .into_iter()
         .filter_entry(|entry| {
             if entry.depth() == 0 {
+                crate::access::record_directory_enumeration(entry.path());
                 return true;
             }
             let path = entry.path();
@@ -362,6 +371,7 @@ fn discover_root(
                 if skip_discovery_dir(path, &name, root, home, prune_home_noise) {
                     return false;
                 }
+                crate::access::record_directory_enumeration(path);
                 return true;
             }
             if file_type.is_file() {
@@ -380,7 +390,9 @@ fn discover_root(
     for result in walker {
         out.entries += 1;
         match result {
-            Ok(_) => {}
+            Ok(_) => {
+                crate::access::record(crate::access::AccessKind::FileMetadata, 1);
+            }
             Err(err) => {
                 let kind = err.io_error().map(io_error_kind).unwrap_or("other");
                 let path = err.path();
@@ -394,6 +406,111 @@ fn discover_root(
     }
     if cancel() {
         out.cancelled = true;
+    }
+    out
+}
+
+const SOURCE_MARKERS: &[&str] = &[
+    "Cargo.toml",
+    "package.json",
+    "go.mod",
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.py",
+    "setup.cfg",
+    "Package.swift",
+    ".git",
+];
+
+fn source_path_allowed(
+    path: &Path,
+    root: &Path,
+    policy: &ProtectionPolicy,
+    home: Option<&Path>,
+    prune_home_noise: bool,
+) -> bool {
+    if path != root && !path.starts_with(root) {
+        return false;
+    }
+    let mut cur = path.to_path_buf();
+    loop {
+        if policy.is_excluded(&cur) {
+            return false;
+        }
+        if cur == root {
+            return true;
+        }
+        if let Some(name) = cur.file_name().map(|n| n.to_string_lossy().to_string()) {
+            if skip_discovery_dir(&cur, &name, root, home, prune_home_noise) {
+                return false;
+            }
+        }
+        match cur.parent() {
+            Some(parent) if parent != cur => cur = parent.to_path_buf(),
+            _ => return false,
+        }
+    }
+}
+
+/// Discover projects/worktrees from the shared inventory marker index.
+/// No filesystem directory is enumerated; marker paths come from one SQL
+/// query per scope and are pruned with the same rules as the direct walker.
+fn discover_root_from_source(
+    root: &Path,
+    source: &dyn InventorySource,
+    policy: &ProtectionPolicy,
+    cancel: &(dyn Fn() -> bool + Sync),
+    home: Option<&Path>,
+) -> RootDiscovery {
+    let mut out = RootDiscovery {
+        entries: 0,
+        projects: BTreeMap::new(),
+        repo_dirs: Vec::new(),
+        errors: ErrorCollector::default(),
+        cancelled: false,
+    };
+    let prune_home_noise = root == Path::new("/") || home.map(|h| root == h).unwrap_or(false);
+    let hits = match source.find_markers(root, SOURCE_MARKERS) {
+        Ok(h) => h,
+        Err(_) => {
+            out.errors
+                .record("other", Some(root), "共享清单标记查询失败".to_string());
+            return out;
+        }
+    };
+    for hit in hits {
+        if cancel() {
+            out.cancelled = true;
+            break;
+        }
+        out.entries += 1;
+        let Some(parent) = hit.path.parent() else {
+            continue;
+        };
+        if !source_path_allowed(parent, root, policy, home, prune_home_noise) {
+            continue;
+        }
+        if hit.name == ".git" {
+            // `.git` may be a directory (normal repo) or a file (linked
+            // worktree); both mark the parent. Other directory entries merely
+            // named like a manifest file are not projects.
+            let mark = out.projects.entry(parent.to_path_buf()).or_default();
+            mark.is_git = true;
+            if !out.repo_dirs.iter().any(|d| d == parent) {
+                out.repo_dirs.push(parent.to_path_buf());
+            }
+            continue;
+        }
+        if hit.is_dir {
+            continue;
+        }
+        if let Some(kind) = marker_kind(&hit.name) {
+            out.projects
+                .entry(parent.to_path_buf())
+                .or_default()
+                .kinds
+                .insert(kind.to_string());
+        }
     }
     out
 }
@@ -430,6 +547,30 @@ const BUILD_DIR_NAMES: &[&str] = &[
     ".build",
     "deriveddata",
 ];
+
+/// Directory name alone is not evidence of build output (a personal `target/`
+/// or `build/` folder inside a Git repo must stay source). Classify only when
+/// the project ecosystem proves that directory name is a build dir, or when a
+/// verified Cargo build_prefix matched.
+fn build_dir_has_evidence(first: &str, kinds: &[ProjectKind]) -> bool {
+    if !BUILD_DIR_NAMES.contains(&first) {
+        return false;
+    }
+    let has = |k: ProjectKind| kinds.contains(&k);
+    match first {
+        "target" => has(ProjectKind::Rust),
+        "dist" | "out" | ".next" | ".nuxt" | ".turbo" => has(ProjectKind::Node),
+        ".build" | "deriveddata" => has(ProjectKind::Swift),
+        "build" => {
+            has(ProjectKind::Node)
+                || has(ProjectKind::Rust)
+                || has(ProjectKind::Go)
+                || has(ProjectKind::Python)
+                || has(ProjectKind::Swift)
+        }
+        _ => false,
+    }
+}
 const DEPS_DIR_NAMES: &[&str] = &[
     "node_modules",
     "vendor",
@@ -449,100 +590,154 @@ fn rel_starts_with_prefix(rel: &Path, prefix: &Path) -> bool {
         })
 }
 
-fn size_project(
-    seed: &SizeSeed,
-    policy: &ProtectionPolicy,
-    cancel: &(dyn Fn() -> bool + Sync),
-    entries: &AtomicU64,
-) -> ProjectSize {
-    let mut out = ProjectSize::default();
-    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
-    let walker = WalkDir::new(&seed.dir)
-        .follow_links(false)
-        .same_file_system(true)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() == 0 {
-                return true;
-            }
-            let path = entry.path();
-            if policy.is_excluded(path) {
-                return false;
-            }
-            if seed.nested_exclude.contains(path) {
-                return false;
-            }
-            true
-        });
-    let mut count = 0u64;
-    for result in walker {
-        count += 1;
-        if count.is_multiple_of(256) {
-            entries.fetch_add(256, Ordering::Relaxed);
-            if cancel() {
-                break;
+struct ProjectSizeSink {
+    root: PathBuf,
+    kinds: Vec<ProjectKind>,
+    build_prefixes: Vec<PathBuf>,
+    size: ProjectSize,
+    /// Multi-link files are accumulated per identity and merged after the
+    /// parallel walk so hardlinks split across worker sinks are counted once.
+    hardlinks: HashMap<(u64, u64, u64), (u64, u8, Option<i64>)>,
+}
+
+impl Default for ProjectSizeSink {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            kinds: Vec::new(),
+            build_prefixes: Vec::new(),
+            size: ProjectSize::default(),
+            hardlinks: HashMap::new(),
+        }
+    }
+}
+
+impl ProjectSizeSink {
+    fn add_classified(&mut self, cat: u8, allocated: u64, mtime_ms: Option<i64>) {
+        match cat {
+            0 => self.size.build = self.size.build.saturating_add(allocated),
+            1 => self.size.deps = self.size.deps.saturating_add(allocated),
+            2 => self.size.other = self.size.other.saturating_add(allocated),
+            _ => {
+                self.size.source = self.size.source.saturating_add(allocated);
+                if let Some(ms) = mtime_ms {
+                    self.size.activity_ms =
+                        Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
+                }
             }
         }
-        let entry = match result {
-            Ok(entry) => entry,
-            Err(err) => {
-                let kind = err.io_error().map(io_error_kind).unwrap_or("other");
-                out.errors.record(kind, err.path(), format!("{err}"));
-                continue;
+    }
+
+    fn finalize(self) -> ProjectSize {
+        let mut out = self.size;
+        for (allocated, cat, mtime_ms) in self.hardlinks.values() {
+            match cat {
+                0 => out.build = out.build.saturating_add(*allocated),
+                1 => out.deps = out.deps.saturating_add(*allocated),
+                2 => out.other = out.other.saturating_add(*allocated),
+                _ => {
+                    out.source = out.source.saturating_add(*allocated);
+                    if let Some(ms) = mtime_ms {
+                        out.activity_ms = Some(out.activity_ms.map_or(*ms, |cur| cur.max(*ms)));
+                    }
+                }
             }
-        };
-        if entry.depth() == 0 {
-            continue;
         }
-        let file_type = entry.file_type();
-        if file_type.is_symlink() {
-            continue;
+        out
+    }
+}
+
+impl InventorySink for ProjectSizeSink {
+    fn record(&mut self, parent: &Path, entry: &InventoryEntry<'_>) {
+        if entry.kind != EntryKind::File {
+            return;
         }
-        if !file_type.is_file() {
-            continue;
-        }
-        let meta = match entry.metadata() {
-            Ok(meta) => meta,
-            Err(err) => {
-                let kind = err.io_error().map(io_error_kind).unwrap_or("other");
-                out.errors
-                    .record(kind, Some(entry.path()), format!("{err}"));
-                continue;
-            }
-        };
-        let key = (meta_dev(&meta), meta_ino(&meta));
-        if meta_nlink(&meta) > 1 && !seen_inodes.insert(key) {
-            continue;
-        }
-        let allocated = meta_blocks(&meta).saturating_mul(512);
-        let rel = match entry.path().strip_prefix(&seed.dir) {
-            Ok(rel) => rel,
-            Err(_) => continue,
+        let rel = match parent.strip_prefix(&self.root) {
+            Ok(rel) => rel.join(entry.name),
+            Err(_) => return,
         };
         let first = rel
             .components()
             .next()
             .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        let is_build = BUILD_DIR_NAMES.contains(&first.as_str())
-            || seed
-                .build_prefixes
-                .iter()
-                .any(|p| rel_starts_with_prefix(rel, p));
+        let is_build = self
+            .build_prefixes
+            .iter()
+            .any(|p| rel_starts_with_prefix(&rel, p))
+            || build_dir_has_evidence(&first, &self.kinds);
         let is_deps = DEPS_DIR_NAMES.contains(&first.as_str());
-        if is_build {
-            out.build = out.build.saturating_add(allocated);
+        let allocated = entry.allocated_bytes;
+        let cat = if is_build {
+            0
         } else if is_deps {
-            out.deps = out.deps.saturating_add(allocated);
+            1
         } else if first == ".git" {
-            out.other = out.other.saturating_add(allocated);
+            2
         } else {
-            out.source = out.source.saturating_add(allocated);
-            let ms = meta_mtime_ms(&meta);
-            out.activity_ms = Some(out.activity_ms.map_or(ms, |cur| cur.max(ms)));
+            3
+        };
+        let mtime_ms = entry.mtime_ns.map(|ns| ns / 1_000_000);
+        if entry.nlink > 1 {
+            self.hardlinks
+                .entry((entry.dev, entry.ino_hi, entry.ino))
+                .or_insert((allocated, cat, mtime_ms));
+        } else {
+            self.add_classified(cat, allocated, mtime_ms);
         }
     }
-    entries.fetch_add(count % 256, Ordering::Relaxed);
+
+    fn record_error(&mut self, path: &Path, kind: InventoryErrorKind, message: &str) {
+        self.size
+            .errors
+            .record(kind.label(), Some(path), message.to_string());
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.size.build = self.size.build.saturating_add(other.size.build);
+        self.size.source = self.size.source.saturating_add(other.size.source);
+        self.size.deps = self.size.deps.saturating_add(other.size.deps);
+        self.size.other = self.size.other.saturating_add(other.size.other);
+        if let Some(ms) = other.size.activity_ms {
+            self.size.activity_ms = Some(self.size.activity_ms.map_or(ms, |cur| cur.max(ms)));
+        }
+        self.size.errors.merge(&other.size.errors);
+        for (key, val) in other.hardlinks {
+            self.hardlinks.entry(key).or_insert(val);
+        }
+    }
+}
+
+fn size_project(
+    seed: &SizeSeed,
+    policy: &ProtectionPolicy,
+    cancel: &(dyn Fn() -> bool + Sync),
+    entries: &AtomicU64,
+    inner_workers: usize,
+) -> ProjectSize {
+    let skip = |p: &Path| policy.is_excluded(p) || seed.nested_exclude.contains(p);
+    let opts = InventoryOptions {
+        root: &seed.dir,
+        concurrency: inner_workers.max(1),
+        same_device: true,
+        skip: Some(&skip),
+        cancel: Some(cancel),
+        disable_dataless_materialization: true,
+        entries_counter: Some(entries),
+        consumer: crate::access::ScanConsumer::Developer,
+    };
+    let root = seed.dir.clone();
+    let kinds = seed.kinds.clone();
+    let build_prefixes = seed.build_prefixes.clone();
+    let make_sink = move || ProjectSizeSink {
+        root: root.clone(),
+        kinds: kinds.clone(),
+        build_prefixes: build_prefixes.clone(),
+        size: ProjectSize::default(),
+        hardlinks: HashMap::new(),
+    };
+    let walk = walk_inventory_with_sink::<ProjectSizeSink, _>(&opts, make_sink);
+    let mut out = walk.sink.finalize();
     out.total = out
         .build
         .saturating_add(out.source)
@@ -626,6 +821,7 @@ fn skeleton_project(path: &Path, mark: &FoundMark, authorized: &[PathBuf]) -> Pr
 }
 
 struct AnalyzeRefs<'a> {
+    source: Option<&'a dyn InventorySource>,
     seeds: &'a [SizeSeed],
     sizes: &'a [ProjectSize],
     bases: &'a BTreeMap<PathBuf, RustBase>,
@@ -636,6 +832,7 @@ struct AnalyzeRefs<'a> {
     options: &'a ScanOptions,
     cargo_ver: &'a str,
     cargo_verified: bool,
+    node_git_states: &'a HashMap<PathBuf, NodeModulesGitState>,
 }
 
 struct AnalyzedProject {
@@ -719,6 +916,7 @@ fn analyze_one(
             cargo_version: r.cargo_ver,
             cargo_verified: r.cargo_verified,
             cancel: Some(cancel),
+            source: r.source,
         };
         let (analysis, cands, profile_assets) = analyze_rust(base, &ctx);
         project.cleanable_bytes = analysis
@@ -801,25 +999,52 @@ fn analyze_one(
     // Ecosystem assets are discovered for every project (Node / Python /
     // Swift / Electron). Rust profile assets were already added above.
     let nested_list: Vec<PathBuf> = seed.nested_exclude.iter().cloned().collect();
-    let eco_assets = analyze_project_assets(
-        &project.id,
-        &project.name,
-        &seed.dir,
-        &root_for_project,
-        &project.kinds,
-        &nested_list,
-        r.policy,
-        r.authorized,
-        r.options.keep_days,
-        r.options.now_ms,
-        Some(cancel),
+    let eco_assets = crate::access::with_consumer(
+        crate::access::ScanConsumer::Developer,
+        || match r.source {
+            Some(source) => analyze_project_assets_with_source_and_git(
+                source,
+                &project.id,
+                &project.name,
+                &seed.dir,
+                &root_for_project,
+                &project.kinds,
+                &nested_list,
+                r.policy,
+                r.authorized,
+                r.options.keep_days,
+                r.options.now_ms,
+                Some(cancel),
+                r.node_git_states.get(&seed.dir).copied(),
+            ),
+            None => analyze_project_assets(
+                &project.id,
+                &project.name,
+                &seed.dir,
+                &root_for_project,
+                &project.kinds,
+                &nested_list,
+                r.policy,
+                r.authorized,
+                r.options.keep_days,
+                r.options.now_ms,
+                Some(cancel),
+            ),
+        },
     );
     let mut any_eco_cleanable = false;
+    let mut build_cleanable = project.cleanable_bytes;
     for a in eco_assets {
         if a.cleanable {
             any_eco_cleanable = true;
             project.cleanable_bytes = project.cleanable_bytes.saturating_add(a.reclaimable_bytes);
             project.cleanable_count += 1;
+            // Dependencies (node_modules / Python venv) are reported in
+            // deps_bytes, not build_bytes; only build/cache assets reduce the
+            // protected build estimate.
+            if !matches!(a.kind.as_str(), "node_modules" | "python_venv") {
+                build_cleanable = build_cleanable.saturating_add(a.reclaimable_bytes);
+            }
         } else if let Some(first) = a.reasons.first() {
             if !project.protected_reasons.iter().any(|r| r == first) {
                 project
@@ -840,7 +1065,12 @@ fn analyze_one(
         project.status = ProjectStatus::Cleanable;
     }
     project.status_reasons = status_reasons;
-    project.protected_bytes = project.build_bytes.saturating_sub(project.cleanable_bytes);
+    // Protected build bytes = build bytes not covered by verified build
+    // cleanable candidates. Dependencies cleanable (node_modules/venv) are not
+    // subtracted from build_bytes (previously mixed different scopes).
+    project.protected_bytes = project
+        .build_bytes
+        .saturating_sub(build_cleanable.min(project.build_bytes));
     AnalyzedProject {
         idx,
         project,
@@ -1069,6 +1299,20 @@ pub fn scan_with_observer(
     progress: &mut dyn FnMut(ScanProgress),
     observer: &mut dyn FnMut(ScanPartialEvent),
 ) -> ScanSnapshot {
+    scan_with_source(options, None, cancel, progress, observer)
+}
+
+/// Inventory-backed developer scan. When `source` is supplied, project
+/// discovery and per-project sizing are derived from the shared inventory;
+/// only Cargo/Git probes, manifest content reads and the safety analysis keep
+/// their explicit read-only access.
+pub fn scan_with_source(
+    options: &ScanOptions,
+    source: Option<&dyn InventorySource>,
+    cancel: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(ScanProgress),
+    observer: &mut dyn FnMut(ScanPartialEvent),
+) -> ScanSnapshot {
     let started = Instant::now();
     let commands_start = crate::proc::commands_executed();
     let mut stats = ScanStats::default();
@@ -1142,7 +1386,18 @@ pub fn scan_with_observer(
             cancelled = true;
             break;
         }
-        let found = discover_root(root, &policy, cancel, options.home_dir.as_deref());
+        let found = crate::access::with_consumer(crate::access::ScanConsumer::Developer, || {
+            match source {
+                Some(src) => discover_root_from_source(
+                    root,
+                    src,
+                    &policy,
+                    cancel,
+                    options.home_dir.as_deref(),
+                ),
+                None => discover_root(root, &policy, cancel, options.home_dir.as_deref()),
+            }
+        });
         discovery_entries += found.entries;
         errors.merge(&found.errors);
         for (path, mark) in found.projects {
@@ -1211,45 +1466,117 @@ pub fn scan_with_observer(
         .collect();
     stats.rust_projects = rust_targets.len() as u64;
     let mut bases: BTreeMap<PathBuf, RustBase> = BTreeMap::new();
+    let mut actual_probes: Option<u64> = None;
     if !rust_targets.is_empty() {
-        let workers = options.scan_concurrency.clamp(1, 4).min(rust_targets.len());
-        let next_index = AtomicUsize::new(0);
-        let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let tx = tx.clone();
-                let targets_ref = &rust_targets;
-                let next_ref = &next_index;
-                scope.spawn(move || loop {
-                    if cancel() {
-                        break;
-                    }
-                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if i >= targets_ref.len() {
-                        break;
-                    }
-                    let (dir, manifest) = &targets_ref[i];
-                    let base = probe_project_cancellable(dir, manifest, Some(cancel));
-                    if tx.send((i, base)).is_err() {
-                        break;
-                    }
-                });
+        // Probe workspace root manifests first and reuse their
+        // `cargo metadata` result for every member manifest (no per-member
+        // metadata subprocess). Non-workspace targets are still probed
+        // individually.
+        let mut workspace_indices: Vec<usize> = Vec::new();
+        let mut other_indices: Vec<usize> = Vec::new();
+        for (i, (_dir, manifest)) in rust_targets.iter().enumerate() {
+            let is_workspace_root = fs::read_to_string(manifest)
+                .map(|text| {
+                    crate::access::record_manifest_read(
+                        crate::access::ScanConsumer::Developer,
+                        text.len() as u64,
+                    );
+                    text.lines()
+                        .any(|line| line.trim_start().starts_with("[workspace"))
+                })
+                .unwrap_or(false);
+            if is_workspace_root {
+                workspace_indices.push(i);
+            } else {
+                other_indices.push(i);
             }
-            drop(tx);
-            for _ in 0..rust_targets.len() {
-                match rx.recv_timeout(Duration::from_millis(100)) {
-                    Ok((i, base)) => {
-                        bases.insert(rust_targets[i].0.clone(), base);
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
+        }
+        let probe_indices = |indices: &[usize], bases: &mut BTreeMap<PathBuf, RustBase>, probes: &mut u64| {
+            if indices.is_empty() {
+                return;
+            }
+            let workers = options.scan_concurrency.clamp(1, 4).min(indices.len());
+            let next_index = AtomicUsize::new(0);
+            let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
+            std::thread::scope(|scope| {
+                for _ in 0..workers {
+                    let tx = tx.clone();
+                    let targets_ref = &rust_targets;
+                    let indices_ref = indices;
+                    let next_ref = &next_index;
+                    scope.spawn(move || loop {
                         if cancel() {
                             break;
                         }
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        let pos = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if pos >= indices_ref.len() {
+                            break;
+                        }
+                        let i = indices_ref[pos];
+                        let (dir, manifest) = &targets_ref[i];
+                        let base = crate::access::with_consumer(
+                            crate::access::ScanConsumer::Developer,
+                            || probe_project_cancellable(dir, manifest, Some(cancel)),
+                        );
+                        if tx.send((i, base)).is_err() {
+                            break;
+                        }
+                    });
                 }
+                drop(tx);
+                for _ in 0..indices.len() {
+                    match rx.recv_timeout(Duration::from_millis(100)) {
+                        Ok((i, base)) => {
+                            bases.insert(rust_targets[i].0.clone(), base);
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if cancel() {
+                                break;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+            *probes = probes.saturating_add(indices.len() as u64);
+        };
+        let mut probes = 0u64;
+        probe_indices(&workspace_indices, &mut bases, &mut probes);
+        // Map canonical manifest path -> target index for workspace reuse.
+        let manifest_index: HashMap<PathBuf, usize> = rust_targets
+            .iter()
+            .enumerate()
+            .map(|(i, (_, manifest))| (canon_path(manifest), i))
+            .collect();
+        let mut covered_by_workspace: HashSet<usize> = HashSet::new();
+        for &wi in &workspace_indices {
+            let root_base = bases.get(&rust_targets[wi].0).cloned();
+            let Some(root_base) = root_base else { continue };
+            if root_base.error.is_some() {
+                continue;
             }
-        });
+            for member_manifest in &root_base.member_manifests {
+                let Some(&mi) = manifest_index.get(member_manifest) else {
+                    continue;
+                };
+                if mi == wi || bases.contains_key(&rust_targets[mi].0) {
+                    continue;
+                }
+                let (member_dir, _) = &rust_targets[mi];
+                let mut member_base = root_base.clone();
+                member_base.project_dir = member_dir.clone();
+                member_base.manifest_path = rust_targets[mi].1.clone();
+                bases.insert(member_dir.clone(), member_base);
+                covered_by_workspace.insert(mi);
+            }
+        }
+        let remaining: Vec<usize> = other_indices
+            .iter()
+            .copied()
+            .filter(|i| !covered_by_workspace.contains(i))
+            .collect();
+        probe_indices(&remaining, &mut bases, &mut probes);
+        actual_probes = Some(probes);
     }
     if cancel() {
         cancelled = true;
@@ -1260,7 +1587,7 @@ pub fn scan_with_observer(
             stats.metadata_failures += 1;
         }
     }
-    stats.metadata_probes = rust_targets.len() as u64;
+    stats.metadata_probes = actual_probes.unwrap_or(rust_targets.len() as u64);
     stats.metadata_ms = phase_start.elapsed().as_millis() as u64;
     if cancelled {
         stats.total_ms = started.elapsed().as_millis() as u64;
@@ -1330,72 +1657,149 @@ pub fn scan_with_observer(
     // ---- Phase 4: parallel sizing (bounded by scan_concurrency) ----
     let phase_start = Instant::now();
     let workers = options.scan_concurrency.clamp(1, 4).min(seeds.len().max(1));
+    // Global concurrency budget shared across the outer project workers and
+    // each project's inner directory workers (no nested unbounded pooling).
+    let total_budget = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8);
+    let inner_workers = (total_budget / workers.max(1)).clamp(1, 4);
     let size_entries = AtomicU64::new(0);
     let next_index = AtomicUsize::new(0);
     let mut sizes: Vec<Option<ProjectSize>> = vec![None; seeds.len()];
-    let (tx, rx) = mpsc::channel::<(usize, ProjectSize)>();
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let tx = tx.clone();
-            let seeds_ref = &seeds;
-            let policy_ref = &policy;
-            let next_ref = &next_index;
-            let entries_ref = &size_entries;
-            scope.spawn(move || loop {
-                if cancel() {
-                    break;
+    if let Some(src) = source {
+        let requests: Vec<ProjectSizeRequest> = seeds
+            .iter()
+            .map(|seed| ProjectSizeRequest {
+                root: seed.dir.clone(),
+                kinds: seed.kinds.clone(),
+                build_prefixes: seed.build_prefixes.clone(),
+                nested_exclude: seed.nested_exclude.clone(),
+            })
+            .collect();
+        match src.size_projects(&requests, &policy, cancel) {
+            Ok(results) => {
+                for (idx, res) in results.into_iter().enumerate() {
+                    if idx >= sizes.len() {
+                        break;
+                    }
+                    let mut size = ProjectSize {
+                        total: res.total,
+                        build: res.build,
+                        source: res.source,
+                        deps: res.deps,
+                        other: res.other,
+                        activity_ms: res.activity_ms,
+                        errors: ErrorCollector::default(),
+                    };
+                    for (kind, path, msg) in res.errors {
+                        size.errors.record(&kind, Some(&path), msg);
+                    }
+                    errors.merge(&size.errors);
+                    sizes[idx] = Some(size);
                 }
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= seeds_ref.len() {
-                    break;
-                }
-                let result = size_project(&seeds_ref[idx], policy_ref, cancel, entries_ref);
-                if tx.send((idx, result)).is_err() {
-                    break;
-                }
-            });
+                progress(ScanProgress {
+                    phase: "sizing",
+                    entries_scanned: discovery_entries,
+                    projects_found: seeds.len() as u64,
+                    candidates_found: 0,
+                    permission_denied: errors.permission_denied,
+                    errors_total: errors.total(),
+                });
+            }
+            Err(e) => {
+                // An inventory-backed source is authoritative: never fall
+                // back to an independent filesystem sizing walk.
+                errors.record("other", None, format!("共享清单项目统计失败：{e}"));
+                stats.sizing_ms = phase_start.elapsed().as_millis() as u64;
+                stats.total_ms = started.elapsed().as_millis() as u64;
+                stats.subprocess_commands = crate::proc::commands_executed() - commands_start;
+                return finish(
+                    ScanState::Failed,
+                    Vec::new(),
+                    Vec::new(),
+                    HashMap::new(),
+                    errors,
+                    &stats,
+                    &authorized,
+                );
+            }
         }
-        drop(tx);
-        let mut last_progress = Instant::now();
-        let mut cancelled_here = false;
-        loop {
-            match rx.recv_timeout(Duration::from_millis(100)) {
-                Ok((idx, result)) => {
-                    errors.merge(&result.errors);
-                    sizes[idx] = Some(result);
-                    if last_progress.elapsed() >= Duration::from_millis(100) {
-                        last_progress = Instant::now();
+    }
+    if source.is_none() {
+        let (tx, rx) = mpsc::channel::<(usize, ProjectSize)>();
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                let tx = tx.clone();
+                let seeds_ref = &seeds;
+                let policy_ref = &policy;
+                let next_ref = &next_index;
+                let entries_ref = &size_entries;
+                scope.spawn(move || loop {
+                    if cancel() {
+                        break;
+                    }
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if idx >= seeds_ref.len() {
+                        break;
+                    }
+                    let result = crate::access::with_consumer(
+                        crate::access::ScanConsumer::Developer,
+                        || size_project(
+                            &seeds_ref[idx],
+                            policy_ref,
+                            cancel,
+                            entries_ref,
+                            inner_workers,
+                        ),
+                    );
+                    if tx.send((idx, result)).is_err() {
+                        break;
+                    }
+                });
+            }
+            drop(tx);
+            let mut last_progress = Instant::now();
+            let mut cancelled_here = false;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok((idx, result)) => {
+                        errors.merge(&result.errors);
+                        sizes[idx] = Some(result);
+                        if last_progress.elapsed() >= Duration::from_millis(100) {
+                            last_progress = Instant::now();
+                            progress(ScanProgress {
+                                phase: "sizing",
+                                entries_scanned: discovery_entries
+                                    + size_entries.load(Ordering::Relaxed),
+                                projects_found: seeds.len() as u64,
+                                candidates_found: 0,
+                                permission_denied: errors.permission_denied,
+                                errors_total: errors.total(),
+                            });
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if cancel() {
+                            cancelled_here = true;
+                        }
                         progress(ScanProgress {
                             phase: "sizing",
-                            entries_scanned: discovery_entries
-                                + size_entries.load(Ordering::Relaxed),
+                            entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
                             projects_found: seeds.len() as u64,
                             candidates_found: 0,
                             permission_denied: errors.permission_denied,
                             errors_total: errors.total(),
                         });
                     }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if cancel() {
-                        cancelled_here = true;
-                    }
-                    progress(ScanProgress {
-                        phase: "sizing",
-                        entries_scanned: discovery_entries + size_entries.load(Ordering::Relaxed),
-                        projects_found: seeds.len() as u64,
-                        candidates_found: 0,
-                        permission_denied: errors.permission_denied,
-                        errors_total: errors.total(),
-                    });
-                }
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-        }
-        if cancelled_here && cancel() {
-            cancelled = true;
-        }
-    });
+            if cancelled_here && cancel() {
+                cancelled = true;
+            }
+        });
+    }
     if cancel() {
         cancelled = true;
     }
@@ -1510,7 +1914,29 @@ pub fn scan_with_observer(
             *build_counts.entry(display_path(b)).or_default() += 1;
         }
     }
+    // Batch node_modules Git tracking checks: one `git ls-files` per
+    // repository instead of one subprocess per Node project (R9-092).
+    let node_git_states: HashMap<PathBuf, NodeModulesGitState> = if let Some(src) = source {
+        let dirs: Vec<PathBuf> = seeds
+            .iter()
+            .filter(|seed| {
+                let facts = src.summary(&seed.dir.join("node_modules"));
+                facts.kind == "dir" && facts.error.as_deref() != Some("symlink")
+            })
+            .map(|seed| seed.dir.clone())
+            .collect();
+        if dirs.is_empty() {
+            HashMap::new()
+        } else {
+            crate::access::with_consumer(crate::access::ScanConsumer::Developer, || {
+                node_modules_git_states_for_projects(&dirs, Some(cancel))
+            })
+        }
+    } else {
+        HashMap::new()
+    };
     let refs = AnalyzeRefs {
+        source,
         seeds: &seeds,
         sizes: &sizes,
         bases: &bases,
@@ -1521,6 +1947,7 @@ pub fn scan_with_observer(
         options,
         cargo_ver: &cargo_ver,
         cargo_verified,
+        node_git_states: &node_git_states,
     };
     let mut analyzed: Vec<Option<AnalyzedProject>> = (0..seeds.len()).map(|_| None).collect();
     if !seeds.is_empty() {
@@ -1540,7 +1967,10 @@ pub fn scan_with_observer(
                     if idx >= refs_ref.seeds.len() {
                         break;
                     }
-                    let result = analyze_one(idx, refs_ref, cancel);
+                    let result = crate::access::with_consumer(
+                        crate::access::ScanConsumer::Developer,
+                        || analyze_one(idx, refs_ref, cancel),
+                    );
                     if tx.send(result).is_err() {
                         break;
                     }
@@ -1630,12 +2060,27 @@ pub fn scan_with_observer(
     let phase_start = Instant::now();
     let mut global_caches: Vec<GlobalCacheInfo> = Vec::new();
     if let Some(env) = &options.global_cache_env {
-        let (infos, global_assets) = crate::ecosystem::scan_global_caches_cancellable(
-            env,
-            &policy,
-            options.keep_days,
-            options.now_ms,
-            cancel,
+        let fs_source = crate::inventory_source::FsInventorySource;
+        let (infos, global_assets) = crate::access::with_consumer(
+            crate::access::ScanConsumer::Developer,
+            || match source {
+                Some(src) => crate::ecosystem::scan_global_caches_with_source(
+                    env,
+                    &policy,
+                    options.keep_days,
+                    options.now_ms,
+                    cancel,
+                    src,
+                ),
+                None => crate::ecosystem::scan_global_caches_with_source(
+                    env,
+                    &policy,
+                    options.keep_days,
+                    options.now_ms,
+                    cancel,
+                    &fs_source,
+                ),
+            },
         );
         for a in global_assets {
             asset_candidates.insert(a.id.clone(), a);

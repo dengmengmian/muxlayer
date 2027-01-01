@@ -379,7 +379,16 @@ fn pnpm_store_prune_isolated_and_readonly_caches_never_cleanable() {
         ("XDG_STATE_HOME".into(), root.join("state").into_os_string()),
     ];
     let env = resolve_global_cache_env(&raw_env, &|| false);
-    assert!(env.pnpm_version.is_some(), "pnpm must resolve in test env");
+    if env.pnpm_version.is_none() {
+        // Isolated HOME has no corepack cache and the test sandbox has no
+        // network. Keep the gate visible as an explicit environment skip
+        // instead of pretending pnpm was validated.
+        eprintln!(
+            "skip: pnpm cannot resolve in isolated offline HOME (corepack cache missing); \
+             official-command pnpm validation requires a pre-seeded corepack cache"
+        );
+        return;
+    }
     let store = env.pnpm_store.clone().expect("store path");
     assert!(
         store.starts_with(&root),
@@ -476,4 +485,214 @@ fn protected_global_command_cache_is_not_cleanable_or_plannable() {
         "protected Go cache info was cleanable"
     );
     assert_eq!(fs::read(gocache.join("entry")).unwrap().len(), 4096);
+}
+
+#[test]
+fn git_tracked_node_modules_is_not_cleanable_and_zero_reclaimable_when_blocked() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let tracked = root.join("tracked");
+    fs::create_dir_all(tracked.join("node_modules/pkg")).unwrap();
+    fs::write(tracked.join("package.json"), "{\"name\":\"tracked\"}\n").unwrap();
+    fs::write(tracked.join("node_modules/pkg/index.js"), b"manual vendored").unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&tracked)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-f", "package.json", "node_modules/pkg/index.js"]);
+
+    let untracked = root.join("untracked");
+    fs::create_dir_all(untracked.join("node_modules/pkg")).unwrap();
+    fs::write(untracked.join("package.json"), "{\"name\":\"untracked\"}\n").unwrap();
+    fs::write(untracked.join("node_modules/pkg/index.js"), vec![b'x'; 4096]).unwrap();
+
+    let snap = scan_root(&root);
+    let tracked_nm = tracked.join("node_modules");
+    let blocked = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && Path::new(&a.path) == tracked_nm)
+        .expect("tracked node_modules asset");
+    assert!(!blocked.cleanable, "git tracked node_modules must be protected");
+    assert!(
+        blocked.reasons.iter().any(|r| r.contains("Git 跟踪")),
+        "blocked reason should explain git tracking: {:?}",
+        blocked.reasons
+    );
+    assert_eq!(
+        blocked.reclaimable_bytes, 0,
+        "blocked asset must not report positive reclaimable bytes"
+    );
+    assert!(blocked.allocated_bytes > 0, "allocated bytes are still measured");
+
+    let untracked_nm = untracked.join("node_modules");
+    let allowed = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && Path::new(&a.path) == untracked_nm)
+        .expect("untracked node_modules asset");
+    assert!(allowed.cleanable, "untracked node_modules remains cleanable");
+    assert!(allowed.reclaimable_bytes > 0);
+}
+
+#[test]
+fn git_tracked_node_modules_in_monorepo_deep_and_special_paths_is_protected() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = root.join("repo 中文 空格");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    for rel in [
+        "packages/web",
+        "packages/nested/deep/child",
+    ] {
+        let dir = repo.join(rel);
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::write(dir.join("package.json"), format!("{{\"name\":\"{}\"}}\n", rel.replace('/', "-"))).unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), b"vendored tracked").unwrap();
+    }
+    let git = |args: &[&str], cwd: &Path| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"], &repo);
+    git(
+        &[
+            "add",
+            "-f",
+            "packages/web/package.json",
+            "packages/web/node_modules/pkg/index.js",
+            "packages/nested/deep/child/package.json",
+            "packages/nested/deep/child/node_modules/pkg/index.js",
+        ],
+        &repo,
+    );
+
+    // Plain untracked sibling inside the same monorepo must stay cleanable.
+    let clean = repo.join("packages/clean");
+    fs::create_dir_all(clean.join("node_modules/pkg")).unwrap();
+    fs::write(clean.join("package.json"), "{\"name\":\"clean\"}\n").unwrap();
+    fs::write(clean.join("node_modules/pkg/index.js"), vec![b'x'; 4096]).unwrap();
+
+    let snap = scan_root(&repo);
+    for rel in ["packages/web", "packages/nested/deep/child"] {
+        let nm = repo.join(rel).join("node_modules");
+        let asset = snap
+            .asset_candidates
+            .values()
+            .find(|a| a.kind == "node_modules" && Path::new(&a.path) == nm)
+            .unwrap_or_else(|| panic!("asset for {}", nm.display()));
+        assert!(!asset.cleanable, "{} must be protected (tracked)", nm.display());
+        assert_eq!(asset.reclaimable_bytes, 0);
+    }
+    let clean_nm = clean.join("node_modules");
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && Path::new(&a.path) == clean_nm)
+        .expect("untracked package asset");
+    assert!(asset.cleanable, "untracked package node_modules stays cleanable");
+}
+
+#[test]
+fn git_tracked_node_modules_worktree_and_post_scan_tracking_is_rejected() {
+    let tmp = TempDir::new().unwrap();
+    let root = base(&tmp);
+    let repo = root.join("origin-repo");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    fs::write(repo.join("README.md"), "base\n").unwrap();
+    let git = |args: &[&str], cwd: &Path| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"], &repo);
+    git(&["add", "README.md"], &repo);
+    git(
+        &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "base"],
+        &repo,
+    );
+    let wt = root.join("linked-wt");
+    git(
+        &["worktree", "add", "-q", "-b", "feature", wt.to_str().unwrap()],
+        &repo,
+    );
+    // `.git` in a linked worktree is a file (gitdir pointer), not a directory.
+    assert!(wt.join(".git").is_file());
+    fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
+    fs::write(wt.join("package.json"), "{\"name\":\"wt\"}\n").unwrap();
+    fs::write(wt.join("node_modules/pkg/index.js"), b"tracked in worktree").unwrap();
+    git(
+        &["add", "-f", "package.json", "node_modules/pkg/index.js"],
+        &wt,
+    );
+    let snap = scan_root(&wt);
+    let nm = wt.join("node_modules");
+    let asset = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && Path::new(&a.path) == nm)
+        .expect("worktree node_modules asset");
+    assert!(!asset.cleanable, "tracked worktree node_modules must be protected");
+    drop(snap);
+
+    // Scan first while untracked, then track a file before planning: plan
+    // revalidation must reject the stale candidate.
+    let late = root.join("late-track");
+    fs::create_dir_all(late.join("node_modules/pkg")).unwrap();
+    fs::write(late.join("package.json"), "{\"name\":\"late\"}\n").unwrap();
+    fs::write(late.join("node_modules/pkg/index.js"), vec![b'y'; 4096]).unwrap();
+    let snap = scan_root(&late);
+    let late_nm = late.join("node_modules");
+    let asset_id = snap
+        .asset_candidates
+        .values()
+        .find(|a| a.kind == "node_modules" && Path::new(&a.path) == late_nm)
+        .expect("late asset")
+        .id
+        .clone();
+    git(&["init", "-q"], &late);
+    git(&["add", "-f", "package.json", "node_modules/pkg/index.js"], &late);
+    let policy = ProtectionPolicy::default();
+    let allowed = muxlayer_cleanup::ecosystem::allowlisted_global_tree_paths(&GlobalCacheEnv::default());
+    let live = muxlayer_cleanup::rustmod::cargo_version().unwrap_or_default();
+    let err = create_plan(&CreatePlanInput {
+        plan_id: "late-track-plan",
+        scan_id: &snap.scan_id,
+        generation: snap.generation,
+        confirm_token: "tok",
+        selected_ids: &[asset_id],
+        candidates: &snap.candidates,
+        asset_candidates: &snap.asset_candidates,
+        worktrees: &snap.worktrees,
+        policy: &policy,
+        authorized_roots: &[late.clone()],
+        now_ms: now_ms(),
+        ttl_ms: 60_000,
+        cargo_verified: true,
+        live_cargo_version: &live,
+        allowed_global_trees: &allowed,
+        live_global_env: None,
+    })
+    .unwrap_err();
+    assert_eq!(err.code, "PROTECTED", "{err:?}");
 }

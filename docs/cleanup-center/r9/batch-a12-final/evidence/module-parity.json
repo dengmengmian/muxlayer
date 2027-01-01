@@ -1,0 +1,19 @@
+{
+  "date": "2027-01-01",
+  "shared_inventory": "PASS",
+  "five_modules": {
+    "disk": {"derived_from_index": true, "consumer_directory_visits": 0, "result_version_bound": true},
+    "large": {"derived_from_shared_snapshot": true, "consumer_directory_visits": 0, "selective_reuse_verified": true},
+    "dupes": {"derived_from_shared_snapshot": true, "consumer_directory_visits": 0, "content_confirmation_instrumented": true},
+    "developer": {"index_marker_discovery": true, "index_sizing": true, "consumer_directory_visits": 0, "selective_reuse_verified": true},
+    "smart": {"all_13_rules_on_inventory_source": true, "consumer_directory_visits": 0, "selective_reuse_verified": true}
+  },
+  "incremental_vs_full": "cleanup_r9_a12_incremental_test::five_modules_update_incrementally_and_match_full_scan PASS",
+  "real_benchmarks_observed": {
+    "dataset_a_multi_ecosystem_fixture": {"dev_projects": 3, "dupes_groups": 1, "large_found": 3, "smart_items": 2},
+    "dataset_b_100k_files": {"disk_files": 100000, "dupes_groups": 0, "large_found": 0},
+    "real_develop_dir": {"dev_projects": 616, "dupes_groups": 4, "large_found": 4, "smart_items": 0},
+    "real_home": {"dev_projects": 1306, "dupes_groups": 9, "large_found": 33, "smart_items": 379},
+    "real_internal_disk": {"dev_projects": 1306, "dupes_groups": 14, "large_found": 68, "smart_items": 383}
+  }
+}

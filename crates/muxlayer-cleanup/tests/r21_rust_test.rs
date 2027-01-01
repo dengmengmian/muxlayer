@@ -316,6 +316,8 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1")
         .output()
         .unwrap();
     assert!(
@@ -323,9 +325,14 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let active = muxlayer_cleanup::rustmod::cargo_version().expect("active cargo version");
+    if !muxlayer_cleanup::rustmod::cargo_capability(&active).cleanup_enabled {
+        eprintln!("skip: active cargo {active} is not a verified cleanup-capable version");
+        return;
+    }
     fs::write(
         proj.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"1.95.0\"\n",
+        format!("[toolchain]\nchannel = \"{active}\"\n"),
     )
     .unwrap();
     let snap = scan_root(&root);
@@ -333,11 +340,19 @@ fn pinned_toolchain_config_change_invalidates_plan() {
         .asset_candidates
         .values()
         .find(|a| a.kind == "rust_profile_artifacts" && a.cleanable)
-        .expect("cleanable profile bundle for installed pinned toolchain");
+        .unwrap_or_else(|| {
+            let p = snap.projects.iter().find(|p| p.name == "pinned");
+            panic!(
+                "cleanable profile bundle for installed pinned toolchain (active={active}); project={:?} assets={:?}",
+                p.map(|p| (&p.status, &p.status_reasons, &p.protected_reasons, p.rust.as_ref().map(|r| (&r.error, &r.build_state, &r.build_state_reasons, r.cargo_version_verified, r.cargo_version.clone())))),
+                snap.asset_candidates.values().map(|a| (&a.kind, &a.path, a.cleanable, &a.reasons)).collect::<Vec<_>>()
+            )
+        });
     // Change the pinned channel after scan; the existing plan must be rejected.
+    let changed = if active == "1.94.0" { "1.95.0" } else { "1.94.0" };
     fs::write(
         proj.join("rust-toolchain.toml"),
-        "[toolchain]\nchannel = \"1.94.0\"\n",
+        format!("[toolchain]\nchannel = \"{changed}\"\n"),
     )
     .unwrap();
     let policy = ProtectionPolicy::default();
@@ -375,6 +390,8 @@ fn missing_pinned_toolchain_stays_read_only_without_installing() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1")
         .output()
         .unwrap();
     assert!(out.status.success());
@@ -479,6 +496,8 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
         .current_dir(&proj)
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_BUILD_DIR")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
+        .env("CARGO_INCREMENTAL", "1")
         .output()
         .unwrap();
     assert!(

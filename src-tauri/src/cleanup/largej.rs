@@ -34,6 +34,8 @@ pub struct LargeScanCache {
     pub result: LargeScanResult,
     pub generation: u64,
     pub options: LargeScanOptions,
+    pub protection_revision: u64,
+    pub configuration_revision: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,6 +94,26 @@ pub fn start_large_scan(
     min_size_mb: Option<u32>,
     scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
+    start_large_scan_inner(manager, roots, min_size_mb, scope_json, false)
+}
+
+/// Coordinator entry: results must be derived from the shared inventory
+/// snapshot. Never falls back to an independent filesystem traversal.
+pub fn start_large_scan_from_inventory(
+    manager: &Arc<CleanupManager>,
+    min_size_mb: Option<u32>,
+    scope_json: Option<String>,
+) -> Result<JobView, AppError> {
+    start_large_scan_inner(manager, Vec::new(), min_size_mb, scope_json, true)
+}
+
+fn start_large_scan_inner(
+    manager: &Arc<CleanupManager>,
+    roots: Vec<String>,
+    min_size_mb: Option<u32>,
+    scope_json: Option<String>,
+    derived_only: bool,
+) -> Result<JobView, AppError> {
     let shared = &manager.shared;
     if shared.op_running.load(Ordering::SeqCst) {
         return Err(AppError::new(
@@ -134,6 +156,8 @@ pub fn start_large_scan(
         include_protected: true,
     };
     let generation = shared.generation();
+    let protection_revision = super::unified::current_protection_revision(shared)?;
+    let configuration_revision = super::unified::large_configuration_revision(shared)?;
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
     let Some(cancel) = cache.slot.try_begin(Some(scan_id.clone()), generation) else {
@@ -150,6 +174,16 @@ pub fn start_large_scan(
             Ok(None) => (None, Some("NO_SNAPSHOT".to_string())),
             Err(reason) => (None, Some(reason.to_string())),
         };
+    if derived_only && shared_snap.is_none() {
+        cache.slot.finish("failed", "failed", Some("共享清单快照不可用".to_string()));
+        return Err(AppError::new(
+            "INVENTORY_SNAPSHOT_UNAVAILABLE",
+            format!(
+                "共享清单快照不可用，拒绝重新遍历磁盘：{}",
+                reuse_reason.unwrap_or_else(|| "NO_SNAPSHOT".to_string())
+            ),
+        ));
+    }
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
     }
@@ -222,6 +256,8 @@ pub fn start_large_scan(
             result,
             generation,
             options: options_clone,
+            protection_revision,
+            configuration_revision,
         });
         let snapshot_for_job = cache_result.result.clone();
         if let Ok(mut r) = cache_clone.slot.result.lock() {
@@ -251,6 +287,69 @@ pub fn start_large_scan(
         }
     });
     large_job(shared)
+}
+
+/// True when the cached large-file result was produced for the same resolved
+/// scope, threshold and configuration/protection revisions. Does not require
+/// the shared generation to match (the coordinator may have advanced it for an
+/// unrelated file change).
+pub fn cache_matches_scope(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    min_size_bytes: u64,
+    protection_revision: u64,
+    configuration_revision: u64,
+) -> bool {
+    let Ok(Some(cache)) = get_cache(shared) else {
+        return false;
+    };
+    if cache.slot.view_snapshot().state != "completed" {
+        return false;
+    }
+    let scope_ok = cache
+        .scope
+        .lock()
+        .ok()
+        .and_then(|s| s.as_ref().map(|s| s.fingerprint == resolved.fingerprint))
+        .unwrap_or(false);
+    if !scope_ok {
+        return false;
+    }
+    cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|r| r.clone())
+        .map(|r| {
+            r.result.state == "completed"
+                && r.options.min_size_bytes == min_size_bytes
+                && r.protection_revision == protection_revision
+                && r.configuration_revision == configuration_revision
+        })
+        .unwrap_or(false)
+}
+
+/// Mark an unaffected cached result as valid for a newer business
+/// generation without rescanning.
+pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
+    let Ok(Some(cache)) = get_cache(shared) else {
+        return false;
+    };
+    let Ok(mut guard) = cache.slot.result.lock() else {
+        return false;
+    };
+    let Some(old) = guard.as_ref().cloned() else {
+        return false;
+    };
+    let mut inner = (*old).clone();
+    inner.generation = generation;
+    *guard = Some(Arc::new(inner));
+    cache.slot.update_progress(|v| {
+        v.generation = generation;
+        v.stale = false;
+    });
+    true
 }
 
 fn large_job(shared: &CleanupShared) -> Result<JobView, AppError> {
@@ -435,6 +534,7 @@ pub fn create_large_plan(
             scan_identity: Some(ScanIdentity {
                 dev: f.dev,
                 ino: f.ino,
+                ino_hi: f.ino_hi,
                 size: f.logical_bytes,
                 blocks: f.blocks,
                 mtime_ms: f.mtime_ms,

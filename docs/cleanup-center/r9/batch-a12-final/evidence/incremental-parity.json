@@ -1,0 +1,50 @@
+{
+  "date": "2027-01-01",
+  "index_incremental_scenarios": {
+    "total": 26,
+    "passed": 26,
+    "parity": "each scenario compares entries, identities, sizes, times, files/dirs/symlinks, logical/allocated/shared/unknown/reclaimable, hardlink dedup and top directory aggregates against an independent full build",
+    "new_scenarios": [
+      "scenario_21_root_file_event_does_not_rewalk_home_tree",
+      "scenario_22_parent_direct_and_child_subtree_both_apply"
+    ],
+    "accounting_modes_verified": ["reused", "incremental_delta", "full_recompute fallback"]
+  },
+  "event_semantics": {
+    "unit_tests": 8,
+    "passed": 8,
+    "properties": [
+      "file event folds to parent RefreshDirectChildren (not subtree)",
+      "parent Direct does not swallow child Subtree",
+      "parent Subtree subsumes descendant hints",
+      "ReconcileScope marks lost continuity",
+      "overflow marks lost continuity",
+      "real FSEvents create/remove delivery"
+    ]
+  },
+  "business_incremental": {
+    "test_file": "src-tauri/tests/cleanup_r9_a12_incremental_test.rs",
+    "tests_passed": 2,
+    "scenarios": [
+      {"id": "A", "change": "add 1.5MiB unique file under data/", "rerun": ["disk", "large", "dupes"], "reused": ["dev", "smart"]},
+      {"id": "B", "change": "same-size content change of duplicate", "rerun": ["disk", "large", "dupes"], "reused": ["dev", "smart"]},
+      {"id": "C", "change": "new installer in Downloads", "rerun": ["disk", "smart"], "reused": ["large", "dupes", "dev"]},
+      {"id": "D", "change": "project source file edit", "rerun": ["disk", "dev"], "reused": ["large", "dupes", "smart"]},
+      {"id": "E", "change": "delete duplicate/large file", "rerun": ["disk", "large", "dupes"], "reused": ["dev", "smart"]},
+      {"id": "F", "change": "large threshold 1MiB -> 2MiB", "rerun": ["disk", "large"], "reused": ["dupes", "dev", "smart"]},
+      {"id": "G", "change": "dupes threshold 1MiB -> 2MiB", "rerun": ["disk", "dupes"], "reused": ["large", "dev", "smart"]},
+      {"id": "H", "change": "keep_days 7 -> 14", "rerun": ["disk", "dev", "smart"], "reused": ["large", "dupes"]}
+    ],
+    "fresh_full_scan_parity": {
+      "disk_files_dirs_allocated": "PASS",
+      "large_paths": "PASS",
+      "dupes_groups_reclaimable": "PASS",
+      "developer_projects_asset_kinds": "PASS",
+      "smart_rule_item_counts": "PASS"
+    }
+  },
+  "single_module_integration": {
+    "test": "cleanup_r9_a11_final_test::single_module_commands_reuse_prepared_shared_inventory",
+    "result": "PASS"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "macos": {
+    "native_enumerator": "IMPLEMENTED + RUNTIME_VERIFIED (tests/real read-only scans)",
+    "fsevents": "IMPLEMENTED + RUNTIME_VERIFIED",
+    "sqlite_index": "IMPLEMENTED + RUNTIME_VERIFIED",
+    "tauri_backend": "COMPILED + TESTED (5 tests)",
+    "frontend": "TYPECHECK + UNIT TESTS (66)",
+    "real_desktop": "NOT_EXECUTED"
+  },
+  "windows": {
+    "native_enumerator_source": "IMPLEMENTED (existing Batch A) + cross cargo check PASS for muxlayer-cleanup",
+    "usn_journal_source": "IMPLEMENTED (existing Batch A) + cross cargo check PASS",
+    "read_directory_changes_source": "IMPLEMENTED + cross cargo check PASS",
+    "coordinator_watcher_wiring": "IMPLEMENTED in cfg(windows) source; NOT compiled (index crate cross blocked by bundled SQLite C toolchain)",
+    "index_crate_cross_compile": "BLOCKED (cc-rs missing MSVC stdlib.h for bundled SQLite)",
+    "tauri_windows_compile": "NOT_EXECUTED",
+    "native_runtime": "BLOCKED",
+    "acceptance_scripts": "ADDED (not executed)"
+  },
+  "windows_nlink_semantics": "conservative nlink_known=false retained; bulk native acquisition not implemented/validated on Windows"
+}

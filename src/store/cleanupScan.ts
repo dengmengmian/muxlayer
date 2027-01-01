@@ -1,19 +1,15 @@
-// Unified cleanup scan coordinator (R8).
+// Unified cleanup scan coordinator (R9 Batch A / A.1).
 //
-// A full scan runs the existing backend jobs in sequence: the disk scan
-// builds the shared filesystem snapshot, large/duplicate discovery derive
-// from that snapshot, the developer scan discovers projects across the same
-// scope, and smart cleanup checks caches/temp/logs. The lifecycle lives in
-// this module-level store (not in a page component), so switching pages or
-// MuxLayer modules never cancels or loses progress.
+// A full scan is a single backend job: the Rust Scan Coordinator syncs the
+// persistent file index and runs disk/dev/smart concurrently, then large/dupes
+// once the shared disk snapshot exists. The frontend submits one request,
+// polls the small status payload, refreshes each module view as soon as that
+// module finishes (streaming partial results, R9-045), maps partial/failed/
+// cancelled states faithfully (R9-039), and cancels through the backend.
 
 import { create } from "zustand";
-import {
-  cleanupApi,
-  cleanupErrorCode,
-  cleanupErrorText,
-} from "@/lib/cleanupApi";
-import { cleanupR3Api } from "@/lib/cleanupR3Api";
+import { cleanupUnifiedApi, type UnifiedScanStatus } from "@/lib/cleanupUnifiedApi";
+import { cleanupErrorCode, cleanupErrorText } from "@/lib/cleanupApi";
 import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import { useCleanupDisk } from "@/store/cleanupDisk";
@@ -23,6 +19,7 @@ export type FullScanState =
   | "idle"
   | "running"
   | "completed"
+  | "partial"
   | "cancelled"
   | "failed";
 
@@ -33,6 +30,7 @@ interface FullScanStatus {
   errorMessage: string | null;
   startedAtMs: number | null;
   finishedAtMs: number | null;
+  modules: Record<string, string>;
 }
 
 interface ScanCoordinatorState extends FullScanStatus {
@@ -47,33 +45,67 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function cancelPhase(phase: FullScanPhase | null) {
-  try {
-    if (phase === "disk") await cleanupR3Api.diskScanCancel();
-    else if (phase === "large") await cleanupR3Api.largeCancel();
-    else if (phase === "dupes") await cleanupR3Api.dupesCancel();
-    else if (phase === "dev") await cleanupApi.scanCancel(null);
-    else if (phase === "smart") await cleanupR3Api.smartScanCancel();
-  } catch {
-    // Best effort; the final status read reports the authoritative state.
+function mapPhase(status: UnifiedScanStatus | null): FullScanPhase {
+  switch (status?.phase) {
+    case "large":
+      return "large";
+    case "dupes":
+      return "dupes";
+    case "dev":
+      return "dev";
+    case "smart":
+      return "smart";
+    case "disk":
+    case "indexing":
+    case "modules":
+    case "preparing":
+    default:
+      return "disk";
   }
 }
 
-async function waitUntil(
-  token: number,
-  isRunning: () => Promise<boolean>,
-  isCancelled: () => boolean,
-  maxWaitMs = 30 * 60 * 1000
-): Promise<"done" | "cancelled" | "timeout"> {
-  const started = Date.now();
-  for (;;) {
-    if (token !== runToken) return "cancelled";
-    if (isCancelled()) return "cancelled";
-    const running = await isRunning();
-    if (!running) return "done";
-    if (Date.now() - started > maxWaitMs) return "timeout";
-    await sleep(300);
+async function refreshModuleView(name: string) {
+  switch (name) {
+    case "disk":
+      await useCleanupDisk.getState().loadDiskState();
+      break;
+    case "large":
+      await useCleanupDisk.getState().loadLargeView({ offset: 0 });
+      break;
+    case "dupes":
+      await useCleanupDisk.getState().loadDupesView(0);
+      break;
+    case "smart":
+      await Promise.allSettled([
+        useCleanupR3.getState().loadSmartView(),
+        useCleanupR3.getState().loadOverview(),
+      ]);
+      break;
+    case "dev":
+      await useCleanup
+        .getState()
+        .refreshStatus()
+        .then(() => useCleanup.getState().loadScanResult());
+      break;
+    default:
+      break;
   }
+}
+
+async function refreshModuleViews() {
+  await Promise.allSettled([
+    useCleanupDisk.getState().loadDiskState(),
+    useCleanupDisk.getState().loadLargeView({ offset: 0 }),
+    useCleanupDisk.getState().loadDupesView(0),
+    useCleanupR3.getState().loadSmartView(),
+    useCleanup
+      .getState()
+      .refreshStatus()
+      .then(() => useCleanup.getState().loadScanResult()),
+    useCleanupR3.getState().loadOverview(),
+    useCleanupR3.getState().loadQuarantine(),
+    useCleanup.getState().loadHistory(),
+  ]);
 }
 
 export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
@@ -84,6 +116,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
   startedAtMs: null,
   finishedAtMs: null,
   cancelRequested: false,
+  modules: {},
 
   async startFullScan() {
     if (get().state === "running") return;
@@ -97,16 +130,19 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       startedAtMs,
       finishedAtMs: null,
       cancelRequested: false,
+      modules: {},
     });
 
-    const setPhase = (phase: FullScanPhase) => {
-      if (token === runToken) set({ phase });
-    };
-
-    const finish = (state: FullScanState, error?: unknown) => {
+    const finish = (
+      state: FullScanState,
+      error?: unknown,
+      fallbackMessage?: string | null
+    ) => {
       if (token !== runToken) return;
       const code = error ? cleanupErrorCode(error) : null;
-      const message = error ? cleanupErrorText(error) : null;
+      const message = error
+        ? cleanupErrorText(error)
+        : fallbackMessage ?? null;
       set({
         state,
         phase: null,
@@ -118,194 +154,93 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
     };
 
     try {
-      // Scope is resolved by the backend; default is entire Mac. Never widen
-      // a saved custom scope (or failed lookup) to EntireMac silently.
-      const info = await cleanupR3Api.scopeGet();
-      if (info.fallbackUsed) {
-        throw {
-          code: "SCOPE_FALLBACK",
-          message: "扫描范围已失效，请在设置中重新选择扫描范围",
-        };
-      }
-      const scopeJson = JSON.stringify(info.scope);
-
-      // 1. Disk scan -> shared filesystem snapshot
-      setPhase("disk");
+      // One backend request; scope resolution (explicit or saved setting,
+      // default entire Mac) happens in Rust so the frontend never chains
+      // disk → large → dupes → dev → smart phases.
+      let status = await cleanupUnifiedApi.start(null, false);
       if (token !== runToken) return finish("cancelled");
-      await cleanupR3Api.diskScanStart(null, scopeJson);
-      const diskResult = await waitUntil(
-        token,
-        async () => (await cleanupR3Api.diskState()).job.state === "running",
-        () => get().cancelRequested
-      );
-      if (diskResult !== "done") {
-        if (diskResult === "timeout") {
+
+      const refreshedModules = new Set<string>();
+      let lastGeneration: number | null = null;
+      const deadline = Date.now() + 3 * 60 * 60 * 1000;
+      while (status.state === "running") {
+        if (get().cancelRequested) {
+          await cleanupUnifiedApi.cancel().catch(() => false);
+        }
+        if (Date.now() > deadline) {
+          await cleanupUnifiedApi.cancel().catch(() => false);
           throw { code: "TIMEOUT", message: "扫描超时" };
         }
-        await cleanupR3Api.diskScanCancel().catch(() => false);
-        const state = await cleanupR3Api.diskState().catch(() => null);
-        if (state?.job.state === "failed") {
-          throw { code: "SCAN_FAILED", message: state.job.message ?? "" };
+        const modules: Record<string, string> = {};
+        for (const [name, mod] of Object.entries(status.modules ?? {})) {
+          modules[name] = mod.state;
         }
-        return finish("cancelled");
-      }
-      const diskState = await cleanupR3Api.diskState();
-      if (diskState.job.state === "failed") {
-        throw {
-          code: "SCAN_FAILED",
-          message: diskState.job.message ?? "磁盘扫描失败",
-        };
-      }
-      if (diskState.job.state === "cancelled") {
-        return finish("cancelled");
+        if (token === runToken) {
+          set({ phase: mapPhase(status), modules });
+        }
+        // The index generation is published before modules complete: refresh
+        // the overview so space totals appear as early as possible and each
+        // module view updates the moment its module reports done.
+        if (
+          status.indexGeneration != null &&
+          status.indexGeneration !== lastGeneration
+        ) {
+          lastGeneration = status.indexGeneration;
+          void useCleanupR3.getState().loadOverview().catch(() => {});
+        }
+        for (const [name, mod] of Object.entries(status.modules ?? {})) {
+          // "skipped" (unchanged / unaffected_by_changes) still carries a
+          // valid cache whose generation was rebased; refresh its view too so
+          // stale flags clear without waiting for the final refresh.
+          if (
+            (mod.state === "done" || mod.state === "skipped") &&
+            !refreshedModules.has(name)
+          ) {
+            refreshedModules.add(name);
+            void refreshModuleView(name).catch(() => {});
+          }
+        }
+        await sleep(300);
+        if (token !== runToken) return finish("cancelled");
+        const latest = await cleanupUnifiedApi.status();
+        if (!latest) {
+          throw { code: "SCAN_FAILED", message: "扫描任务状态丢失" };
+        }
+        status = latest;
       }
 
-      // 2. Large files derived from the shared snapshot
-      setPhase("large");
       if (token !== runToken) return finish("cancelled");
-      await cleanupR3Api.largeScanStart([], null, scopeJson);
-      const largeResult = await waitUntil(
-        token,
-        async () => (await cleanupR3Api.largeStatus()).state === "running",
-        () => get().cancelRequested
-      );
-      if (largeResult !== "done") {
-        if (largeResult === "timeout") {
-          throw { code: "TIMEOUT", message: "扫描超时" };
-        }
-        await cleanupR3Api.largeCancel().catch(() => false);
-        const status = await cleanupR3Api.largeStatus().catch(() => null);
-        if (status?.state === "failed") {
-          throw { code: "SCAN_FAILED", message: status.message ?? "" };
-        }
+      if (status.state === "cancelled") {
         return finish("cancelled");
       }
-      const largeStatus = await cleanupR3Api.largeStatus();
-      if (largeStatus.state === "failed") {
+      if (status.state === "failed") {
         throw {
-          code: "SCAN_FAILED",
-          message: largeStatus.message ?? "大文件扫描失败",
+          code: status.errorCode ?? "SCAN_FAILED",
+          message: status.errorMessage ?? "扫描失败",
         };
       }
-      if (largeStatus.state === "cancelled") {
-        return finish("cancelled");
-      }
-
-      // 3. Duplicate discovery derived from the shared snapshot
-      setPhase("dupes");
+      // Backend state is authoritative: a late cancel click after completion
+      // must show completed results, not a cancelled scan. A backend `partial`
+      // result is never promoted to `completed` (R9-039).
+      await refreshModuleViews();
       if (token !== runToken) return finish("cancelled");
-      await cleanupR3Api.dupesScanStart([], null, scopeJson);
-      const dupesResult = await waitUntil(
-        token,
-        async () => (await cleanupR3Api.dupesStatus()).state === "running",
-        () => get().cancelRequested
-      );
-      if (dupesResult !== "done") {
-        if (dupesResult === "timeout") {
-          throw { code: "TIMEOUT", message: "扫描超时" };
-        }
-        await cleanupR3Api.dupesCancel().catch(() => false);
-        const status = await cleanupR3Api.dupesStatus().catch(() => null);
-        if (status?.state === "failed") {
-          throw { code: "SCAN_FAILED", message: status.message ?? "" };
-        }
-        return finish("cancelled");
+      if (status.state === "partial") {
+        return finish(
+          "partial",
+          {
+            code: status.errorCode ?? "PARTIAL",
+            message: status.errorMessage ?? "部分内容未能扫描",
+          },
+          status.errorMessage
+        );
       }
-      const dupesStatus = await cleanupR3Api.dupesStatus();
-      if (dupesStatus.state === "failed") {
-        throw {
-          code: "SCAN_FAILED",
-          message: dupesStatus.message ?? "重复文件扫描失败",
-        };
-      }
-      if (dupesStatus.state === "cancelled") {
-        return finish("cancelled");
-      }
-
-      // 4. Developer projects across the whole scope
-      setPhase("dev");
-      if (token !== runToken) return finish("cancelled");
-      await cleanupApi.scanStart();
-      const devResult = await waitUntil(
-        token,
-        async () => (await cleanupApi.scanStatus())?.state === "running",
-        () => get().cancelRequested
-      );
-      if (devResult !== "done") {
-        if (devResult === "timeout") {
-          throw { code: "TIMEOUT", message: "扫描超时" };
-        }
-        await cleanupApi.scanCancel(null).catch(() => false);
-        const status = await cleanupApi.scanStatus().catch(() => null);
-        if (status?.state === "failed") {
-          throw {
-            code: "SCAN_FAILED",
-            message: status.errorMessage ?? "开发项目扫描失败",
-          };
-        }
-        return finish("cancelled");
-      }
-      const devStatus = await cleanupApi.scanStatus();
-      if (devStatus?.state === "failed") {
-        throw {
-          code: "SCAN_FAILED",
-          message: devStatus.errorMessage ?? "开发项目扫描失败",
-        };
-      }
-      if (devStatus?.state === "cancelled") {
-        return finish("cancelled");
-      }
-
-      // 5. Smart cleanup (caches, temp, logs)
-      setPhase("smart");
-      if (token !== runToken) return finish("cancelled");
-      await cleanupR3Api.smartScanStart();
-      const smartResult = await waitUntil(
-        token,
-        async () => (await cleanupR3Api.smartScanStatus()).state === "running",
-        () => get().cancelRequested
-      );
-      if (smartResult !== "done") {
-        if (smartResult === "timeout") {
-          throw { code: "TIMEOUT", message: "扫描超时" };
-        }
-        await cleanupR3Api.smartScanCancel().catch(() => false);
-        return finish("cancelled");
-      }
-      const smartStatus = await cleanupR3Api.smartScanStatus();
-      if (smartStatus.state === "failed") {
-        throw {
-          code: "SCAN_FAILED",
-          message: smartStatus.message ?? "智能清理扫描失败",
-        };
-      }
-      if (smartStatus.state === "cancelled") {
-        return finish("cancelled");
-      }
-
-      // Refresh every module view from backend truth.
-      await Promise.allSettled([
-        useCleanupDisk.getState().loadDiskState(),
-        useCleanupDisk.getState().loadLargeView({ offset: 0 }),
-        useCleanupDisk.getState().loadDupesView(0),
-        useCleanupR3.getState().loadSmartView(),
-        useCleanup
-          .getState()
-          .refreshStatus()
-          .then(() => useCleanup.getState().loadScanResult()),
-        useCleanupR3.getState().loadOverview(),
-        useCleanupR3.getState().loadQuarantine(),
-        useCleanup.getState().loadHistory(),
-      ]);
-      if (get().cancelRequested) return finish("cancelled");
       finish("completed");
     } catch (error) {
       if (get().cancelRequested) {
         finish("cancelled");
         return;
       }
-      // A timeout or polling error must not leave a backend job running.
-      await cancelPhase(get().phase);
+      await cleanupUnifiedApi.cancel().catch(() => false);
       finish("failed", error);
     }
   },
@@ -313,7 +248,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
   async cancelFullScan() {
     if (get().state !== "running") return;
     set({ cancelRequested: true });
-    await cancelPhase(get().phase);
+    await cleanupUnifiedApi.cancel().catch(() => false);
   },
 }));
 
@@ -327,5 +262,6 @@ export function resetFullScanForTests() {
     startedAtMs: null,
     finishedAtMs: null,
     cancelRequested: false,
+    modules: {},
   });
 }

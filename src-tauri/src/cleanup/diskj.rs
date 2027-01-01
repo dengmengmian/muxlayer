@@ -37,6 +37,8 @@ pub struct DiskCache {
     pub overview_cache: Mutex<Option<(std::time::Instant, DiskOverview)>>,
     pub refreshing: AtomicBool,
     pub refresh_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// Persisted inventory version backing a derived disk snapshot.
+    pub inventory_version: Mutex<Option<muxlayer_cleanup::types::InventoryVersion>>,
     /// Admission gate serializing "start full scan" vs "start subtree refresh"
     /// so their check-then-start sequences cannot interleave.
     pub admission: Mutex<()>,
@@ -139,7 +141,19 @@ pub fn disk_state(shared: &CleanupShared) -> Result<DiskStateView, AppError> {
         }
         scope = cache.scope.lock().ok().and_then(|g| g.clone());
     }
-    let stale = job.generation != 0 && shared.is_stale(job.generation);
+    let mut stale = job.generation != 0 && shared.is_stale(job.generation);
+    if let Some(cache) = cache.as_ref() {
+        let version = cache
+            .inventory_version
+            .lock()
+            .ok()
+            .and_then(|v| v.clone());
+        if let Some(version) = version {
+            if !super::unified::verify_inventory_version_for(shared, &version) {
+                stale = true;
+            }
+        }
+    }
     if stale {
         job.stale = true;
     }
@@ -206,6 +220,9 @@ pub fn start_disk_scan(
     let generation = shared.generation();
     let scan_id = Uuid::new_v4().to_string();
     let cache = ensure_cache(shared)?;
+    if let Ok(mut v) = cache.inventory_version.lock() {
+        *v = None;
+    }
     let cancel = cache.admit_scan(Some(scan_id.clone()), generation)?;
     if let Ok(mut g) = cache.scope.lock() {
         *g = Some(resolved.clone());
@@ -283,11 +300,16 @@ pub fn start_disk_scan(
             skipped_volumes,
             root_label: None,
         };
-        let mut out = scan_disk_scope(
-            &roots,
-            &disk_opts,
-            &|| cancel_ref.load(Ordering::SeqCst),
-            &progress,
+        let mut out = muxlayer_cleanup::access::with_consumer(
+            muxlayer_cleanup::access::ScanConsumer::Disk,
+            || {
+                scan_disk_scope(
+                    &roots,
+                    &disk_opts,
+                    &|| cancel_ref.load(Ordering::SeqCst),
+                    &progress,
+                )
+            },
         );
         scope_api::coverage_apply_scope(&mut out.disk.coverage, &resolved_clone);
         if let Some(s) = out.scan_snapshot.as_mut() {
@@ -306,7 +328,7 @@ pub fn start_disk_scan(
                 // A record-truncated snapshot is honest in coverage/counters but
                 // must never become the reusable shared snapshot.
                 if !snap.meta.snapshot_record_truncated {
-                    scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation);
+                    scope_api::store_shared_snapshot(shared, snap, &resolved_clone, generation, None);
                 }
             }
         }
@@ -349,6 +371,57 @@ pub fn start_disk_scan(
     let mut view = cache.slot.view_snapshot();
     view.stale = view.generation != 0 && shared.is_stale(view.generation);
     Ok(view)
+}
+
+/// Install a DiskScanSnapshot derived from the shared inventory index without
+/// touching the filesystem (Batch A.1.1 single-pass scanning).
+pub fn install_derived_disk_snapshot(
+    shared: &CleanupShared,
+    snapshot: DiskScanSnapshot,
+    resolved: &ResolvedScope,
+    generation: u64,
+    inventory_version: Option<muxlayer_cleanup::types::InventoryVersion>,
+) -> Result<JobView, AppError> {
+    let cache = ensure_cache(shared)?;
+    let scan_id = snapshot.scan_id.clone();
+    let total_files = snapshot.total_files;
+    let total_dirs = snapshot.total_dirs;
+    let total_allocated = snapshot.total_allocated_bytes;
+    let scan_errors =
+        snapshot.errors.permission_denied + snapshot.errors.not_found + snapshot.errors.other;
+    let cancel = cache
+        .admit_scan(Some(scan_id.clone()), generation)
+        .or_else(|_| {
+            // A previous derived scan leaves the slot completed; force reset
+            // only when not actively running.
+            if cache.slot.is_running() {
+                Err(AppError::new(
+                    "CLEANUP_SCAN_IN_PROGRESS",
+                    "磁盘分析扫描正在进行中，请稍候",
+                ))
+            } else {
+                cache.slot.finish("completed", "done", None);
+                cache.admit_scan(Some(scan_id.clone()), generation)
+            }
+        })?;
+    let _ = cancel;
+    if let Ok(mut g) = cache.scope.lock() {
+        *g = Some(resolved.clone());
+    }
+    if let Ok(mut v) = cache.inventory_version.lock() {
+        *v = inventory_version;
+    }
+    if let Ok(mut r) = cache.slot.result.lock() {
+        *r = Some(Arc::new(RwLock::new(snapshot)));
+    }
+    cache.slot.update_progress(|v| {
+        v.scanned = total_files;
+        v.total = total_dirs;
+        v.bytes = total_allocated;
+        v.errors = scan_errors;
+    });
+    cache.slot.finish("completed", "done", None);
+    Ok(cache.slot.view_snapshot())
 }
 
 pub fn cancel_disk_scan(shared: &CleanupShared) -> Result<bool, AppError> {
