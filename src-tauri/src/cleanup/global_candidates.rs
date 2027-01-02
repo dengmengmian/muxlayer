@@ -365,7 +365,7 @@ pub fn global_candidates_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use muxlayer_cleanup::types::FileIdentity;
+    use muxlayer_cleanup::types::{FileIdentity, ScanIdentity};
 
     fn policy() -> ProtectionPolicy {
         ProtectionPolicy::new(&[], &[])
@@ -532,6 +532,34 @@ mod tests {
         let acct = set.summarize_selection(&[copy_cand.candidate_id.clone()]);
         assert_eq!(acct.selected_bytes, 4096);
         assert_eq!(acct.estimated_reclaimable_bytes, 4096);
+    }
+
+    #[test]
+    fn smart_file_with_identity_never_claims_exclusive_reclaimable_bytes() {
+        let p = policy();
+        let mut item = smart("/home/user/Caches/foo.bin", "smart.app_cache.v1", 4096);
+        item.kind = "file".to_string();
+        item.scan_identity = Some(ScanIdentity {
+            dev: 1,
+            ino: 77,
+            ino_hi: 0,
+            size: 4096,
+            blocks: 8,
+            mtime_ms: 1,
+            regular: true,
+        });
+        let cand = candidate_from_smart(&item, &p);
+        assert_eq!(
+            cand.object.as_ref().map(|o| o.sharing_unknown),
+            Some(true),
+            "smart items lack nlink/clone evidence and must stay conservatively shared"
+        );
+        let set = GlobalCandidateSet::from_candidates(vec![cand.clone()]);
+        let acct = set.summarize_selection(&[cand.candidate_id.clone()]);
+        assert_eq!(acct.selected_bytes, 4096);
+        assert_eq!(acct.unknown_bytes, 4096);
+        assert_eq!(acct.estimated_reclaimable_bytes, 0);
+        assert_eq!(acct.confidence, "unknown");
     }
 
     #[test]
