@@ -333,6 +333,7 @@ def main():
         walk_errors = []
         other_volume_skipped = 0
         other_volume_samples = []
+        system_volumes_skipped = []
         try:
             root_dev = os.lstat(ref_root).st_dev
         except OSError:
@@ -358,6 +359,14 @@ def main():
                 if stat.S_ISLNK(st.st_mode):
                     # Record the symlink as an entry but never descend into it.
                     ref[p] = (st.st_dev, st.st_ino, 0, 0, "symlink")
+                elif p == "/System/Volumes":
+                    # APFS firmlinks expose the same data volumes here under
+                    # the root namespace; MuxLayer's scope does not cross
+                    # into other mounted system volumes (index children of
+                    # this directory are empty). Record the directory entry
+                    # but do not descend.
+                    ref[p] = (st.st_dev, st.st_ino, 0, 0, "dir")
+                    system_volumes_skipped.append(p)
                 elif root_dev is not None and st.st_dev != root_dev:
                     # Same volume-boundary rule as the index scope: do not
                     # cross into mounted/other volumes and never follow
@@ -422,6 +431,7 @@ def main():
             "permissionDenied": perm_denied,
             "otherVolumeSkipped": other_volume_skipped,
             "otherVolumeSkippedSamples": other_volume_samples,
+            "systemVolumesFirmlinkSkipped": system_volumes_skipped,
             "referenceWalkPermissionErrors": len(walk_errors),
             "referenceWalkErrorSamples": walk_errors[:10],
             "changedDuringScan": "not_measured(reference walk runs after index build)",
