@@ -786,3 +786,138 @@ fn caller_coverage_json_cannot_forge_complete_over_measured_partial() {
     #[cfg(unix)]
     assert!(cov.permission_denied >= 1);
 }
+
+#[test]
+fn stale_missing_or_corrupt_accounting_cache_is_safely_recomputed() {
+    let tmp = TempDir::new().unwrap();
+    let root = fixture(&tmp);
+    let db_path = tmp.path().join("index.sqlite");
+    let mut db = IndexDb::open(&db_path).unwrap();
+    let spec = ScopeSpec::for_root(&root);
+    let first = build_full_index(&mut db, &spec, 4, None, "{}", None).unwrap();
+    let fresh = first.accounting.clone();
+    assert_eq!(fresh.accounting_version, muxlayer_cleanup::accounting::ACCOUNTING_CONTRACT_VERSION);
+
+    let update = |conn: &rusqlite::Connection, value: &str| {
+        conn.execute(
+            "UPDATE index_accounting SET summary_json = ?3 WHERE scope_fingerprint = ?1 AND generation = ?2",
+            rusqlite::params![spec.scope_fingerprint, first.generation, value],
+        )
+        .unwrap();
+    };
+
+    // 1. Old v1 JSON with the retired field name and no version.
+    let old = r#"{"logicalBytes":1,"attributedBytes":1,"allocatedBytes":1,"sharedBytes":0,"unknownBytes":0,"eligibleBytes":0,"recommendedBytes":0,"estimatedReclaimableBytes":999999999,"quarantinedBytes":0,"observedFreeSpaceDeltaBytes":null,"confidence":"observed","files":1,"dirs":0,"symlinks":0,"hardlinksDeduped":0,"cloneAliases":0}"#;
+    update(&db.conn, old);
+    let rebuilt = query::summary(&db.conn, &spec.scope_fingerprint)
+        .unwrap()
+        .expect("summary rebuilt from index objects");
+    assert_eq!(
+        rebuilt.accounting_version,
+        muxlayer_cleanup::accounting::ACCOUNTING_CONTRACT_VERSION
+    );
+    assert_eq!(rebuilt.files, fresh.files);
+    assert_eq!(
+        rebuilt.estimated_physical_releasable_bytes,
+        fresh.estimated_physical_releasable_bytes
+    );
+    assert_ne!(
+        rebuilt.estimated_physical_releasable_bytes, 999_999_999,
+        "old field value must never be mapped into new semantic"
+    );
+
+    // 2. Mixed version (future version) JSON.
+    let mut future = serde_json::to_value(&fresh).unwrap();
+    future["accountingVersion"] = serde_json::json!(999);
+    future["estimatedPhysicalReleasableBytes"] = serde_json::json!(123456789);
+    update(&db.conn, &future.to_string());
+    let rebuilt = query::summary(&db.conn, &spec.scope_fingerprint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rebuilt.accounting_version, muxlayer_cleanup::accounting::ACCOUNTING_CONTRACT_VERSION);
+    assert_eq!(rebuilt.allocated_bytes, fresh.allocated_bytes);
+
+    // 3. Corrupt/truncated cache.
+    update(&db.conn, "{\"logicalBytes\":");
+    let rebuilt = query::summary(&db.conn, &spec.scope_fingerprint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rebuilt.files, fresh.files);
+
+    // 4. Incremental sync after stale cache must not reuse or delta from it.
+    update(&db.conn, old);
+    fs::write(root.join("a/one.bin"), vec![7u8; 64 * 1024]).unwrap();
+    let out = sync_scope(
+        &mut db,
+        &SyncRequest {
+            scope: spec.clone(),
+            full_rebuild: false,
+            dirty: vec![DirtyDir::new(root.join("a"), "test")],
+            events_lost: false,
+            coverage_json: "{}".into(),
+            cursor: None,
+            concurrency: 4,
+            exclude_paths: Vec::new(),
+            coverage_context: Default::default(),
+        },
+        None,
+    )
+    .unwrap();
+    let mode = out
+        .incremental
+        .as_ref()
+        .map(|r| r.accounting_mode.as_str())
+        .unwrap_or("full");
+    assert_eq!(
+        mode, "full_recompute",
+        "stale old JSON must never be reused or entered as incremental_delta"
+    );
+    let summary = query::summary(&db.conn, &spec.scope_fingerprint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.accounting_version, muxlayer_cleanup::accounting::ACCOUNTING_CONTRACT_VERSION);
+}
+
+#[test]
+fn v5_fingerprint_cache_migrates_to_ctime_ns_and_drops_old_rows() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("index.sqlite");
+    {
+        let db = IndexDb::open(&db_path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), muxlayer_index::schema::SCHEMA_VERSION);
+        // Simulate a v5 database carrying the old millisecond column and rows.
+        db.conn
+            .execute_batch(
+                "DROP TABLE index_content_fingerprints;
+                 CREATE TABLE index_content_fingerprints (
+                     object_key TEXT PRIMARY KEY, dev INTEGER NOT NULL, ino_hi INTEGER NOT NULL DEFAULT 0,
+                     ino INTEGER NOT NULL, logical_size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL,
+                     ctime_ms INTEGER NOT NULL, sample_hash TEXT, full_hash TEXT,
+                     algorithm_version INTEGER NOT NULL, observed_revision INTEGER NOT NULL, updated_ms INTEGER NOT NULL
+                 );
+                 CREATE INDEX idx_index_fp_revision ON index_content_fingerprints(observed_revision);
+                 INSERT INTO index_content_fingerprints VALUES ('1:0:2', 1, 0, 2, 10, 100, 200, 's', 'f', 1, 1, 1);
+                 PRAGMA user_version = 5;",
+            )
+            .unwrap();
+    }
+    let db = IndexDb::open(&db_path).unwrap();
+    assert_eq!(db.schema_version().unwrap(), 6);
+    let cols: Vec<String> = db
+        .conn
+        .prepare("PRAGMA table_info(index_content_fingerprints)")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(1))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(cols.iter().any(|c| c == "ctime_ns"));
+    assert!(!cols.iter().any(|c| c == "ctime_ms"));
+    let rows: i64 = db
+        .conn
+        .query_row("SELECT COUNT(*) FROM index_content_fingerprints", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "old fingerprint rows are dropped, never reinterpreted");
+    // Old cache table missing entirely is also safely rebuilt (cache only).
+    // Business tables live in another database and are untouched.
+}

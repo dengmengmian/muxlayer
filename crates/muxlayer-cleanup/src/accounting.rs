@@ -290,9 +290,16 @@ impl AccountingConfidence {
     }
 }
 
+/// Version of the `AccountingSummary` contract. Stored alongside the JSON in
+/// `index_accounting.summary_json`; any mismatch is treated as invalid cache
+/// and recomputed instead of being reinterpreted under new semantics.
+pub const ACCOUNTING_CONTRACT_VERSION: u32 = 2;
+
 /// Unified, self-describing space accounting.
 ///
 /// Field semantics (single source of truth for every consumer):
+/// - `accounting_version`: contract version. Old/absent versions are never
+///   trusted under the current field meanings.
 /// - `logical_bytes`: sum of logical file lengths (excludes symlinks).
 /// - `attributed_bytes`: naive sum of per-path allocated sizes (hard links and
 ///   clones counted once per directory entry). Useful for "size on disk as
@@ -303,21 +310,28 @@ impl AccountingConfidence {
 ///   blocks (hard links, APFS full clones, or reported may-share files).
 /// - `unknown_bytes`: allocation that cannot be proven (allocation unknown or
 ///   partial clone sharing not exposed by the filesystem).
-/// - `eligible_bytes` / `recommended_bytes`: filled by the business layer
-///   after protection and rule checks; never inferred from directory names.
-/// - `estimated_reclaimable_bytes`: `allocated_bytes` minus bytes that would
-///   remain referenced by links/clones outside this scope, minus unknown and
-///   still-shared bytes. This is an estimate, not an observed release delta.
+/// - `eligible_bytes` / `recommended_bytes`: business layer only, after
+///   protection and rule checks; never inferred from directory names.
+/// - `selected_bytes`: business layer only, bytes in the current selection.
+/// - `estimated_physical_releasable_bytes`: physical-layer estimate assuming
+///   the entire scope were removed (`allocated_bytes` minus bytes that remain
+///   referenced outside this scope, minus unknown/still-shared bytes). It is
+///   NOT a cleanup recommendation and must not be shown as user-reclaimable
+///   space. Reclaimable business estimates live on the candidate/selection
+///   layer (`CandidateAccounting` / `GlobalAccounting`).
 /// - `quarantined_bytes`: bytes moved to quarantine by execution.
-/// - `observed_free_space_delta_bytes`: measured volume free-space delta after
+/// - `purged_bytes`: bytes permanently deleted by execution.
+/// - `observed_volume_delta_bytes`: measured volume free-space delta after
 ///   an operation (may be influenced by unrelated background activity).
 ///
 /// Additivity: only `allocated_bytes` with the same scope/volume is a
 /// physical total; `attributed_bytes` and per-module numbers must be deduped
 /// through file object identity before summing.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountingSummary {
+    #[serde(default)]
+    pub accounting_version: u32,
     pub logical_bytes: u64,
     pub attributed_bytes: u64,
     pub allocated_bytes: u64,
@@ -325,9 +339,11 @@ pub struct AccountingSummary {
     pub unknown_bytes: u64,
     pub eligible_bytes: u64,
     pub recommended_bytes: u64,
-    pub estimated_reclaimable_bytes: u64,
+    pub selected_bytes: u64,
+    pub estimated_physical_releasable_bytes: u64,
     pub quarantined_bytes: u64,
-    pub observed_free_space_delta_bytes: Option<i64>,
+    pub purged_bytes: u64,
+    pub observed_volume_delta_bytes: Option<i64>,
     pub confidence: String,
     pub files: u64,
     pub dirs: u64,
@@ -337,9 +353,48 @@ pub struct AccountingSummary {
     pub symlinks_bytes: u64,
 }
 
+impl Default for AccountingSummary {
+    fn default() -> Self {
+        Self {
+            accounting_version: ACCOUNTING_CONTRACT_VERSION,
+            logical_bytes: 0,
+            attributed_bytes: 0,
+            allocated_bytes: 0,
+            shared_bytes: 0,
+            unknown_bytes: 0,
+            eligible_bytes: 0,
+            recommended_bytes: 0,
+            selected_bytes: 0,
+            estimated_physical_releasable_bytes: 0,
+            quarantined_bytes: 0,
+            purged_bytes: 0,
+            observed_volume_delta_bytes: None,
+            confidence: String::new(),
+            files: 0,
+            dirs: 0,
+            symlinks: 0,
+            hardlinks_deduped: 0,
+            clone_aliases: 0,
+            symlinks_bytes: 0,
+        }
+    }
+}
+
 impl AccountingSummary {
+    /// Parse a persisted summary only when it carries the current contract
+    /// version. Old JSON without a version, or JSON written by another
+    /// version, returns `None` so callers recompute from the index tables.
+    pub fn from_json_checked(json: &str) -> Option<Self> {
+        let parsed = serde_json::from_str::<Self>(json).ok()?;
+        (parsed.accounting_version == ACCOUNTING_CONTRACT_VERSION).then_some(parsed)
+    }
+
     pub fn add_quarantined(&mut self, bytes: u64) {
         self.quarantined_bytes = self.quarantined_bytes.saturating_add(bytes);
+    }
+
+    pub fn add_purged(&mut self, bytes: u64) {
+        self.purged_bytes = self.purged_bytes.saturating_add(bytes);
     }
 
     pub fn set_business(
@@ -347,12 +402,16 @@ impl AccountingSummary {
         eligible_bytes: u64,
         recommended_bytes: u64,
     ) {
-        self.eligible_bytes = self.eligible_bytes.min(eligible_bytes);
-        self.recommended_bytes = self.recommended_bytes.min(recommended_bytes);
+        self.eligible_bytes = eligible_bytes;
+        self.recommended_bytes = recommended_bytes;
     }
 
-    pub fn observe_free_space_delta(&mut self, before: Option<u64>, after: Option<u64>) {
-        self.observed_free_space_delta_bytes = match (before, after) {
+    pub fn set_selected(&mut self, selected_bytes: u64) {
+        self.selected_bytes = selected_bytes;
+    }
+
+    pub fn observe_volume_delta(&mut self, before: Option<u64>, after: Option<u64>) {
+        self.observed_volume_delta_bytes = match (before, after) {
             (Some(b), Some(a)) => Some(a as i64 - b as i64),
             _ => None,
         };
@@ -600,6 +659,7 @@ impl UnifiedAccountingSink {
             AccountingConfidence::Observed
         };
         AccountingSummary {
+            accounting_version: ACCOUNTING_CONTRACT_VERSION,
             logical_bytes: logical,
             attributed_bytes: self.attributed_bytes,
             allocated_bytes: allocated,
@@ -607,9 +667,11 @@ impl UnifiedAccountingSink {
             unknown_bytes: unknown,
             eligible_bytes: 0,
             recommended_bytes: 0,
-            estimated_reclaimable_bytes: reclaimable,
+            selected_bytes: 0,
+            estimated_physical_releasable_bytes: reclaimable,
             quarantined_bytes: 0,
-            observed_free_space_delta_bytes: None,
+            purged_bytes: 0,
+            observed_volume_delta_bytes: None,
             confidence: confidence.as_str().to_string(),
             files,
             dirs: self.dirs,
@@ -772,7 +834,7 @@ mod tests {
             assert_eq!(summary.confidence, "observed");
             // Both distinct inodes and all clone refs are inside the scope, and
             // both hard links are inside, so the physical bytes are reclaimable.
-            assert_eq!(summary.estimated_reclaimable_bytes, summary.allocated_bytes);
+            assert_eq!(summary.estimated_physical_releasable_bytes, summary.allocated_bytes);
         } else {
             assert_eq!(summary.confidence, "observed");
         }
@@ -790,7 +852,7 @@ mod tests {
         let (summary, _) = walk_accounting(&dir, 2, None);
         assert_eq!(summary.files, 1);
         assert!(summary.shared_bytes > 0);
-        assert_eq!(summary.estimated_reclaimable_bytes, 0);
+        assert_eq!(summary.estimated_physical_releasable_bytes, 0);
     }
 
     #[test]
@@ -808,7 +870,7 @@ mod tests {
         sink.record(Path::new("/x"), &p);
         let s = sink.into_summary();
         assert!(s.unknown_bytes >= 4096);
-        assert_eq!(s.estimated_reclaimable_bytes, 0);
+        assert_eq!(s.estimated_physical_releasable_bytes, 0);
         assert_eq!(s.confidence, "estimated");
     }
 
@@ -846,5 +908,57 @@ mod tests {
         let link = root.join("link");
         symlink(&real, &link).unwrap();
         assert!(stat_file(&link).is_none());
+    }
+
+    #[test]
+    fn accounting_summary_contract_version_and_old_json_are_not_reinterpreted() {
+        let summary = AccountingSummary {
+            files: 2,
+            allocated_bytes: 4096,
+            estimated_physical_releasable_bytes: 4096,
+            confidence: "observed".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(summary.accounting_version, ACCOUNTING_CONTRACT_VERSION);
+        let json = serde_json::to_string(&summary).unwrap();
+        assert!(json.contains(r#""estimatedPhysicalReleasableBytes":4096"#));
+        assert!(!json.contains(r#""estimatedReclaimableBytes""#));
+        assert_eq!(
+            AccountingSummary::from_json_checked(&json)
+                .expect("current version parses")
+                .estimated_physical_releasable_bytes,
+            4096
+        );
+
+        // Old v1 JSON: no version, old physical field name, missing new fields.
+        let old = r#"{"logicalBytes":4096,"attributedBytes":4096,"allocatedBytes":4096,"sharedBytes":0,"unknownBytes":0,"eligibleBytes":0,"recommendedBytes":0,"estimatedReclaimableBytes":4096,"quarantinedBytes":0,"observedFreeSpaceDeltaBytes":null,"confidence":"observed","files":2,"dirs":0,"symlinks":0,"hardlinksDeduped":0,"cloneAliases":0}"#;
+        assert!(
+            AccountingSummary::from_json_checked(old).is_none(),
+            "old JSON must be invalidated, never read as the new physical field"
+        );
+        // Future/mixed version is also rejected.
+        let mut future = serde_json::to_value(&summary).unwrap();
+        future["accountingVersion"] = serde_json::json!(ACCOUNTING_CONTRACT_VERSION + 1);
+        assert!(AccountingSummary::from_json_checked(&future.to_string()).is_none());
+        // Corrupt/truncated JSON is rejected.
+        assert!(AccountingSummary::from_json_checked("{not json").is_none());
+        assert!(AccountingSummary::from_json_checked("").is_none());
+    }
+
+    #[test]
+    fn execution_layer_fields_are_distinct_from_physical_estimate() {
+        let mut s = AccountingSummary::default();
+        s.set_business(100, 50);
+        s.set_selected(40);
+        s.add_quarantined(30);
+        s.add_purged(10);
+        s.observe_volume_delta(Some(1_000), Some(1_040));
+        assert_eq!(s.eligible_bytes, 100);
+        assert_eq!(s.recommended_bytes, 50);
+        assert_eq!(s.selected_bytes, 40);
+        assert_eq!(s.quarantined_bytes, 30);
+        assert_eq!(s.purged_bytes, 10);
+        assert_eq!(s.observed_volume_delta_bytes, Some(40));
+        assert_eq!(s.estimated_physical_releasable_bytes, 0);
     }
 }

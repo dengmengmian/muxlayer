@@ -546,6 +546,7 @@ fn derive_views_inner(
                             mtime_ms: ns_to_ms(mtime),
                             mtime_nsec: ns_to_subsec(mtime),
                             ctime_ms: ns_to_ms(ctime),
+                            ctime_nsec: ns_to_subsec(ctime),
                             dev,
                             ino,
                             ino_hi,

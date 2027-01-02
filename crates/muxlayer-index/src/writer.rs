@@ -1642,7 +1642,7 @@ fn compute_hinted_accounting(
     summary.allocated_bytes = allocated;
     summary.shared_bytes = shared;
     summary.unknown_bytes = unknown;
-    summary.estimated_reclaimable_bytes = reclaimable;
+    summary.estimated_physical_releasable_bytes = reclaimable;
     summary.confidence = confidence.to_string();
     summary.files = object_count;
     summary.dirs = hints.dirs;
@@ -1914,7 +1914,7 @@ fn compute_accounting_for_scope_inner(
     summary.allocated_bytes = allocated;
     summary.shared_bytes = shared;
     summary.unknown_bytes = unknown;
-    summary.estimated_reclaimable_bytes = reclaimable;
+    summary.estimated_physical_releasable_bytes = reclaimable;
     summary.confidence = confidence.to_string();
     summary.files = object_count;
     summary.dirs = dirs;

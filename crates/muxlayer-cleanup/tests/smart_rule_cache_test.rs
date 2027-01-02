@@ -183,3 +183,92 @@ fn single_cache_change_reexecutes_only_the_related_rule() {
     );
     assert!(generic.logical_bytes >= 16384);
 }
+
+#[test]
+fn time_threshold_crossing_is_tracked_at_exact_timestamp_not_day_boundary() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let (_tmp, home, temp) = setup();
+    let scope = SmartScope::default();
+    let policy = ProtectionPolicy::new(&[], &[]);
+    // Choose a 'now' in the middle of a UTC day, not near midnight.
+    let now = 1_800_000_000_000i64; // 2027-01-15T08:00:00Z
+    let age_ms = 30 * 86_400_000i64;
+    let crossing = now + 1_500; // crosses 1.5s later, same day
+    let file = temp.join("aging.tmp");
+    fs::write(&file, vec![9u8; 4096]).unwrap();
+    let f = fs::OpenOptions::new().write(true).open(&file).unwrap();
+    f.set_modified(UNIX_EPOCH + Duration::from_millis((crossing - age_ms) as u64))
+        .unwrap();
+    drop(f);
+
+    let make_input = |now: i64| SmartInput {
+        home: &home,
+        temp_dir: &temp,
+        installed_apps: &[],
+        running: &[],
+        running_known: true,
+        policy: &policy,
+        now_ms: now,
+        temp_min_age_days: 30,
+        temp_dir_min_age_days: 30,
+        log_min_age_days: 7,
+        crash_min_age_days: 7,
+        scope: &scope,
+    };
+    let source = FsInventorySource;
+    let (first, cache) =
+        scan_smart_with_source_reuse(&make_input(now), &source, &|| false, &HashSet::new(), None);
+    assert!(
+        !first.items.iter().any(|i| i.rule_id == "smart.user_temp.files.v1"),
+        "file must not be eligible before its 30-day threshold"
+    );
+    let entry = cache
+        .entries
+        .get("smart.user_temp.files.v1")
+        .expect("temp files rule cached");
+    assert_eq!(
+        entry.expires_at_ms,
+        Some(crossing),
+        "next expiry must be the exact crossing timestamp"
+    );
+    assert!(crossing < (now.div_euclid(86_400_000) + 1) * 86_400_000, "crossing is in the same day");
+
+    // Before the crossing, the cached rule stays reusable and still has the
+    // same file excluded.
+    let all_reusable: HashSet<String> = SMART_RULE_IDS.iter().map(|s| s.to_string()).collect();
+    let (second, cache2) = scan_smart_with_source_reuse(
+        &make_input(crossing - 1),
+        &source,
+        &|| false,
+        &all_reusable,
+        Some(&cache),
+    );
+    assert!(!second
+        .items
+        .iter()
+        .any(|i| i.rule_id == "smart.user_temp.files.v1" && i.path == file.to_string_lossy()));
+    assert_eq!(
+        cache2
+            .entries
+            .get("smart.user_temp.files.v1")
+            .unwrap()
+            .expires_at_ms,
+        Some(crossing)
+    );
+
+    // Re-evaluate at/after the crossing: the same file becomes eligible.
+    let (third, _) = scan_smart_with_source_reuse(
+        &make_input(crossing),
+        &source,
+        &|| false,
+        &HashSet::new(),
+        Some(&cache2),
+    );
+    assert!(
+        third
+            .items
+            .iter()
+            .any(|i| i.rule_id == "smart.user_temp.files.v1" && i.path == file.to_string_lossy()),
+        "file must become eligible at the exact crossing timestamp"
+    );
+}

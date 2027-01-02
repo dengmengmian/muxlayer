@@ -266,3 +266,34 @@ fn old_algorithm_version_invalidates_cached_fingerprints() {
         Some(ContentFingerprint { .. })
     ));
 }
+
+#[test]
+fn sub_millisecond_ctime_change_invalidates_cached_fingerprint() {
+    let fx = setup();
+    let mut cache = DupFingerprintCache::default();
+    let first = scan(&fx, &mut cache);
+    assert_eq!(first.state, "completed");
+    assert!(first.fingerprint_stats.full_hash_reads >= 1);
+    // Perturb one cached entry by a single nanosecond within the same
+    // millisecond. Millisecond-precision ctime would have missed this.
+    let (key, old_ns) = cache
+        .entries
+        .iter()
+        .map(|(k, e)| (k.clone(), e.ctime_ns))
+        .next()
+        .unwrap();
+    cache.entries.get_mut(&key).unwrap().ctime_ns = old_ns.saturating_add(1);
+    let total_entries = cache.entries.len() as u64;
+    cache.dirty.clear();
+
+    let second = scan(&fx, &mut cache);
+    assert_eq!(second.state, "completed");
+    assert_eq!(
+        second.fingerprint_stats.full_hits,
+        total_entries - 1,
+        "only the nanosecond-mismatched object must re-hash"
+    );
+    assert!(second.fingerprint_stats.full_hash_reads >= 1);
+    // Re-recorded entry is back to the real nanosecond ctime.
+    assert_eq!(cache.entries.get(&key).unwrap().ctime_ns, old_ns);
+}

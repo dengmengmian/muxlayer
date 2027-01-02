@@ -104,6 +104,9 @@ export interface GlobalCandidateAccounting {
   recommendedBytes: number;
   selectedBytes: number;
   estimatedReclaimableBytes: number;
+  quarantinedBytes: number;
+  purgedBytes: number;
+  observedVolumeDeltaBytes: number | null;
   filesSelected: number;
   selectedCandidates: number;
   blockedCandidates: string[];
@@ -231,6 +234,7 @@ export interface UnifiedScanStatus {
 }
 
 export interface AccountingSummary {
+  accountingVersion: number;
   logicalBytes: number;
   attributedBytes: number;
   allocatedBytes: number;
@@ -238,9 +242,13 @@ export interface AccountingSummary {
   unknownBytes: number;
   eligibleBytes: number;
   recommendedBytes: number;
-  estimatedReclaimableBytes: number;
+  selectedBytes: number;
+  /** Physical-layer estimate if the whole scope were removed; never a cleanup
+   * recommendation and never shown as user-reclaimable space. */
+  estimatedPhysicalReleasableBytes: number;
   quarantinedBytes: number;
-  observedFreeSpaceDeltaBytes: number | null;
+  purgedBytes: number;
+  observedVolumeDeltaBytes: number | null;
   confidence: string;
   files: number;
   dirs: number;

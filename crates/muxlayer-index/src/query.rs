@@ -171,7 +171,10 @@ pub fn summary(conn: &Connection, scope: &str) -> Result<Option<AccountingSummar
         )
         .optional()?;
     if let Some(json) = json {
-        if let Ok(summary) = serde_json::from_str::<AccountingSummary>(&json) {
+        // Only trust cached accounting written under the current contract
+        // version; old/missing-version/corrupt JSON is recomputed from the
+        // index objects (rebuildable cache, never business data).
+        if let Some(summary) = AccountingSummary::from_json_checked(&json) {
             return Ok(Some(summary));
         }
     }

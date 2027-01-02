@@ -10,7 +10,7 @@ use crate::IndexError;
 /// Current index schema version. Only forward migrations are supported;
 /// opening a database created by a newer version is rejected instead of
 /// silently mutating it.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const TABLES: &[&str] = &[
     "index_meta",
@@ -451,6 +451,30 @@ CREATE INDEX IF NOT EXISTS idx_index_fp_revision
     ON index_content_fingerprints(observed_revision);
 "#;
 
+/// Schema v6: content fingerprints record ctime at nanosecond precision.
+/// The table is a disposable rebuildable cache; old rows (millisecond ctime
+/// and older algorithm version) are dropped and re-hashed on demand.
+const SCHEMA_V6_MIGRATION: &str = r#"
+DROP INDEX IF EXISTS idx_index_fp_revision;
+DROP TABLE IF EXISTS index_content_fingerprints;
+CREATE TABLE index_content_fingerprints (
+    object_key TEXT PRIMARY KEY,
+    dev INTEGER NOT NULL,
+    ino_hi INTEGER NOT NULL DEFAULT 0,
+    ino INTEGER NOT NULL,
+    logical_size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    ctime_ns INTEGER NOT NULL,
+    sample_hash TEXT,
+    full_hash TEXT,
+    algorithm_version INTEGER NOT NULL,
+    observed_revision INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE INDEX idx_index_fp_revision
+    ON index_content_fingerprints(observed_revision);
+"#;
+
 pub const RETIRED_INDEXES: &[&str] = &[
     "idx_index_dir_scope",
     "idx_index_dir_generation",
@@ -567,6 +591,10 @@ pub fn migrate(conn: &Connection) -> Result<i64, IndexError> {
     if version < 5 {
         conn.execute_batch(SCHEMA_V5_SQL)?;
         version = 5;
+    }
+    if version < 6 {
+        conn.execute_batch(SCHEMA_V6_MIGRATION)?;
+        version = 6;
     }
     if version >= 5 {
         // v5 databases created before the sparse link-count column existed get

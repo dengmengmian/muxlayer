@@ -129,7 +129,9 @@ impl CandidateAccounting {
             attributed_bytes: s.attributed_bytes,
             shared_bytes: s.shared_bytes,
             unknown_bytes: s.unknown_bytes,
-            estimated_reclaimable_bytes: s.estimated_reclaimable_bytes,
+            // A generic scope summary only carries a physical-level estimate;
+            // it cannot authorize a cleanup candidate's reclaimable bytes.
+            estimated_reclaimable_bytes: 0,
             files: s.files,
             confidence: s.confidence.clone(),
         }
@@ -217,6 +219,7 @@ pub struct GlobalAccounting {
     pub selected_bytes: u64,
     pub estimated_reclaimable_bytes: u64,
     pub quarantined_bytes: u64,
+    pub purged_bytes: u64,
     pub observed_volume_delta_bytes: Option<i64>,
     pub confidence: String,
     pub files_selected: u64,
@@ -238,6 +241,7 @@ impl Default for GlobalAccounting {
             selected_bytes: 0,
             estimated_reclaimable_bytes: 0,
             quarantined_bytes: 0,
+            purged_bytes: 0,
             observed_volume_delta_bytes: None,
             confidence: "observed".to_string(),
             files_selected: 0,

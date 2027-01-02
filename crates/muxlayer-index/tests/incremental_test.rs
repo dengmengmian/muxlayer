@@ -116,7 +116,7 @@ impl Harness {
         assert_eq!(sa.shared_bytes, sb.shared_bytes, "shared parity");
         assert_eq!(sa.unknown_bytes, sb.unknown_bytes, "unknown parity");
         assert_eq!(
-            sa.estimated_reclaimable_bytes, sb.estimated_reclaimable_bytes,
+            sa.estimated_physical_releasable_bytes, sb.estimated_physical_releasable_bytes,
             "reclaimable parity"
         );
         assert_eq!(sa.hardlinks_deduped, sb.hardlinks_deduped, "hardlink parity");

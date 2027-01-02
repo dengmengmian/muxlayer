@@ -725,11 +725,9 @@ impl<'a> IncrementalWriter<'a> {
                 |r| r.get(0),
             )
             .optional()?;
-        let prev_summary = prev_json
-            .as_deref()
-            .and_then(|json| {
-                serde_json::from_str::<muxlayer_cleanup::accounting::AccountingSummary>(json).ok()
-            });
+        let prev_summary = prev_json.as_deref().and_then(|json| {
+            muxlayer_cleanup::accounting::AccountingSummary::from_json_checked(json)
+        });
         let mut summary_json: Option<String> = None;
         let mut accounting_mode = "full_recompute";
         if unchanged {
@@ -891,7 +889,7 @@ impl<'a> IncrementalWriter<'a> {
         let logical = i128::from(prev.logical_bytes) + d_logical;
         let allocated = i128::from(prev.allocated_bytes) + d_alloc;
         let attributed = i128::from(prev.attributed_bytes) + d_alloc;
-        let reclaimable = i128::from(prev.estimated_reclaimable_bytes) + d_alloc;
+        let reclaimable = i128::from(prev.estimated_physical_releasable_bytes) + d_alloc;
         let dirs = i128::from(prev.dirs) + d_dirs;
         let symlinks = i128::from(prev.symlinks) + d_symlinks;
         if [
@@ -917,7 +915,7 @@ impl<'a> IncrementalWriter<'a> {
         next.logical_bytes = logical as u64;
         next.allocated_bytes = allocated as u64;
         next.attributed_bytes = attributed as u64;
-        next.estimated_reclaimable_bytes = reclaimable as u64;
+        next.estimated_physical_releasable_bytes = reclaimable as u64;
         next.dirs = dirs as u64;
         next.symlinks = symlinks as u64;
         if self.pending_errors > 0 {

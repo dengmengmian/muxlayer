@@ -1171,10 +1171,15 @@ fn merge_accounting(target: &mut AccountingSummary, other: &AccountingSummary) {
     target.unknown_bytes = target.unknown_bytes.saturating_add(other.unknown_bytes);
     target.eligible_bytes = target.eligible_bytes.saturating_add(other.eligible_bytes);
     target.recommended_bytes = target.recommended_bytes.saturating_add(other.recommended_bytes);
-    target.estimated_reclaimable_bytes = target
-        .estimated_reclaimable_bytes
-        .saturating_add(other.estimated_reclaimable_bytes);
+    target.selected_bytes = target.selected_bytes.saturating_add(other.selected_bytes);
+    target.estimated_physical_releasable_bytes = target
+        .estimated_physical_releasable_bytes
+        .saturating_add(other.estimated_physical_releasable_bytes);
     target.quarantined_bytes = target.quarantined_bytes.saturating_add(other.quarantined_bytes);
+    target.purged_bytes = target.purged_bytes.saturating_add(other.purged_bytes);
+    if target.accounting_version == 0 {
+        target.accounting_version = other.accounting_version;
+    }
     target.files = target.files.saturating_add(other.files);
     target.dirs = target.dirs.saturating_add(other.dirs);
     target.symlinks = target.symlinks.saturating_add(other.symlinks);
