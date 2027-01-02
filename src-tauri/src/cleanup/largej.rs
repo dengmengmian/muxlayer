@@ -555,6 +555,7 @@ pub fn create_large_plan(
                 regular: true,
             }),
             entry: None,
+            dev_candidate: None,
         });
     }
     let notes = vec![

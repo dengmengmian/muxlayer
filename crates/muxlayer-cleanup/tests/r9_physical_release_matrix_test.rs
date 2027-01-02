@@ -282,7 +282,7 @@ fn p05_p08_hardlink_reference_accounting() {
     let inside = scope_dir.join("inside.bin");
     fs::hard_link(&d, &inside).unwrap();
     let scoped = acct(&scope_dir);
-    assert_eq!(scoped.estimated_reclaimable_bytes, 0);
+    assert_eq!(scoped.estimated_physical_releasable_bytes, 0);
     let (target_in, _) = capture_target(&inside).unwrap();
     let moved_in = quarantine_move(&inside, &qroot, "p07", "p07", &target_in).unwrap();
     let p07 = purge_quarantined(&qroot, &PathBuf::from(&moved_in.quarantine_path), target_in.identity.dev, target_in.identity.ino, "file", &|| false).unwrap();
@@ -292,7 +292,7 @@ fn p05_p08_hardlink_reference_accounting() {
         "logical_bytes": scoped.logical_bytes,
         "allocated_bytes": scoped.allocated_bytes,
         "shared_bytes": scoped.shared_bytes,
-        "estimated_reclaimable_bytes": scoped.estimated_reclaimable_bytes,
+        "estimated_physical_releasable_bytes": scoped.estimated_physical_releasable_bytes,
         "purge_freed_bytes": p07.freed_bytes,
         "remaining_references": 1,
         "external_content_ok": true,
@@ -419,7 +419,7 @@ fn p12_p20_symlink_overlap_cross_scope_permission_identity_and_tree() {
         "logical_bytes": parent_acct.logical_bytes,
         "allocated_bytes": parent_acct.allocated_bytes,
         "selected_bytes": parent_acct.allocated_bytes,
-        "estimated_reclaimable_bytes": res.freed_bytes,
+        "estimated_physical_releasable_bytes": res.freed_bytes,
         "remaining_references": 0,
         "confidence": parent_acct.confidence,
     }));
@@ -437,8 +437,8 @@ fn p12_p20_symlink_overlap_cross_scope_permission_identity_and_tree() {
     let a1 = acct(&s1);
     let a2 = acct(&s2);
     let combined = acct(&root);
-    assert_eq!(a1.estimated_reclaimable_bytes, 0);
-    assert_eq!(a2.estimated_reclaimable_bytes, 0);
+    assert_eq!(a1.estimated_physical_releasable_bytes, 0);
+    assert_eq!(a2.estimated_physical_releasable_bytes, 0);
     assert!(combined.allocated_bytes < combined.attributed_bytes);
     emit("P18", json!({
         "scope1_allocated": a1.allocated_bytes,

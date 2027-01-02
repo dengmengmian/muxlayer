@@ -42,7 +42,10 @@ pub struct SmartScanCache {
     pub rule_cache: Arc<SmartRuleCache>,
     pub running_signature: String,
     pub installed_signature: String,
-    pub day_bucket: i64,
+    /// Earliest time-only crossing among cached rules; when the clock reaches
+    /// it, only the affected rules are re-evaluated (never future-midnight
+    /// day buckets that miss same-day threshold crossings).
+    pub next_expiry_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +116,25 @@ fn installed_signature(installed: &[muxlayer_cleanup::app::AppInfo]) -> String {
     parts.sort();
     let refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
     muxlayer_cleanup::util::fnv1a_hex(&refs)
+}
+
+/// Rule ids whose cached output has reached its time-only expiry timestamp.
+/// A missing entry has no expiry; a rule with `expires_at_ms == Some(now)` is
+/// intentionally re-evaluated on the next scan (collector could not prove the
+/// next crossing).
+fn expired_time_rules(cache: &SmartRuleCache, now_ms: i64) -> Vec<&'static str> {
+    SMART_RULE_IDS
+        .iter()
+        .copied()
+        .filter(|rule| {
+            cache
+                .entries
+                .get(*rule)
+                .and_then(|entry| entry.expires_at_ms)
+                .map(|ts| now_ms >= ts)
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 /// Open a fixed-snapshot index source for the coordinator's resolved scope.
@@ -199,7 +221,7 @@ pub fn start_smart_scan_scoped(
         .map(|v| v.loaded)
         .unwrap_or(false);
     if !apps_loaded {
-        let _ = super::apps_api::refresh_apps(manager);
+        let _ = super::apps_api::refresh_apps_for_scan(manager);
     }
     let generation = shared.generation();
     let protection_revision = super::unified::current_protection_revision(shared)?;
@@ -243,7 +265,7 @@ pub fn start_smart_scan_scoped(
             muxlayer_cleanup::access::with_consumer(
                 muxlayer_cleanup::access::ScanConsumer::Application,
                 || {
-                    if let Err(e) = super::apps_api::refresh_apps(&manager_clone) {
+                    if let Err(e) = super::apps_api::refresh_apps_for_scan(&manager_clone) {
                         eprintln!("[cleanup] smart scan app refresh failed: {}", e.message);
                     }
                 },
@@ -321,7 +343,6 @@ pub fn start_smart_scan_scoped(
         };
         let source_version = source.inventory_version();
         let now_ms = muxlayer_cleanup::util::now_ms();
-        let day_bucket = now_ms.div_euclid(86_400_000);
         let running_sig = running_signature(running_known, &running);
         let installed_sig = installed_signature(&installed);
         // Rule-level incremental dependency decision (A3.2): reuse only rules
@@ -406,15 +427,11 @@ pub fn start_smart_scan_scoped(
                         affected.insert(rule.to_string());
                     }
                 }
-                if prev.day_bucket != day_bucket {
-                    for rule in [
-                        "smart.app_logs.v1",
-                        "smart.crash_reports.v1",
-                        "smart.user_temp.files.v1",
-                        "smart.user_temp.dirs.v1",
-                    ] {
-                        affected.insert(rule.to_string());
-                    }
+                // Rule-level time invalidation: each cached rule carries the
+                // earliest future threshold crossing observed by its collector.
+                // Only rules whose crossing time has been reached re-execute.
+                for rule in expired_time_rules(&prev.rule_cache, now_ms) {
+                    affected.insert(rule.to_string());
                 }
                 for rule in SMART_RULE_IDS {
                     if !affected.contains(*rule) {
@@ -490,6 +507,11 @@ pub fn start_smart_scan_scoped(
                             .finish("cancelled", "cancelled", Some("扫描已取消".to_string()));
                     }
                 } else {
+                    let next_expiry_ms = rule_cache
+                        .entries
+                        .values()
+                        .filter_map(|e| e.expires_at_ms)
+                        .min();
                     if let Ok(mut r) = cache.slot.result.lock() {
                         *r = Some(SmartScanCache {
                             scan: scan.clone(),
@@ -500,7 +522,7 @@ pub fn start_smart_scan_scoped(
                             rule_cache: Arc::new(rule_cache),
                             running_signature: running_sig.clone(),
                             installed_signature: installed_sig.clone(),
-                            day_bucket,
+                            next_expiry_ms,
                         });
                     }
                     if let Ok(mut g) = cache.generation.lock() {
@@ -816,6 +838,7 @@ pub fn create_smart_plan(
             copy_identity: None,
             scan_identity: item.scan_identity,
             entry: None,
+            dev_candidate: None,
         });
     }
     let notes = vec![
@@ -839,4 +862,48 @@ pub fn smart_scope_save(shared: &CleanupShared, scope: &SmartScope) -> Result<()
     shared.with_conn(|c| super::store::save_settings(c, &settings))?;
     shared.bump_generation();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use muxlayer_cleanup::rules::SmartRuleCacheEntry;
+
+    #[test]
+    fn expired_time_rules_trigger_at_exact_timestamp_only_for_that_rule() {
+        let mut cache = SmartRuleCache::default();
+        cache.entries.insert(
+            "smart.user_temp.files.v1".to_string(),
+            SmartRuleCacheEntry {
+                items: Vec::new(),
+                warnings: Vec::new(),
+                expires_at_ms: Some(1_000),
+            },
+        );
+        cache.entries.insert(
+            "smart.crash_reports.v1".to_string(),
+            SmartRuleCacheEntry {
+                items: Vec::new(),
+                warnings: Vec::new(),
+                expires_at_ms: Some(2_000),
+            },
+        );
+        cache.entries.insert(
+            "smart.cache_generic.v1".to_string(),
+            SmartRuleCacheEntry {
+                items: Vec::new(),
+                warnings: Vec::new(),
+                expires_at_ms: None,
+            },
+        );
+        assert!(expired_time_rules(&cache, 999).is_empty());
+        assert_eq!(
+            expired_time_rules(&cache, 1_000),
+            vec!["smart.user_temp.files.v1"]
+        );
+        assert_eq!(
+            expired_time_rules(&cache, 5_000),
+            vec!["smart.crash_reports.v1", "smart.user_temp.files.v1"]
+        );
+    }
 }

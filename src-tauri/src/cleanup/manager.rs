@@ -18,7 +18,9 @@ use muxlayer_cleanup::ecosystem::{
 };
 use muxlayer_cleanup::execute::{execute_plan, ExecEvent, ExecuteOptions};
 use muxlayer_cleanup::fs_safety::normalize_absolute;
-use muxlayer_cleanup::plan::{create_plan, CreatePlanInput, PlanStore};
+use muxlayer_cleanup::plan::{
+    create_plan, revalidate_candidate, CreatePlanInput, MetadataCache, PlanStore, RevalidateOptions,
+};
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
 use muxlayer_cleanup::inventory_source::InventorySource;
@@ -29,8 +31,9 @@ use muxlayer_index::db::IndexDb;
 use muxlayer_index::incremental::ChangeSet;
 use muxlayer_index::inventory_source::IndexInventorySource;
 use muxlayer_cleanup::types::{
-    AssetView, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState,
-    PlanView, Project, ProtectionRule, ScanProgress, ScanSnapshot, ScanState,
+    AssetView, Candidate as DevCandidate, ExecProgress, ExecReport, ExecTotals, ItemOutcome,
+    OutcomeStatus, Plan, PlanState, PlanView, Project, ProtectionRule, ScanProgress, ScanSnapshot,
+    ScanState,
 };
 use muxlayer_cleanup::worktree_remove::MANAGED_QUERY_SENTINEL;
 
@@ -2388,6 +2391,57 @@ impl CleanupManager {
             st.plans.insert(plan);
         }
         Ok(view)
+    }
+
+    /// Revalidate one developer candidate with the same live Cargo-lock,
+    /// toolchain, git-tracked and authorization checks used by the developer
+    /// plan pipeline. Called when a global cleanup plan is created and again
+    /// immediately before quarantining that item.
+    pub fn validate_global_dev_candidate(
+        &self,
+        candidate: &DevCandidate,
+    ) -> Result<(), (String, String)> {
+        let (settings, rules) = self
+            .load_settings_and_rules()
+            .map_err(|e| (e.code, e.message))?;
+        let policy = self.build_policy(&rules);
+        let authorized_roots = {
+            let st = self.lock().map_err(|e| (e.code.clone(), e.message.clone()))?;
+            let from_snapshot = st
+                .current
+                .as_ref()
+                .map(|c| c.snapshot.authorized_roots.clone())
+                .unwrap_or_default();
+            if from_snapshot.is_empty() {
+                Self::authorized_roots(&settings.dev_roots)
+            } else {
+                from_snapshot
+            }
+        };
+        if authorized_roots.is_empty() {
+            return Err((
+                "PATH_NOT_ALLOWED".to_string(),
+                "授权开发目录为空".to_string(),
+            ));
+        }
+        let live_cargo_version = muxlayer_cleanup::rustmod::cargo_version().unwrap_or_default();
+        let live_cargo_verified =
+            muxlayer_cleanup::rustmod::is_verified_cargo_version(&live_cargo_version);
+        let raw_env = self.raw_env();
+        let live_global_env = resolve_global_cache_env(&raw_env, &|| false);
+        let allowed_global_trees = allowlisted_global_tree_paths(&live_global_env);
+        let opts = RevalidateOptions {
+            policy: &policy,
+            authorized_roots: &authorized_roots,
+            cargo_verified: live_cargo_verified,
+            live_cargo_version: &live_cargo_version,
+            allowed_global_trees: &allowed_global_trees,
+            live_global_env: Some(&live_global_env),
+            cancel: None,
+        };
+        let mut cache: MetadataCache = HashMap::new();
+        revalidate_candidate(candidate, &opts, &mut cache)
+            .map_err(|r| (r.code.to_string(), r.reason))
     }
 
     pub fn begin_execute(

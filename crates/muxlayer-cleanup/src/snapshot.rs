@@ -268,6 +268,10 @@ pub struct SnapFile {
     pub mtime_ms: i64,
     pub mtime_nsec: i64,
     pub ctime_ms: i64,
+    /// Sub-second component of ctime (nanoseconds). 0 for legacy records
+    /// written before the field existed; combined as ms*1e6+nsec.
+    #[serde(default)]
+    pub ctime_nsec: i64,
     pub dev: u64,
     pub ino: u64,
     /// High 64 bits of the 128-bit file object identity (Windows).
@@ -635,6 +639,7 @@ impl SnapshotBuilder {
             mtime_ms: meta_mtime_ms(meta),
             mtime_nsec: meta.mtime_nsec(),
             ctime_ms: meta.ctime_ms(),
+            ctime_nsec: meta.ctime_ns().rem_euclid(1_000_000_000),
             dev: meta.dev(),
             ino: meta.ino(),
             ino_hi: 0,
@@ -1061,6 +1066,7 @@ fn plan_walk_new_dir(
                     mtime_ms: meta_mtime_ms(&m),
                     mtime_nsec: m.mtime_nsec(),
                     ctime_ms: m.ctime_ms(),
+                    ctime_nsec: m.ctime_ns().rem_euclid(1_000_000_000),
                     dev: m.dev(),
                     ino: m.ino(),
                     ino_hi: 0,
@@ -1095,6 +1101,7 @@ fn updated_record(cur: &SnapFile, m: &fs::Metadata, dataless: bool) -> SnapFile 
         mtime_ms: meta_mtime_ms(m),
         mtime_nsec: m.mtime_nsec(),
         ctime_ms: m.ctime_ms(),
+        ctime_nsec: m.ctime_ns().rem_euclid(1_000_000_000),
         dev: m.dev(),
         ino: m.ino(),
         ino_hi: cur.ino_hi,
@@ -1302,6 +1309,8 @@ pub fn plan_incremental_refresh(
                                 || cur.mtime_ms / 1000 != m.mtime()
                                 || cur.ino != m.ino()
                                 || cur.ctime_ms != m.ctime_ms()
+                                || cur.ctime_nsec != m.ctime_ns().rem_euclid(1_000_000_000)
+                                || cur.ctime_nsec != m.ctime_ns().rem_euclid(1_000_000_000)
                                 || dataless != was_dataless
                             {
                                 plan.file_updates
@@ -1341,6 +1350,7 @@ pub fn plan_incremental_refresh(
                                 mtime_ms: meta_mtime_ms(meta),
                                 mtime_nsec: meta.mtime_nsec(),
                                 ctime_ms: meta.ctime_ms(),
+                                ctime_nsec: meta.ctime_ns().rem_euclid(1_000_000_000),
                                 dev: meta.dev(),
                                 ino: meta.ino(),
                                 ino_hi: 0,

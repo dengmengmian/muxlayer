@@ -361,6 +361,13 @@ pub struct SmartScan {
 pub struct SmartRuleCacheEntry {
     pub items: Vec<SmartItem>,
     pub warnings: Vec<String>,
+    /// Earliest absolute time at which this rule's result could change purely
+    /// by the passage of time (a currently excluded entry crossing its age
+    /// threshold). `None` = no time dependency observed; `Some(now)` means the
+    /// collector could not prove the next crossing (bounded/truncated input)
+    /// and the rule must be re-evaluated on the next scan.
+    #[serde(default)]
+    pub expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -544,6 +551,27 @@ pub struct SmartInput<'a> {
 
 fn path_display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+/// Track the earliest future timestamp at which an excluded entry becomes
+/// eligible under an age threshold. Only crossings strictly in the future are
+/// relevant; an entry with unknown (0) mtime is already treated as old by the
+/// collectors, so it never needs a future crossing.
+fn track_next_crossing(current: Option<i64>, mtime_ms: i64, age_days: u32, now_ms: i64) -> Option<i64> {
+    if mtime_ms <= 0 {
+        return current;
+    }
+    let threshold = mtime_ms.saturating_add(i64::from(age_days).saturating_mul(DAY_MS));
+    if threshold <= now_ms {
+        return current;
+    }
+    Some(current.map(|c| c.min(threshold)).unwrap_or(threshold))
+}
+
+/// Conservative marker: the collector could not enumerate all time-dependent
+/// inputs (bounded output), so the rule must be re-evaluated next scan.
+fn expire_immediately(now_ms: i64) -> Option<i64> {
+    Some(now_ms)
 }
 
 fn make_item_with_facts(
@@ -825,18 +853,20 @@ fn collect_app_logs(
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     _cancel: &dyn Fn() -> bool,
-) {
+) -> Option<i64> {
     let logs_root = input.home.join("Library/Logs");
     let entries = match source.list_dir(&logs_root) {
         Ok(e) => e,
         Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
             warnings.push("应用日志目录不在已索引范围或不可访问，已跳过".to_string());
-            return;
+            return None;
         }
-        Err(_) => return,
+        Err(_) => return None,
     };
     let cutoff = input.now_ms - i64::from(input.log_min_age_days) * DAY_MS;
     let mut added = 0usize;
+    let mut next_expiry: Option<i64> = None;
+    let mut truncated = false;
     for dir_entry in entries {
         if dir_entry.is_symlink() || !dir_entry.is_dir() {
             continue;
@@ -863,6 +893,25 @@ fn collect_app_logs(
         let files = source
             .files_below(&dir, 3, 800)
             .unwrap_or_default();
+        if files.len() >= 800 {
+            truncated = true;
+        }
+        // Compute the earliest future age crossing over every listed file,
+        // independent of the 800-item output cap below.
+        for entry in &files {
+            if !entry.is_file() {
+                continue;
+            }
+            let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
+            if mtime > cutoff {
+                next_expiry = track_next_crossing(
+                    next_expiry,
+                    mtime,
+                    input.log_min_age_days,
+                    input.now_ms,
+                );
+            }
+        }
         for entry in files {
             if added >= 800 {
                 break;
@@ -912,6 +961,10 @@ fn collect_app_logs(
         }
     }
     let _ = warnings;
+    if truncated {
+        return expire_immediately(input.now_ms);
+    }
+    next_expiry
 }
 
 fn collect_crash_reports(
@@ -919,12 +972,13 @@ fn collect_crash_reports(
     source: &dyn InventorySource,
     items: &mut Vec<SmartItem>,
     _cancel: &dyn Fn() -> bool,
-) {
+) -> Option<i64> {
     let dir = input.home.join("Library/Logs/DiagnosticReports");
     let Ok(entries) = source.list_dir(&dir) else {
-        return;
+        return None;
     };
     let cutoff = input.now_ms - i64::from(input.crash_min_age_days) * DAY_MS;
+    let mut next_expiry: Option<i64> = None;
     for entry in entries {
         if entry.is_symlink() || !entry.is_file() {
             continue;
@@ -937,7 +991,14 @@ fn collect_crash_reports(
         if !matches!(ext.as_str(), "ips" | "crash" | "diag" | "spin" | "hang") {
             continue;
         }
-        if entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0) > cutoff {
+        let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
+        if mtime > cutoff {
+            next_expiry = track_next_crossing(
+                next_expiry,
+                mtime,
+                input.crash_min_age_days,
+                input.now_ms,
+            );
             continue;
         }
         let mut item = make_item_with_facts(
@@ -960,6 +1021,7 @@ fn collect_crash_reports(
         apply_policy_and_block(&mut item, input.policy);
         items.push(item);
     }
+    next_expiry
 }
 
 fn shared_temp_guard(input: &SmartInput<'_>) -> bool {
@@ -980,21 +1042,23 @@ fn collect_temp(
     cancel: &dyn Fn() -> bool,
     skip_files: bool,
     skip_dirs: bool,
-) {
+) -> (Option<i64>, Option<i64>) {
     if shared_temp_guard(input) {
         warnings.push("跳过共享临时目录 /tmp 或无效的临时目录范围".to_string());
-        return;
+        return (None, None);
     }
     let entries = match source.list_dir(input.temp_dir) {
         Ok(e) => e,
         Err(e) if e.contains("out_of_scope") || e.contains("not_in_inventory") || e.contains("not_found") => {
             warnings.push("临时目录不在已索引范围或不可访问，已跳过（未执行独立遍历）".to_string());
-            return;
+            return (None, None);
         }
-        Err(_) => return,
+        Err(_) => return (None, None),
     };
     let file_cutoff = input.now_ms - i64::from(input.temp_min_age_days) * DAY_MS;
     let dir_cutoff = input.now_ms - i64::from(input.temp_dir_min_age_days) * DAY_MS;
+    let mut file_expiry: Option<i64> = None;
+    let mut dir_expiry: Option<i64> = None;
     for entry in entries {
         if entry.is_symlink() {
             continue; // never follow or delete symlinks in temp
@@ -1002,6 +1066,14 @@ fn collect_temp(
         let path = entry.path.clone();
         let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
         if entry.is_file() {
+            if mtime > file_cutoff {
+                file_expiry = track_next_crossing(
+                    file_expiry,
+                    mtime,
+                    input.temp_min_age_days,
+                    input.now_ms,
+                );
+            }
             if skip_files || mtime > file_cutoff {
                 continue;
             }
@@ -1028,6 +1100,14 @@ fn collect_temp(
             }
             items.push(item);
         } else if entry.is_dir() {
+            if mtime > dir_cutoff {
+                dir_expiry = track_next_crossing(
+                    dir_expiry,
+                    mtime,
+                    input.temp_dir_min_age_days,
+                    input.now_ms,
+                );
+            }
             if skip_dirs || mtime > dir_cutoff {
                 continue;
             }
@@ -1036,6 +1116,14 @@ fn collect_temp(
                 continue;
             }
             if ps.mtime_ms.map(|m| m > dir_cutoff).unwrap_or(true) {
+                if let Some(m) = ps.mtime_ms {
+                    dir_expiry = track_next_crossing(
+                        dir_expiry,
+                        m,
+                        input.temp_dir_min_age_days,
+                        input.now_ms,
+                    );
+                }
                 continue; // content modified recently -> not expired
             }
             if ps.files == 0 {
@@ -1063,6 +1151,7 @@ fn collect_temp(
         }
     }
     let _ = cancel;
+    (file_expiry, dir_expiry)
 }
 
 struct BrowserVendor {
@@ -1392,6 +1481,7 @@ pub fn scan_smart_with_source_reuse(
                     SmartRuleCacheEntry {
                         items: Vec::new(),
                         warnings: Vec::new(),
+                        expires_at_ms: None,
                     },
                 );
             } else if let Some(entry) = reuse_entry($id) {
@@ -1402,29 +1492,32 @@ pub fn scan_smart_with_source_reuse(
             } else if !cancel() {
                 let start = items.len();
                 let mut w: Vec<String> = Vec::new();
-                $collector(&mut items, &mut w);
+                let expires_at_ms: Option<i64> = $collector(&mut items, &mut w);
                 warnings.extend(w.iter().cloned());
                 cache.entries.insert(
                     $id.to_string(),
                     SmartRuleCacheEntry {
                         items: items[start..].to_vec(),
                         warnings: w,
+                        expires_at_ms,
                     },
                 );
                 evaluated.push($id.to_string());
             }
         }};
     }
-    single_rule!("smart.app_cache.v1", input.scope.app_cache, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| {
-        collect_app_caches(input, source, itms, w, cancel)
+    single_rule!("smart.app_cache.v1", input.scope.app_cache, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| -> Option<i64> {
+        collect_app_caches(input, source, itms, w, cancel);
+        None
     });
-    single_rule!("smart.cache_generic.v1", input.scope.cache_generic, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
-        collect_generic_caches(input, source, itms, cancel)
+    single_rule!("smart.cache_generic.v1", input.scope.cache_generic, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| -> Option<i64> {
+        collect_generic_caches(input, source, itms, cancel);
+        None
     });
-    single_rule!("smart.app_logs.v1", input.scope.logs, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| {
+    single_rule!("smart.app_logs.v1", input.scope.logs, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| -> Option<i64> {
         collect_app_logs(input, source, itms, w, cancel)
     });
-    single_rule!("smart.crash_reports.v1", input.scope.crash_reports, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
+    single_rule!("smart.crash_reports.v1", input.scope.crash_reports, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| -> Option<i64> {
         collect_crash_reports(input, source, itms, cancel)
     });
 
@@ -1449,7 +1542,7 @@ pub fn scan_smart_with_source_reuse(
         if input.scope.temp && (files_cached.is_none() || dirs_cached.is_none()) && !cancel() {
             let start = items.len();
             let mut w: Vec<String> = Vec::new();
-            collect_temp(
+            let (file_expiry, dir_expiry) = collect_temp(
                 input,
                 source,
                 &mut items,
@@ -1474,6 +1567,7 @@ pub fn scan_smart_with_source_reuse(
                     SmartRuleCacheEntry {
                         items: file_items,
                         warnings: if dirs_cached.is_none() { w.clone() } else { Vec::new() },
+                        expires_at_ms: file_expiry,
                     },
                 );
                 evaluated.push(files_id.to_string());
@@ -1484,6 +1578,7 @@ pub fn scan_smart_with_source_reuse(
                     SmartRuleCacheEntry {
                         items: dir_items,
                         warnings: if files_cached.is_none() { w } else { Vec::new() },
+                        expires_at_ms: dir_expiry,
                     },
                 );
                 evaluated.push(dirs_id.to_string());
@@ -1530,6 +1625,7 @@ pub fn scan_smart_with_source_reuse(
                     SmartRuleCacheEntry {
                         items: vendor_items,
                         warnings: w.clone(),
+                        expires_at_ms: None,
                     },
                 );
                 evaluated.push(vendor.rule_id.to_string());
@@ -1538,11 +1634,13 @@ pub fn scan_smart_with_source_reuse(
         let _ = cached_entries;
     }
 
-    single_rule!("smart.installers.v1", input.scope.installers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
-        collect_installers(input, source, itms, cancel)
+    single_rule!("smart.installers.v1", input.scope.installers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| -> Option<i64> {
+        collect_installers(input, source, itms, cancel);
+        None
     });
-    single_rule!("smart.leftovers.v1", input.scope.leftovers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
-        collect_leftovers(input, source, itms, cancel)
+    single_rule!("smart.leftovers.v1", input.scope.leftovers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| -> Option<i64> {
+        collect_leftovers(input, source, itms, cancel);
+        None
     });
     if cancel() {
         warnings.push("已取消".to_string());

@@ -14,6 +14,9 @@ mod imp {
         fn mtime(&self) -> i64;
         fn mtime_nsec(&self) -> i64;
         fn ctime_ms(&self) -> i64;
+        /// Full nanosecond ctime (Unix). On non-Unix this is the best
+        /// available millisecond value scaled, never finer than the source.
+        fn ctime_ns(&self) -> i64;
         fn flags(&self) -> u32;
         fn is_dataless(&self) -> bool {
             self.flags() & 0x4000_0000 != 0
@@ -44,6 +47,11 @@ mod imp {
                 .saturating_mul(1000)
                 .saturating_add(MetadataExt::ctime_nsec(self) / 1_000_000)
         }
+        fn ctime_ns(&self) -> i64 {
+            MetadataExt::ctime(self)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(MetadataExt::ctime_nsec(self))
+        }
         fn flags(&self) -> u32 {
             #[cfg(target_os = "macos")]
             {
@@ -70,6 +78,9 @@ mod imp {
         fn mtime(&self) -> i64;
         fn mtime_nsec(&self) -> i64;
         fn ctime_ms(&self) -> i64;
+        /// Full nanosecond ctime (Unix). On non-Unix this is the best
+        /// available millisecond value scaled, never finer than the source.
+        fn ctime_ns(&self) -> i64;
         fn flags(&self) -> u32;
         fn is_dataless(&self) -> bool {
             false
@@ -111,6 +122,11 @@ mod imp {
         }
         fn ctime_ms(&self) -> i64 {
             self.mtime().saturating_mul(1000)
+        }
+        fn ctime_ns(&self) -> i64 {
+            self.mtime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(self.mtime_nsec())
         }
         fn flags(&self) -> u32 {
             0

@@ -104,6 +104,9 @@ const CleanupDupesPage = lazy(() =>
 const CleanupQuarantinePage = lazy(() =>
   import("@/pages/cleanup").then((m) => ({ default: m.QuarantinePage }))
 );
+const CleanupGlobalPage = lazy(() =>
+  import("@/pages/cleanup").then((m) => ({ default: m.GlobalCandidatesPage }))
+);
 const SettingsHome = lazy(() =>
   import("@/pages/SettingsHome").then((m) => ({ default: m.SettingsHome }))
 );
@@ -185,6 +188,7 @@ export const appRoutes: RouteObject[] = [
             children: [
               { index: true, element: <CleanupOverviewPage /> },
               { path: "smart", element: <CleanupSmartPage /> },
+              { path: "global", element: <CleanupGlobalPage /> },
               { path: "dev", element: <CleanupDevPage /> },
               { path: "dev/rust", element: <CleanupRustPage /> },
               { path: "dev/worktrees", element: <CleanupWorktreesPage /> },

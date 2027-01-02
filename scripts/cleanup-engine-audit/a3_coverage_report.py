@@ -58,11 +58,18 @@ CATEGORIES = [
 CN_APP_HINTS = ("com.tencent", "com.tencent.xin", "qq", "wechat", "dingtalk", "feishu", "lark", "wps", "baidu", "alipay", "taobao", "jd.", "netease", "bilibili", "douyin", "qqmusic")
 AI_HINTS = ("huggingface", ".ollama", "lm-studio", "lmstudio", "whisper", "torch", "transformers", "openai", "claude", "codex", "cursor", "modelscope")
 
-def classify(rel_parts, parent_cat, marker_eco):
+def classify(abs_parts, parent_cat, marker_eco):
     """Return (category_key, explanation). Specific component rules win over
     inherited project ecosystem for descendants; marker projects set
-    ecosystem for their subtree."""
-    low = [p.lower() for p in rel_parts]
+    ecosystem for their subtree.
+
+    `abs_parts` MUST be the absolute path split on "/" (including the leading
+    empty component so `joined` starts with "/"). Classification must not
+    depend on the scan root: the same file scanned from `/`, `$HOME` or a
+    project subdirectory gets the same absolute-path evidence. When an
+    ancestor marker is outside the scanned root, the caller conservatively
+    degrades to no marker ecosystem instead of guessing."""
+    low = [p.lower() for p in abs_parts]
     joined = "/".join(low)
     # Marker project at this exact directory.
     if marker_eco:
@@ -168,15 +175,13 @@ def main():
         if did == root_dir_id or pid == 0 or pid not in paths:
             paths[did] = root if did == root_dir_id else d["name"]
             parent_cat = "root"
-            rel_parts = []
         else:
             parent_path = paths[pid].rstrip("/")
             paths[did] = parent_path + "/" + d["name"]
             parent_cat = cats.get(pid, "unclassified")
-            rel = paths[did]
-            rel = rel[len(root):].lstrip("/") if paths[did].startswith(root) else paths[did]
-            rel_parts = rel.split("/") if rel else []
-        cat = classify(rel_parts, parent_cat, marker_eco.get(did))
+        # Use the absolute path components (not path relative to the scan
+        # root) so category decisions are invariant across scan roots.
+        cat = classify(paths[did].split("/"), parent_cat, marker_eco.get(did))
         # root itself is not unclassified noise
         if did == root_dir_id:
             cat = "root"

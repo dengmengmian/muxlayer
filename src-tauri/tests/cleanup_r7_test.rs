@@ -242,6 +242,7 @@ fn create_file_plan_rejects_lossy_special_path_and_missing_protection_schema() {
         sha256: None,
         scan_identity: None, copy_identity: None,
         entry: None,
+        dev_candidate: None,
     };
     let lossy = work.join("bad\u{FFFD}.bin").to_string_lossy().into_owned();
     fs::write(&lossy, b"x").unwrap();

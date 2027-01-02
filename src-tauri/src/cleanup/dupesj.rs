@@ -656,6 +656,7 @@ pub fn create_dupes_plan(
                     regular: copy.identity.regular,
                 }),
                 entry: None,
+                dev_candidate: None,
             });
         }
     }

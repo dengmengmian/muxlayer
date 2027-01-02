@@ -77,6 +77,10 @@ pub struct FilePlanItem {
     pub app_must_be_stopped: bool,
     #[serde(default)]
     pub allow_system_paths: bool,
+    /// Developer artifact snapshot revalidated (Cargo locks, git state,
+    /// toolchain) immediately before quarantine; backend-only.
+    #[serde(skip)]
+    pub dev_candidate: Option<muxlayer_cleanup::types::Candidate>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -270,6 +274,9 @@ pub struct FilePlanItemSpec {
     pub copy_identity: Option<FileIdentity>,
     pub scan_identity: Option<ScanIdentity>,
     pub entry: Option<QuarantineEntry>,
+    /// Present when the plan item comes from the global developer candidate
+    /// registry and must pass the developer revalidation before execution.
+    pub dev_candidate: Option<muxlayer_cleanup::types::Candidate>,
 }
 
 fn now_ms() -> i64 {
@@ -503,6 +510,7 @@ pub fn create_file_plan(
                     app_path: spec.app_path,
                     app_must_be_stopped: spec.app_must_be_stopped,
                     allow_system_paths: spec.allow_system_paths,
+                    dev_candidate: spec.dev_candidate,
                 });
             }
             "purge" => {
@@ -554,6 +562,7 @@ pub fn create_file_plan(
                     app_path: None,
                     app_must_be_stopped: false,
                     allow_system_paths: true,
+                    dev_candidate: None,
                 });
             }
             _ => unreachable!(),
@@ -782,6 +791,7 @@ pub fn begin_file_plan_execute(
     let (plan, guard, cancel, started_ms) =
         prepare_file_plan_execution(&shared, plan_id, confirm_token)?;
     let manager_clone = manager.clone();
+    let dev_manager = manager.clone();
     let shared_run = shared.clone();
     let plan_for_run = plan.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -794,6 +804,7 @@ pub fn begin_file_plan_execute(
             move || {
                 manager_clone.mark_dev_stale();
             },
+            move |cand| dev_manager.validate_global_dev_candidate(cand),
         );
     });
     Ok(true)
@@ -806,6 +817,7 @@ fn run_file_plan(
     guard: OpGuard,
     started_ms: i64,
     on_finish: impl FnOnce(),
+    dev_revalidate: impl Fn(&muxlayer_cleanup::types::Candidate) -> Result<(), (String, String)>,
 ) {
     let cancel_fn = || cancel.load(Ordering::SeqCst);
     let before_avail = volume_available_bytes(&shared.quarantine_root);
@@ -974,6 +986,25 @@ fn run_file_plan(
                     None,
                 ));
                 continue;
+            }
+        }
+        // --- developer artifact revalidation (global candidate path) ---
+        if item.mode != "purge" {
+            if let Some(dev) = item.dev_candidate.as_ref() {
+                if let Err((code, reason)) = dev_revalidate(dev) {
+                    outcomes.push(item_outcome(
+                        seq,
+                        item,
+                        "skipped",
+                        0,
+                        0,
+                        0,
+                        Some(&code),
+                        Some(&reason),
+                        None,
+                    ));
+                    continue;
+                }
             }
         }
         // --- running application guard (app uninstall / associated data) ---
@@ -2322,6 +2353,7 @@ pub fn create_purge_plan(
             copy_identity: None,
             scan_identity: None,
             entry: Some(e),
+            dev_candidate: None,
         })
         .collect();
     create_file_plan(
@@ -2510,6 +2542,7 @@ mod closure_fault_tests {
             copy_identity: None,
             scan_identity,
             entry: None,
+            dev_candidate: None,
         }
     }
 
@@ -2550,7 +2583,7 @@ mod closure_fault_tests {
         }
         let plan_id = plan.id.clone();
         let started_ms = now_ms();
-        run_file_plan(shared, plan, cancel, guard, started_ms, || {});
+        run_file_plan(shared, plan, cancel, guard, started_ms, || {}, |_| Ok(()));
         file_plan_result(shared, &plan_id).unwrap().unwrap()
     }
 

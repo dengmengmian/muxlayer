@@ -392,3 +392,122 @@ fn windows_128bit_identities_are_distinct_and_cross_scope_hardlinks_dedupe_physi
             .unwrap()
     );
 }
+
+#[test]
+fn file_categories_are_invariant_across_scan_roots() {
+    let _guard = test_lock();
+    let tmp = TempDir::new().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap().join("base");
+    let cache_dir = base.join("Users/u/Library/Caches/App");
+    let log_dir = base.join("Users/u/Library/Logs");
+    let project_dir = base.join("Users/u/project");
+    let target_dir = project_dir.join("target");
+    fs::create_dir_all(&cache_dir).unwrap();
+    fs::create_dir_all(&log_dir).unwrap();
+    fs::create_dir_all(project_dir.join(".git")).unwrap();
+    fs::create_dir_all(&target_dir).unwrap();
+    fs::write(cache_dir.join("cache.bin"), vec![1u8; 8192]).unwrap();
+    fs::write(log_dir.join("run.log"), vec![2u8; 4096]).unwrap();
+    fs::write(target_dir.join("debug.bin"), vec![3u8; 2048]).unwrap();
+
+    let cat_idx = |key: &str| {
+        muxlayer_cleanup::disk::CATEGORY_KEYS
+            .iter()
+            .position(|k| *k == key)
+            .unwrap()
+    };
+    let caches = cat_idx("caches");
+    let logs = cat_idx("logs");
+    let dev = cat_idx("dev_projects");
+    let other = cat_idx("other");
+
+    // Category rules backed by the absolute path (caches/logs) must be
+    // identical no matter which root indexed the same file.
+    for root in [
+        base.clone(),
+        base.join("Users/u/Library"),
+        base.join("Users/u/Library/Caches"),
+        cache_dir.clone(),
+        base.join("Users/u/Library/Logs"),
+        log_dir.clone(),
+    ] {
+        let db_path = tmp.path().join(format!(
+            "derive-{}.sqlite",
+            root.to_string_lossy().replace('/', "_")
+        ));
+        let mut db = IndexDb::open(&db_path).unwrap();
+        let spec = ScopeSpec::for_root(&root);
+        build_full_index(&mut db, &spec, 2, None, "{}", None).unwrap();
+        let views = derive_for(&root, &db, &spec, 0);
+        for (parent, want) in [(&cache_dir, caches), (&log_dir, logs)] {
+            if !parent.starts_with(&root) {
+                continue;
+            }
+            let node = views
+                .disk
+                .nodes
+                .iter()
+                .find(|n| std::path::Path::new(&n.path) == parent.as_path())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "node for {} missing under root {}",
+                        parent.display(),
+                        root.display()
+                    )
+                });
+            assert!(
+                node.categories[want] > 0,
+                "category {} for {} under root {} was {:?}",
+                muxlayer_cleanup::disk::CATEGORY_KEYS[want],
+                parent.display(),
+                root.display(),
+                node.categories
+            );
+        }
+    }
+
+    // Repo-context classification: when `.git` is visible inside the scanned
+    // root the file is classified as dev project at every root that includes
+    // the marker; when the scan root starts below the marker, the missing
+    // context must degrade conservatively (other), never guess dev.
+    for (root, expected) in [
+        (base.clone(), dev),
+        (project_dir.clone(), dev),
+        (target_dir.clone(), other),
+        (project_dir.join("target"), other),
+    ] {
+        let db_path = tmp.path().join(format!(
+            "derive-dev-{}.sqlite",
+            root.to_string_lossy().replace('/', "_")
+        ));
+        let mut db = IndexDb::open(&db_path).unwrap();
+        let spec = ScopeSpec::for_root(&root);
+        build_full_index(&mut db, &spec, 2, None, "{}", None).unwrap();
+        let views = derive_for(&root, &db, &spec, 0);
+        let node = views
+            .disk
+            .nodes
+            .iter()
+            .find(|n| std::path::Path::new(&n.path) == target_dir.as_path())
+            .unwrap_or_else(|| {
+                panic!(
+                    "target node missing for root {}",
+                    root.display()
+                )
+            });
+        assert!(
+            node.categories[expected] > 0,
+            "expected {} for {} under root {}, got {:?}",
+            muxlayer_cleanup::disk::CATEGORY_KEYS[expected],
+            target_dir.display(),
+            root.display(),
+            node.categories
+        );
+        if expected == other {
+            assert_eq!(
+                node.categories[dev], 0,
+                "must not guess dev category when repo marker is outside scan root"
+            );
+        }
+    }
+}

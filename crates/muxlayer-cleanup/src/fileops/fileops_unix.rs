@@ -790,14 +790,14 @@ pub fn purge_quarantined(
     if out.status == OutcomeStatus::Completed {
         // Unified accounting already deduplicates hard links and APFS full
         // clones and excludes objects still referenced outside this tree.
-        out.freed_bytes = before_accounting.estimated_reclaimable_bytes;
+        out.freed_bytes = before_accounting.estimated_physical_releasable_bytes;
         out.shared_hardlink_bytes = out
             .shared_hardlink_bytes
             .max(before_accounting.shared_bytes);
     } else {
         out.freed_bytes = out
             .freed_bytes
-            .min(before_accounting.estimated_reclaimable_bytes);
+            .min(before_accounting.estimated_physical_releasable_bytes);
     }
     Ok(out)
 }
@@ -895,14 +895,14 @@ pub fn delete_confirmed_tree(
     let delete = tree::delete_tree(&norm, &snap, cancel);
     let mut out = outcome_from_delete(delete);
     if out.status == OutcomeStatus::Completed {
-        out.freed_bytes = before_accounting.estimated_reclaimable_bytes;
+        out.freed_bytes = before_accounting.estimated_physical_releasable_bytes;
         out.shared_hardlink_bytes = out
             .shared_hardlink_bytes
             .max(before_accounting.shared_bytes);
     } else {
         out.freed_bytes = out
             .freed_bytes
-            .min(before_accounting.estimated_reclaimable_bytes);
+            .min(before_accounting.estimated_physical_releasable_bytes);
     }
     Ok(out)
 }

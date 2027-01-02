@@ -68,6 +68,7 @@ export interface AppsView {
   errors: string[];
   generation: number;
   loaded: boolean;
+  enriched: boolean;
 }
 
 export interface AssociationItem {

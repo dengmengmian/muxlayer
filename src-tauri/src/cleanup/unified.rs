@@ -1171,10 +1171,15 @@ fn merge_accounting(target: &mut AccountingSummary, other: &AccountingSummary) {
     target.unknown_bytes = target.unknown_bytes.saturating_add(other.unknown_bytes);
     target.eligible_bytes = target.eligible_bytes.saturating_add(other.eligible_bytes);
     target.recommended_bytes = target.recommended_bytes.saturating_add(other.recommended_bytes);
-    target.estimated_reclaimable_bytes = target
-        .estimated_reclaimable_bytes
-        .saturating_add(other.estimated_reclaimable_bytes);
+    target.selected_bytes = target.selected_bytes.saturating_add(other.selected_bytes);
+    target.estimated_physical_releasable_bytes = target
+        .estimated_physical_releasable_bytes
+        .saturating_add(other.estimated_physical_releasable_bytes);
     target.quarantined_bytes = target.quarantined_bytes.saturating_add(other.quarantined_bytes);
+    target.purged_bytes = target.purged_bytes.saturating_add(other.purged_bytes);
+    if target.accounting_version == 0 {
+        target.accounting_version = other.accounting_version;
+    }
     target.files = target.files.saturating_add(other.files);
     target.dirs = target.dirs.saturating_add(other.dirs);
     target.symlinks = target.symlinks.saturating_add(other.symlinks);
@@ -2000,18 +2005,11 @@ fn run_coordinator(
     let shared = Arc::clone(&manager.shared);
     let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let cancelled = || cancel.load(Ordering::SeqCst);
-    // Installed-app discovery is a session-level cache used by Smart rules,
-    // not part of the cleanup filesystem scan. Warm it before resetting scan
-    // access counters so it cannot masquerade as scan-wide directory
-    // enumeration or subprocess cost.
-    {
-        let apps_ready = super::apps_api::apps_view(&shared)
-            .map(|v| v.loaded && !v.stale)
-            .unwrap_or(false);
-        if !apps_ready {
-            let _ = super::apps_api::refresh_apps(&manager);
-        }
-    }
+    // Installed-app discovery is NOT warmed synchronously here: it probes
+    // codesign/Spotlight metadata and added a fixed ~2.6-3.1s latency before
+    // any index work (and therefore before the first result) on every cold
+    // scan. The Smart module ensures its own app snapshot lazily inside its
+    // module window, concurrently with Developer/Large/Dupes.
     let commands_before = muxlayer_cleanup::proc::commands_executed();
     muxlayer_cleanup::access::reset();
     let mut metrics = ScanMetrics {

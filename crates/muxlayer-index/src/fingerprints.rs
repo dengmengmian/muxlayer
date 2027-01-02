@@ -28,7 +28,7 @@ fn now_ms() -> i64 {
 pub fn load(conn: &Connection) -> Result<DupFingerprintCache> {
     let mut cache = DupFingerprintCache::default();
     let mut stmt = conn.prepare(
-        "SELECT object_key, dev, ino_hi, ino, logical_size, mtime_ns, ctime_ms,
+        "SELECT object_key, dev, ino_hi, ino, logical_size, mtime_ns, ctime_ns,
                 sample_hash, full_hash, algorithm_version, observed_revision
          FROM index_content_fingerprints",
     )?;
@@ -55,7 +55,7 @@ pub fn load(conn: &Connection) -> Result<DupFingerprintCache> {
             ino,
             logical_size,
             mtime_ns,
-            ctime_ms,
+            ctime_ns,
             sample_hash,
             full_hash,
             algorithm_version,
@@ -73,7 +73,7 @@ pub fn load(conn: &Connection) -> Result<DupFingerprintCache> {
                 ino: ino as u64,
                 logical_size: logical_size as u64,
                 mtime_ns,
-                ctime_ms,
+                ctime_ns,
                 sample_hash,
                 full_hash,
                 algorithm_version: algorithm_version as u32,
@@ -98,7 +98,7 @@ pub fn save(conn: &Connection, cache: &mut DupFingerprintCache) -> Result<usize>
     {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO index_content_fingerprints(
-                object_key, dev, ino_hi, ino, logical_size, mtime_ns, ctime_ms,
+                object_key, dev, ino_hi, ino, logical_size, mtime_ns, ctime_ns,
                 sample_hash, full_hash, algorithm_version, observed_revision, updated_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(object_key) DO UPDATE SET
@@ -107,7 +107,7 @@ pub fn save(conn: &Connection, cache: &mut DupFingerprintCache) -> Result<usize>
                 ino = excluded.ino,
                 logical_size = excluded.logical_size,
                 mtime_ns = excluded.mtime_ns,
-                ctime_ms = excluded.ctime_ms,
+                ctime_ns = excluded.ctime_ns,
                 sample_hash = excluded.sample_hash,
                 full_hash = excluded.full_hash,
                 algorithm_version = excluded.algorithm_version,
@@ -125,7 +125,7 @@ pub fn save(conn: &Connection, cache: &mut DupFingerprintCache) -> Result<usize>
                 e.ino as i64,
                 e.logical_size as i64,
                 e.mtime_ns,
-                e.ctime_ms,
+                e.ctime_ns,
                 e.sample_hash,
                 e.full_hash,
                 e.algorithm_version as i64,
@@ -179,7 +179,7 @@ mod tests {
                 ino: 42,
                 logical_size: 1024,
                 mtime_ns: 123,
-                ctime_ms: 456,
+                ctime_ns: 456,
                 sample_hash: Some("aa".into()),
                 full_hash: Some("bb".into()),
                 algorithm_version: CONTENT_FINGERPRINT_VERSION,
@@ -196,7 +196,7 @@ mod tests {
         assert_eq!(loaded.entries.len(), 1);
         let e = loaded.entries.get("1:0:42").unwrap();
         assert_eq!(e.full_hash.as_deref(), Some("bb"));
-        assert_eq!(e.ctime_ms, 456);
+        assert_eq!(e.ctime_ns, 456);
         assert_eq!(loaded.revision, 1);
         assert_eq!(clear(&db.conn).unwrap(), 1);
         assert!(load(&db.conn).unwrap().entries.is_empty());
@@ -209,7 +209,7 @@ mod tests {
         db.conn
             .execute(
                 "INSERT INTO index_content_fingerprints(object_key, dev, ino_hi, ino, logical_size,
-                    mtime_ns, ctime_ms, sample_hash, full_hash, algorithm_version, observed_revision, updated_ms)
+                    mtime_ns, ctime_ns, sample_hash, full_hash, algorithm_version, observed_revision, updated_ms)
                  VALUES ('1:0:7', 1, 0, 7, 10, 1, 2, 'aa', 'bb', ?1, 1, 0)",
                 [CONTENT_FINGERPRINT_VERSION as i64 + 1],
             )

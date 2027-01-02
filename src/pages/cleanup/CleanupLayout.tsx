@@ -90,6 +90,12 @@ const SUB_LINKS: {
   },
   {
     group: "clean",
+    to: "/cleanup/global",
+    labelKey: "cleanup.tab.global",
+    icon: LayoutDashboard,
+  },
+  {
+    group: "clean",
     to: "/cleanup/dev",
     labelKey: "cleanup.tab.dev",
     icon: Brush,

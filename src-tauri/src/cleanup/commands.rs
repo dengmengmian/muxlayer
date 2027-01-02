@@ -1098,6 +1098,30 @@ pub async fn cleanup_global_selection_set(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cleanup_global_plan_create(
+    selected_ids_json: Option<String>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let selected: Vec<String> = match selected_ids_json.as_deref() {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)
+                .map_err(|_| AppError::new("INVALID_INPUT", "候选选择参数无效"))?,
+            _ => manager
+                .shared
+                .global_selection
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default(),
+        };
+        let view = crate::cleanup::global_candidates::create_global_plan(&manager, selected)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cleanup_index_status(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {

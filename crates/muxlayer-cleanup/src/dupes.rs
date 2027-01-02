@@ -156,7 +156,7 @@ pub struct DupProgress {
 /// Version of the persistent content-fingerprint scheme. Bump this whenever
 /// the sampling layout or hash algorithm changes so old cached values can
 /// never be reinterpreted under the new semantics.
-pub const CONTENT_FINGERPRINT_VERSION: u32 = 1;
+pub const CONTENT_FINGERPRINT_VERSION: u32 = 2;
 
 /// Persistent content fingerprint for one physical file object. A cache entry
 /// is only trusted while the object's volume/identity, logical size, mtime and
@@ -172,7 +172,9 @@ pub struct ContentFingerprint {
     pub ino: u64,
     pub logical_size: u64,
     pub mtime_ns: i64,
-    pub ctime_ms: i64,
+    /// ctime at full nanosecond precision on Unix. Millisecond ctime could
+    /// not distinguish modifications inside the same millisecond.
+    pub ctime_ns: i64,
     #[serde(default)]
     pub sample_hash: Option<String>,
     #[serde(default)]
@@ -214,7 +216,7 @@ impl DupFingerprintCache {
             || e.ino != c.identity.ino
             || e.logical_size != c.size
             || e.mtime_ns != c.identity.mtime_ns
-            || e.ctime_ms != c.ctime_ms
+            || e.ctime_ns != c.ctime_ns
         {
             return None;
         }
@@ -230,7 +232,7 @@ impl DupFingerprintCache {
                 && existing.ino == c.identity.ino
                 && existing.logical_size == c.size
                 && existing.mtime_ns == c.identity.mtime_ns
-                && existing.ctime_ms == c.ctime_ms;
+                && existing.ctime_ns == c.ctime_ns;
             if same {
                 if existing.sample_hash.as_deref() == Some(sample.as_str()) {
                     return false;
@@ -253,7 +255,7 @@ impl DupFingerprintCache {
                 ino: c.identity.ino,
                 logical_size: c.size,
                 mtime_ns: c.identity.mtime_ns,
-                ctime_ms: c.ctime_ms,
+                ctime_ns: c.ctime_ns,
                 sample_hash: Some(sample),
                 full_hash: None,
                 algorithm_version: CONTENT_FINGERPRINT_VERSION,
@@ -273,7 +275,7 @@ impl DupFingerprintCache {
                 && e.ino == c.identity.ino
                 && e.logical_size == c.size
                 && e.mtime_ns == c.identity.mtime_ns
-                && e.ctime_ms == c.ctime_ms
+                && e.ctime_ns == c.ctime_ns
         });
         if same == Some(true) {
             let existing = self.entries.get_mut(&key).expect("checked");
@@ -308,7 +310,7 @@ impl DupFingerprintCache {
                 ino: c.identity.ino,
                 logical_size: c.size,
                 mtime_ns: c.identity.mtime_ns,
-                ctime_ms: c.ctime_ms,
+                ctime_ns: c.ctime_ns,
                 sample_hash: sample.map(|s| s.to_string()),
                 full_hash: Some(full),
                 algorithm_version: CONTENT_FINGERPRINT_VERSION,
@@ -396,7 +398,7 @@ struct Candidate {
     size: u64,
     identity: FileIdentity,
     mtime_ms: i64,
-    ctime_ms: i64,
+    ctime_ns: i64,
     warning_tags: Vec<String>,
 }
 
@@ -1471,7 +1473,7 @@ fn enumerate_candidates(
                     size,
                     identity,
                     mtime_ms: meta_mtime_ms(&meta),
-                    ctime_ms: meta.ctime_ms(),
+                    ctime_ns: meta.ctime_ns(),
                     warning_tags,
                 });
             }
@@ -1840,7 +1842,10 @@ pub fn scan_duplicates_from_snapshot_with_cache(
             size: sf.size,
             identity,
             mtime_ms: sf.mtime_ms,
-            ctime_ms: sf.ctime_ms,
+            ctime_ns: sf
+                .ctime_ms
+                .saturating_mul(1_000_000)
+                .saturating_add(sf.ctime_nsec),
             warning_tags,
         });
     }

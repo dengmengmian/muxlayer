@@ -32,6 +32,9 @@ pub struct AppsSnapshot {
     /// the app bundle path, identity/version evidence, so moving, replacing or
     /// upgrading an app cannot reuse stale `mdls` output within the TTL.
     pub last_used_cache: HashMap<PathBuf, CachedLastUsed>,
+    /// False when the snapshot came from the lightweight scan path that skips
+    /// codesign/Spotlight probes; the Apps page then refreshes enriched data.
+    pub enriched: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +133,9 @@ pub struct AppsView {
     pub errors: Vec<String>,
     pub generation: u64,
     pub loaded: bool,
+    /// True when codesign/Spotlight metadata was probed for this snapshot.
+    #[serde(default)]
+    pub enriched: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +161,20 @@ pub struct LeftoverView {
 /// receipts, Caskroom/pkg receipts, NSWorkspace running apps and optional
 /// Spotlight last-used metadata.
 pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError> {
+    refresh_apps_with_metadata(manager, true)
+}
+
+/// Lightweight app discovery used by scan modules (Smart): resolves the
+/// installed bundle set without spawning codesign/mdls per application. Rich
+/// metadata is filled when the Apps page refreshes.
+pub fn refresh_apps_for_scan(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError> {
+    refresh_apps_with_metadata(manager, false)
+}
+
+fn refresh_apps_with_metadata(
+    manager: &Arc<CleanupManager>,
+    enriched: bool,
+) -> Result<AppsView, AppError> {
     let shared = &manager.shared;
     let settings = shared.load_settings()?;
     let policy = shared.try_policy_now()?;
@@ -173,7 +193,7 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         running_known,
         self_path: self_path.as_deref(),
         policy: &policy,
-        probe_tools: true,
+        probe_tools: enriched,
         pkg_receipts: &receipts,
         caskroom_dirs: &caskrooms,
         include_system: true,
@@ -216,7 +236,9 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
                 continue;
             }
         }
-        probe_indices.push(idx);
+        if enriched {
+            probe_indices.push(idx);
+        }
     }
     if !probe_indices.is_empty() {
         let paths: Vec<PathBuf> = probe_indices
@@ -288,6 +310,7 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         group_claims,
         claims_complete,
         last_used_cache: next_last_used_cache,
+        enriched,
     };
     {
         let mut slot = shared
@@ -311,6 +334,7 @@ pub fn refresh_apps(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError>
         errors: discovery.errors,
         generation,
         loaded: true,
+        enriched,
     })
 }
 
@@ -354,6 +378,7 @@ pub fn apps_view(shared: &CleanupShared) -> Result<AppsView, AppError> {
             errors: Vec::new(),
             generation: shared.generation(),
             loaded: false,
+            enriched: false,
         });
     };
     let snap = cache
@@ -370,6 +395,7 @@ pub fn apps_view(shared: &CleanupShared) -> Result<AppsView, AppError> {
             errors: s.errors,
             generation: s.generation,
             loaded: true,
+            enriched: s.enriched,
         }),
         None => Ok(AppsView {
             apps: Vec::new(),
@@ -379,6 +405,7 @@ pub fn apps_view(shared: &CleanupShared) -> Result<AppsView, AppError> {
             errors: Vec::new(),
             generation: shared.generation(),
             loaded: false,
+            enriched: false,
         }),
     }
 }
@@ -637,6 +664,7 @@ pub fn create_app_plan(
                 copy_identity: None,
                 scan_identity: None,
                 entry: None,
+                dev_candidate: None,
             });
         } else {
             let Some(item) = assoc.scan.items.iter().find(|i| i.id == *id) else {
@@ -688,6 +716,7 @@ pub fn create_app_plan(
                 copy_identity: None,
                 scan_identity: None,
                 entry: None,
+                dev_candidate: None,
             });
         }
     }
@@ -780,6 +809,7 @@ pub fn create_leftovers_plan(
             copy_identity: None,
             scan_identity: None,
             entry: None,
+            dev_candidate: None,
         });
     }
     let notes = vec![

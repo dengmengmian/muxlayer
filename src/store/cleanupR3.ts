@@ -221,12 +221,14 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
         ? await cleanupR3Api.appsRefresh()
         : await cleanupR3Api.appsView();
       if (seq !== appsSeq) return;
-      if (!force && apps.loaded) {
+      if (!force && apps.loaded && apps.enriched) {
         // Fresh or stale: keep showing the list; stale has its own banner.
         set({ apps, appsLoading: false });
         return;
       }
-      if (!force && !apps.loaded) {
+      if (!force && (!apps.loaded || !apps.enriched)) {
+        // A scan may have populated a light snapshot without codesign/mdls
+        // metadata; enrich it when the Apps page opens.
         const fresh = await cleanupR3Api.appsRefresh();
         if (seq !== appsSeq) return;
         set({ apps: fresh, appsLoading: false });

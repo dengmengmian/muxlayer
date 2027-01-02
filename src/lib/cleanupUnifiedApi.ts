@@ -3,6 +3,7 @@
 // types local to this module; failures are normalized like cleanupR3Api.
 
 import { invoke } from "@tauri-apps/api/core";
+import type { FilePlanView } from "@/types/cleanupR3";
 import type { AppError } from "@/lib/api";
 
 function normalize(error: unknown): AppError {
@@ -104,6 +105,9 @@ export interface GlobalCandidateAccounting {
   recommendedBytes: number;
   selectedBytes: number;
   estimatedReclaimableBytes: number;
+  quarantinedBytes: number;
+  purgedBytes: number;
+  observedVolumeDeltaBytes: number | null;
   filesSelected: number;
   selectedCandidates: number;
   blockedCandidates: string[];
@@ -120,6 +124,8 @@ export interface GlobalCandidateView {
   protection: "allowed" | "protected";
   eligible: boolean;
   defaultSelected: boolean;
+  keepPath?: string | null;
+  duplicateGroup?: string | null;
   accounting: {
     logicalBytes: number;
     allocatedBytes: number;
@@ -153,6 +159,19 @@ export async function globalSelectionSet(
     selectedIdsJson: JSON.stringify(selectedIds),
   });
   return JSON.parse(raw) as GlobalCandidatesView;
+}
+
+/** Create the authoritative unified cleanup plan from selected global
+ * candidate ids (or the stored global selection when omitted). The returned
+ * FilePlanView is consumed by the existing FilePlanDialog/execution flow. */
+export async function globalPlanCreate(
+  selectedIds?: string[]
+): Promise<FilePlanView> {
+  const raw = await call<string>("cleanup_global_plan_create", {
+    selectedIdsJson:
+      selectedIds === undefined ? null : JSON.stringify(selectedIds),
+  });
+  return JSON.parse(raw) as FilePlanView;
 }
 
 export type UnifiedModuleState =
@@ -231,6 +250,7 @@ export interface UnifiedScanStatus {
 }
 
 export interface AccountingSummary {
+  accountingVersion: number;
   logicalBytes: number;
   attributedBytes: number;
   allocatedBytes: number;
@@ -238,9 +258,13 @@ export interface AccountingSummary {
   unknownBytes: number;
   eligibleBytes: number;
   recommendedBytes: number;
-  estimatedReclaimableBytes: number;
+  selectedBytes: number;
+  /** Physical-layer estimate if the whole scope were removed; never a cleanup
+   * recommendation and never shown as user-reclaimable space. */
+  estimatedPhysicalReleasableBytes: number;
   quarantinedBytes: number;
-  observedFreeSpaceDeltaBytes: number | null;
+  purgedBytes: number;
+  observedVolumeDeltaBytes: number | null;
   confidence: string;
   files: number;
   dirs: number;

@@ -14,6 +14,7 @@ import { DiskAnalysisPage } from "./DiskAnalysisPage";
 import { LargeFilesPage } from "./LargeFilesPage";
 import { DuplicatesPage } from "./DuplicatesPage";
 import { QuarantinePage } from "./QuarantinePage";
+import { GlobalCandidatesPage } from "./GlobalCandidatesPage";
 
 export function WorktreesPage() {
   return <WorktreesPanel />;
@@ -35,4 +36,5 @@ export {
   LargeFilesPage,
   DuplicatesPage,
   QuarantinePage,
+  GlobalCandidatesPage,
 };
