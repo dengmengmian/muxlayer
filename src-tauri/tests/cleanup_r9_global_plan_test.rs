@@ -221,3 +221,135 @@ fn global_selection_creates_executes_quarantines_restores_and_records_history() 
     );
     let _ = &env.root;
 }
+
+#[test]
+fn cross_module_merge_keep_protection_change_and_partial_failure_are_enforced() {
+    use agentgate_lib::cleanup::global_candidates::create_global_plan;
+    use muxlayer_cleanup::candidates::CandidateModule;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup_fixture();
+    // Duplicate group inside a smart cache directory (the keep copy lives
+    // inside the directory candidate), plus two unique large files.
+    let cache_dir = env.home.join("Library/Caches/Homebrew");
+    let dup_a = cache_dir.join("dup-a.bin");
+    let dup_b = cache_dir.join("dup-b.bin");
+    fs::write(&dup_a, vec![11u8; 2 * 1024 * 1024]).unwrap();
+    fs::write(&dup_b, vec![11u8; 2 * 1024 * 1024]).unwrap();
+    let work = env.home.join("work");
+    let safe = work.join("safe.bin");
+    let mutable = work.join("mutable.bin");
+    let other = work.join("other.bin");
+    fs::write(&safe, vec![21u8; 2 * 1024 * 1024]).unwrap();
+    fs::write(&mutable, vec![22u8; 2 * 1024 * 1024]).unwrap();
+    fs::write(&other, vec![23u8; 2 * 1024 * 1024]).unwrap();
+
+    std::env::set_var("HOME", &env.home);
+    let pool = agentgate_lib::storage::db::init_database(&env.data).unwrap();
+    let manager = CleanupManager::new_headless(pool, env.data.clone()).unwrap();
+    let mut settings = manager.shared_state().load_settings().unwrap();
+    settings.large_file_threshold_mb = 1;
+    settings.duplicate_min_size_mb = 1;
+    settings.scan_scope_json = serde_json::to_string(&ScanScope {
+        kind: muxlayer_cleanup::scope::ScanScopeKind::Directories,
+        volumes: Vec::new(),
+        directories: vec![env.home.to_string_lossy().into_owned()],
+        exclusions: Vec::new(),
+    })
+    .unwrap();
+    manager
+        .shared_state()
+        .with_conn(|conn| store::save_settings(conn, &settings))
+        .unwrap();
+    let _ = start_unified(&manager, &env, true);
+    let status = wait_done(&manager, Duration::from_secs(90));
+    assert_eq!(status.state, "completed", "{:?} {:?}", status.error_code, status.error_message);
+
+    let shared = manager.shared_state();
+    let view = global_candidates::global_candidates_view(shared, &manager, None).unwrap();
+
+    // P17/P23: the same physical file discovered by Large and Dupes is merged
+    // into one candidate and produces exactly one plan item when selected.
+    let merged = view
+        .candidates
+        .iter()
+        .find(|c| {
+            c.source_modules.contains(&CandidateModule::Large)
+                && c.source_modules.contains(&CandidateModule::Dupes)
+                && c.keep_path.as_deref() != Some(c.path.as_str())
+        })
+        .expect("a non-keep file must be merged across Large and Dupes");
+    assert_eq!(merged.source_modules.len(), 2);
+    let plan = create_global_plan(&manager, vec![merged.candidate_id.clone()]).unwrap();
+    assert_eq!(plan.items.len(), 1, "merged path becomes a single plan item");
+    assert_eq!(plan.items[0].path, merged.path);
+
+    // Build both plans while module caches are still fresh; later execution
+    // bumps the generation and would make global candidates stale.
+    let cand_for = |path: &Path| {
+        view.candidates
+            .iter()
+            .find(|c| Path::new(&c.path) == path)
+            .unwrap_or_else(|| panic!("missing candidate for {}", path.display()))
+            .candidate_id
+            .clone()
+    };
+    let partial_plan = create_global_plan(
+        &manager,
+        vec![cand_for(&mutable), cand_for(&other)],
+    )
+    .unwrap();
+    assert_eq!(partial_plan.items.len(), 2);
+    let safe_cand = view
+        .candidates
+        .iter()
+        .find(|c| Path::new(&c.path) == safe.as_path())
+        .unwrap();
+    let safe_plan = create_global_plan(&manager, vec![safe_cand.candidate_id.clone()]).unwrap();
+
+    // P29/P30: one selected file changes after plan creation; execution
+    // reports a non-completed outcome for it while the other completes into
+    // quarantine, and restore returns that file to its original path.
+    fs::write(&mutable, vec![99u8; 2 * 1024 * 1024]).unwrap();
+    assert!(fileplans::begin_file_plan_execute(&manager, &partial_plan.id, &partial_plan.token).unwrap());
+    let partial_result = wait_plan_result(shared, &partial_plan.id, Duration::from_secs(30));
+    let mutable_outcome = partial_result
+        .outcomes
+        .iter()
+        .find(|o| o.path == mutable.to_string_lossy())
+        .unwrap();
+    assert_ne!(
+        mutable_outcome.status, "completed",
+        "changed file must not be quarantined: {partial_result:?}"
+    );
+    assert!(mutable.exists(), "changed file remains in place");
+    let other_outcome = partial_result
+        .outcomes
+        .iter()
+        .find(|o| o.path == other.to_string_lossy())
+        .unwrap();
+    assert_eq!(other_outcome.status, "completed", "{partial_result:?}");
+    assert!(!other.exists());
+    assert!(partial_result.totals.quarantined_bytes > 0);
+    let q = fileplans::list_quarantine(shared, 0, 50).unwrap();
+    let restored_entry = q
+        .entries
+        .iter()
+        .find(|e| e.original_path == other.to_string_lossy())
+        .expect("quarantined entry for other.bin");
+    let restored = fileplans::restore_entry(&manager, &restored_entry.entry_id).unwrap();
+    assert_eq!(restored.state, "restored");
+    assert!(other.exists());
+
+    // P28: protection added after plan creation blocks execution of that item.
+    shared
+        .with_conn(|conn| store::add_protection(conn, "path", &safe.to_string_lossy(), Some("test")))
+        .unwrap();
+    assert!(fileplans::begin_file_plan_execute(&manager, &safe_plan.id, &safe_plan.token).unwrap());
+    let result = wait_plan_result(shared, &safe_plan.id, Duration::from_secs(30));
+    assert!(
+        result.outcomes.iter().any(|o| o.reason_code.as_deref() == Some("PROTECTED") || o.status == "skipped"),
+        "post-plan protection must skip the item: {result:?}"
+    );
+    assert!(safe.exists(), "protected file must remain untouched");
+}

@@ -1575,7 +1575,6 @@ export const cleanup: MessageTable = {
     "Unified candidates across Smart, Large, Dupes and Developer assets with one selection, accounting, plan and quarantine path.",
   ],
   "cleanup.global.createPlan": ["生成统一清理计划", "Create unified plan"],
-  "cleanup.global.candidates": ["候选数量", "Candidates"],
   "cleanup.global.selected": ["已选择", "Selected"],
   "cleanup.global.eligible": ["可清理", "Eligible"],
   "cleanup.global.recommended": ["建议清理", "Recommended"],

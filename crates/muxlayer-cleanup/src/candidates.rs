@@ -892,6 +892,45 @@ mod tests {
     }
 
     #[test]
+    fn parent_directory_containing_duplicate_keep_is_blocked_for_global_selection() {
+        let mut keep = file_candidate(
+            "dupes:g:keep",
+            CandidateModule::Dupes,
+            "/w/dup-a.bin",
+            1_000_000,
+            None,
+        );
+        keep.duplicate_group = Some("g".into());
+        keep.keep_path = Some("/w/dup-a.bin".into());
+        let mut copy = file_candidate(
+            "dupes:g:copy",
+            CandidateModule::Dupes,
+            "/w/sub/dup-b.bin",
+            1_000_000,
+            None,
+        );
+        copy.duplicate_group = Some("g".into());
+        copy.keep_path = Some("/w/dup-a.bin".into());
+        let parent = dir_candidate("parent", CandidateModule::Developer, "/w", 2_000_000);
+        let set = GlobalCandidateSet::from_candidates(vec![keep, copy, parent]);
+        let mut blocked = Vec::new();
+        let retained = set.selected_candidates(&ids(&["parent"]), &mut blocked);
+        assert!(
+            retained.is_empty(),
+            "a parent directory containing the duplicate keep path must not be selectable"
+        );
+        assert!(
+            blocked.iter().any(|b| b.contains("keep_copy")),
+            "blocked reasons must expose keep_copy: {blocked:?}"
+        );
+        // Selecting only the non-keep copy is allowed.
+        let mut blocked2 = Vec::new();
+        let retained2 = set.selected_candidates(&ids(&["dupes:g:copy"]), &mut blocked2);
+        assert_eq!(retained2.len(), 1);
+        assert!(blocked2.is_empty());
+    }
+
+    #[test]
     fn hardlink_selection_only_claims_release_when_all_links_selected() {
         let obj = PhysicalObjectId {
             dev: 1,
