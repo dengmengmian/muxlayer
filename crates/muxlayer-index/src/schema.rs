@@ -10,7 +10,7 @@ use crate::IndexError;
 /// Current index schema version. Only forward migrations are supported;
 /// opening a database created by a newer version is rejected instead of
 /// silently mutating it.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const TABLES: &[&str] = &[
     "index_meta",
@@ -19,12 +19,15 @@ pub const TABLES: &[&str] = &[
     "index_scopes",
     "index_directories",
     "index_file_objects",
+    "index_file_clone",
     "index_directory_entries",
     "index_directory_aggregates",
     "index_change_cursors",
     "index_dirty_directories",
     "index_projects",
     "index_accounting",
+    "index_content_fingerprints",
+    "index_storage_keys",
 ];
 
 const SCHEMA_V1: &str = r#"
@@ -135,10 +138,7 @@ CREATE TABLE IF NOT EXISTS index_directory_entries (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_index_entry_dir_name
     ON index_directory_entries(dir_id, name);
-CREATE INDEX IF NOT EXISTS idx_index_entry_object
-    ON index_directory_entries(file_object_id);
-CREATE INDEX IF NOT EXISTS idx_index_entry_child
-    ON index_directory_entries(child_dir_id);
+
 CREATE INDEX IF NOT EXISTS idx_index_entry_kind ON index_directory_entries(kind);
 CREATE INDEX IF NOT EXISTS idx_index_entry_scope_kind
     ON index_directory_entries(scope_fingerprint, kind);
@@ -198,6 +198,200 @@ CREATE TABLE IF NOT EXISTS index_accounting (
 );
 "#;
 
+/// Schema v5: compact storage ("scope_id" integer keys, WITHOUT ROWID entry
+/// and aggregate tables, no duplicated volume string on file objects, fewer
+/// redundant index columns). The persistent index is a rebuildable cache, so
+/// migrating from an older schema clears derived index rows and forces one
+/// recalibration; user data tables in other databases are untouched.
+const SCHEMA_V5_SQL: &str = r#"
+DROP INDEX IF EXISTS idx_index_entry_dir_name;
+DROP TABLE IF EXISTS index_directory_entries;
+DROP TABLE IF EXISTS index_directory_aggregates;
+DROP TABLE IF EXISTS index_file_objects;
+DROP TABLE IF EXISTS index_directories;
+DROP TABLE IF EXISTS index_projects;
+DROP TABLE IF EXISTS index_accounting;
+DROP TABLE IF EXISTS index_scopes;
+DROP TABLE IF EXISTS index_volumes;
+DROP TABLE IF EXISTS index_generations;
+DROP TABLE IF EXISTS index_change_cursors;
+DROP TABLE IF EXISTS index_dirty_directories;
+CREATE TABLE IF NOT EXISTS index_storage_keys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE
+);
+CREATE TABLE IF NOT EXISTS index_directories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id INTEGER NOT NULL,
+    parent_id INTEGER NOT NULL DEFAULT 0,
+    depth INTEGER NOT NULL DEFAULT 0,
+    name BLOB NOT NULL,
+    identity_known INTEGER NOT NULL DEFAULT 0,
+    identity_hi INTEGER NOT NULL DEFAULT 0,
+    identity_lo INTEGER NOT NULL DEFAULT 0,
+    mtime_ns INTEGER,
+    ctime_ns INTEGER,
+    flags INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_index_dir_parent_name
+    ON index_directories(scope_id, parent_id, name);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_index_dir_identity
+    ON index_directories(scope_id, identity_hi, identity_lo)
+    WHERE identity_known = 1;
+CREATE TABLE IF NOT EXISTS index_file_objects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_id INTEGER NOT NULL,
+    meta INTEGER NOT NULL DEFAULT 0,
+    identity_known INTEGER GENERATED ALWAYS AS ((meta & 1) != 0) VIRTUAL,
+    identity_hi INTEGER NOT NULL DEFAULT 0,
+    identity_lo INTEGER NOT NULL DEFAULT 0,
+    kind INTEGER GENERATED ALWAYS AS ((meta >> 1) & 3) VIRTUAL,
+    nlink INTEGER NOT NULL DEFAULT 0,
+    nlink_known INTEGER GENERATED ALWAYS AS (((meta >> 3) & 1) != 0) VIRTUAL,
+    logical_bytes INTEGER NOT NULL DEFAULT 0,
+    allocated_bytes INTEGER NOT NULL DEFAULT 0,
+    allocated_known INTEGER GENERATED ALWAYS AS (((meta >> 4) & 1) != 0) VIRTUAL,
+    mtime_ns INTEGER,
+    ctime_ns INTEGER,
+    flags INTEGER GENERATED ALWAYS AS ((meta >> 27) & 4294967295) VIRTUAL,
+    dataless INTEGER GENERATED ALWAYS AS (((meta >> 5) & 1) != 0) VIRTUAL,
+    clone_known INTEGER GENERATED ALWAYS AS (((meta >> 6) & 1) != 0) VIRTUAL,
+    clone_ref_count INTEGER GENERATED ALWAYS AS ((meta >> 7) & 1048575) VIRTUAL,
+    ext_flags INTEGER GENERATED ALWAYS AS (
+        (CASE WHEN ((meta >> 59) & 1) != 0 THEN 1 ELSE 0 END) |
+        (CASE WHEN ((meta >> 60) & 1) != 0 THEN 16 ELSE 0 END) |
+        (CASE WHEN ((meta >> 61) & 1) != 0 THEN 64 ELSE 0 END)
+    ) VIRTUAL,
+    rep_dir_id INTEGER NOT NULL DEFAULT 0,
+    rep_name BLOB NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS index_file_clone (
+    scope_id INTEGER NOT NULL,
+    file_object_id INTEGER NOT NULL,
+    clone_id INTEGER NOT NULL DEFAULT 0,
+    link_entries INTEGER,
+    PRIMARY KEY (scope_id, file_object_id)
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_index_file_identity
+    ON index_file_objects(scope_id, identity_hi, identity_lo)
+    WHERE identity_known = 1;
+CREATE TABLE IF NOT EXISTS index_directory_entries (
+    scope_id INTEGER NOT NULL,
+    dir_id INTEGER NOT NULL,
+    name BLOB NOT NULL,
+    kind INTEGER NOT NULL,
+    file_object_id INTEGER,
+    child_dir_id INTEGER,
+    PRIMARY KEY (scope_id, dir_id, name)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS index_directory_aggregates (
+    scope_id INTEGER NOT NULL,
+    dir_id INTEGER NOT NULL,
+    total_allocated INTEGER NOT NULL DEFAULT 0,
+    total_logical INTEGER NOT NULL DEFAULT 0,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    dir_count INTEGER NOT NULL DEFAULT 0,
+    direct_bytes INTEGER NOT NULL DEFAULT 0,
+    shared_bytes INTEGER NOT NULL DEFAULT 0,
+    unknown_bytes INTEGER NOT NULL DEFAULT 0,
+    newest_mtime_ns INTEGER,
+    depth INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope_id, dir_id)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS index_scopes (
+    scope_fingerprint TEXT PRIMARY KEY,
+    root_path BLOB NOT NULL,
+    volume_id TEXT NOT NULL,
+    journal_kind TEXT NOT NULL DEFAULT 'none',
+    updated_ms INTEGER NOT NULL,
+    active_generation INTEGER NOT NULL DEFAULT 0,
+    root_dir_id INTEGER NOT NULL DEFAULT 0,
+    storage_key TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS index_volumes (
+    volume_id TEXT PRIMARY KEY,
+    mount_point TEXT NOT NULL DEFAULT '',
+    fs_type TEXT NOT NULL DEFAULT 'unknown',
+    capabilities TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL,
+    last_generation INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS index_generations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_fingerprint TEXT NOT NULL,
+    scanner_version INTEGER NOT NULL,
+    rule_version INTEGER NOT NULL DEFAULT 0,
+    started_ms INTEGER NOT NULL,
+    completed_ms INTEGER,
+    status TEXT NOT NULL,
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    coverage_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS index_change_cursors (
+    volume_id TEXT NOT NULL,
+    root_key TEXT NOT NULL,
+    journal_kind TEXT NOT NULL DEFAULT 'none',
+    journal_id TEXT NOT NULL DEFAULT '',
+    cursor INTEGER NOT NULL,
+    cursor_valid_from INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (volume_id, root_key)
+);
+CREATE TABLE IF NOT EXISTS index_dirty_directories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    volume_id TEXT NOT NULL,
+    root_key TEXT NOT NULL,
+    path BLOB NOT NULL,
+    reason TEXT NOT NULL,
+    generation_first_seen INTEGER NOT NULL,
+    UNIQUE (volume_id, root_key, path)
+);
+CREATE TABLE IF NOT EXISTS index_projects (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    root_dir_id INTEGER NOT NULL DEFAULT 0,
+    path BLOB NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    generation INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_index_projects_root ON index_projects(root_dir_id);
+CREATE TABLE IF NOT EXISTS index_accounting (
+    volume_id TEXT NOT NULL,
+    scope_fingerprint TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    summary_json TEXT NOT NULL,
+    PRIMARY KEY (volume_id, scope_fingerprint, generation)
+);
+"#;
+
+pub fn intern_scope_id(conn: &Connection, key: &str) -> Result<i64, IndexError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO index_storage_keys(key) VALUES (?1)",
+        [key],
+    )?;
+    let id: i64 = conn.query_row(
+        "SELECT id FROM index_storage_keys WHERE key = ?1",
+        [key],
+        |r| r.get(0),
+    )?;
+    Ok(id)
+}
+
+pub fn scope_id_for_key(conn: &Connection, key: &str) -> Result<Option<i64>, IndexError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM index_storage_keys WHERE key = ?1",
+            [key],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?)
+}
+
+pub fn delete_storage_key(conn: &Connection, id: i64) -> Result<(), IndexError> {
+    conn.execute("DELETE FROM index_storage_keys WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 /// Non-unique secondary indexes that are not needed while a full build is
 /// streaming rows (the builder looks up only by the unique keys). They are
 /// dropped inside the build transaction and recreated once, in bulk, before
@@ -210,27 +404,11 @@ CREATE TABLE IF NOT EXISTS index_accounting (
 pub const DEFERRED_INDEXES: &[(&str, &str)] = &[
     (
         "idx_index_file_scope_allocated",
-        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_allocated ON index_file_objects(scope_fingerprint, allocated_bytes DESC, id)",
-    ),
-    (
-        "idx_index_file_scope_hardlinked",
-        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_hardlinked ON index_file_objects(scope_fingerprint) WHERE nlink_known = 1 AND nlink > 1",
-    ),
-    (
-        "idx_index_file_scope_clone",
-        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_clone ON index_file_objects(scope_fingerprint, clone_id) WHERE clone_known = 1 AND (ext_flags & 64) != 0 AND clone_ref_count > 1",
-    ),
-    (
-        "idx_index_entry_object",
-        "CREATE INDEX IF NOT EXISTS idx_index_entry_object ON index_directory_entries(file_object_id)",
-    ),
-    (
-        "idx_index_entry_child",
-        "CREATE INDEX IF NOT EXISTS idx_index_entry_child ON index_directory_entries(child_dir_id)",
+        "CREATE INDEX IF NOT EXISTS idx_index_file_scope_allocated ON index_file_objects(scope_id, allocated_bytes DESC)",
     ),
     (
         "idx_index_agg_scope_total",
-        "CREATE INDEX IF NOT EXISTS idx_index_agg_scope_total ON index_directory_aggregates(scope_fingerprint, total_allocated DESC, dir_id)",
+        "CREATE INDEX IF NOT EXISTS idx_index_agg_scope_total ON index_directory_aggregates(scope_id, total_allocated DESC, dir_id)",
     ),
 ];
 
@@ -249,6 +427,28 @@ DROP INDEX IF EXISTS idx_index_file_generation;
 DROP INDEX IF EXISTS idx_index_entry_kind;
 DROP INDEX IF EXISTS idx_index_agg_total;
 DROP INDEX IF EXISTS idx_index_entry_scope_kind;
+"#;
+
+/// Schema v4: persistent duplicate-content fingerprints keyed by physical
+/// object identity. Cache entries are disposable (rebuildable) and validated
+/// against identity, size, mtime, ctime and algorithm version before reuse.
+const SCHEMA_V4_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS index_content_fingerprints (
+    object_key TEXT PRIMARY KEY,
+    dev INTEGER NOT NULL,
+    ino_hi INTEGER NOT NULL DEFAULT 0,
+    ino INTEGER NOT NULL,
+    logical_size INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    ctime_ms INTEGER NOT NULL,
+    sample_hash TEXT,
+    full_hash TEXT,
+    algorithm_version INTEGER NOT NULL,
+    observed_revision INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_index_fp_revision
+    ON index_content_fingerprints(observed_revision);
 "#;
 
 pub const RETIRED_INDEXES: &[&str] = &[
@@ -308,7 +508,7 @@ pub fn configure(conn: &Connection) -> Result<(), IndexError> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     // Modest page cache for bulk builds/queries (keeps RSS bounded).
-    conn.pragma_update(None, "cache_size", -8192i64)?;
+    conn.pragma_update(None, "cache_size", -16384i64)?;
     Ok(())
 }
 
@@ -360,6 +560,32 @@ pub fn migrate(conn: &Connection) -> Result<i64, IndexError> {
         }
         version = 3;
     }
+    if version < 4 {
+        conn.execute_batch(SCHEMA_V4_MIGRATION)?;
+        version = 4;
+    }
+    if version < 5 {
+        conn.execute_batch(SCHEMA_V5_SQL)?;
+        version = 5;
+    }
+    if version >= 5 {
+        // v5 databases created before the sparse link-count column existed get
+        // it added in place (nullable, no per-file storage cost).
+        let has_link_entries = {
+            let mut stmt = conn.prepare("PRAGMA table_info(index_file_clone)")?;
+            let mut found = false;
+            let cols = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            for c in cols {
+                if c? == "link_entries" {
+                    found = true;
+                }
+            }
+            found
+        };
+        if !has_link_entries {
+            conn.execute_batch("ALTER TABLE index_file_clone ADD COLUMN link_entries INTEGER;")?;
+        }
+    }
     conn.pragma_update(None, "user_version", version)?;
     if version >= 3 {
         ensure_deferred_indexes(conn)?;
@@ -400,10 +626,10 @@ pub fn integrity_ok(conn: &Connection) -> Result<bool, IndexError> {
     let probes = [
         "SELECT scope_fingerprint, storage_key, active_generation, root_dir_id, root_path FROM index_scopes LIMIT 1",
         "SELECT id, scope_fingerprint, status, stats_json, coverage_json FROM index_generations LIMIT 1",
-        "SELECT id, scope_fingerprint, parent_id, name, identity_known, identity_hi, identity_lo FROM index_directories LIMIT 1",
-        "SELECT id, scope_fingerprint, identity_known, identity_hi, identity_lo, allocated_known, nlink_known, clone_known FROM index_file_objects LIMIT 1",
-        "SELECT id, scope_fingerprint, dir_id, name, kind, file_object_id, child_dir_id FROM index_directory_entries LIMIT 1",
-        "SELECT scope_fingerprint, dir_id, total_allocated, file_count FROM index_directory_aggregates LIMIT 1",
+        "SELECT id, scope_id, parent_id, name, identity_known, identity_hi, identity_lo FROM index_directories LIMIT 1",
+        "SELECT id, scope_id, identity_known, identity_hi, identity_lo, allocated_known, nlink_known, clone_known FROM index_file_objects LIMIT 1",
+        "SELECT scope_id, dir_id, name, kind, file_object_id, child_dir_id FROM index_directory_entries LIMIT 1",
+        "SELECT scope_id, dir_id, total_allocated, file_count FROM index_directory_aggregates LIMIT 1",
         "SELECT scope_fingerprint, generation, summary_json FROM index_accounting LIMIT 1",
     ];
     for sql in probes {

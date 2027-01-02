@@ -1,0 +1,180 @@
+{
+  "schema_version": "r9-a3-v2-manifest-1",
+  "run_id": "r9a3-v2-final-20270102",
+  "code_candidate_commit": "fe54aada0684763e7ef654ebb6711f38eb984ac3",
+  "code_candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "production_impl_commit": "2852d7e1adaf0a05033f5ab630cedec63762f5d3",
+  "audit_tool_commits": [
+    "ae90840",
+    "1d53420",
+    "1f25742"
+  ],
+  "main_commit_untouched": "4aa588c346ed8cbe2ac8f3db65699a14902ae945",
+  "branch": "cleanup-engine-r9",
+  "current_head_at_evidence": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "evidence_files": [
+    {
+      "file": "acceptance-gates.json",
+      "sha256": "2acb4d2afc1da0cf7a0ee5e14acf47791fb0fa8e1ce3ece1e94102380593954d",
+      "bytes": 32299
+    },
+    {
+      "file": "candidate.json",
+      "sha256": "cdf166174c81184d252497498e3754ffcd8a0fbd5f91d4a81eff88f4fce3ae34",
+      "bytes": 1751
+    },
+    {
+      "file": "coordinator-controlled-incremental.json",
+      "sha256": "60f805df18b67856a105045a06cc346fcb3e54956cee5e147a091ebbdf0cf725",
+      "bytes": 15767
+    },
+    {
+      "file": "coordinator-dataset-a-multi-ecosystem-fixture.json",
+      "sha256": "240113c6e24b9080c2411cc60ad90a166c54d91a3e4eb30cf1a602edd68d5e02",
+      "bytes": 17762
+    },
+    {
+      "file": "coordinator-dataset-b-100k-files.json",
+      "sha256": "bf8209c89ebc15bbd4b879ffa33dbea27cec04c8031c050306d6b45851b68217",
+      "bytes": 11989
+    },
+    {
+      "file": "coordinator-real-develop-dir.json",
+      "sha256": "205f1d6762bfaad173fe0bc3ddb8d1db3c7a199aace4ddafbcb599959f8bca9f",
+      "bytes": 12296
+    },
+    {
+      "file": "coordinator-real-home.json",
+      "sha256": "6f82f09b42139cb12457a86ad198486199ca70471369f1b0714526f5a26d2890",
+      "bytes": 12840
+    },
+    {
+      "file": "coordinator-real-internal-disk.json",
+      "sha256": "9d09225e9e283b235ca567f27827f300913ecb203a2dacb296596e886c670513",
+      "bytes": 12918
+    },
+    {
+      "file": "coverage-develop.json",
+      "sha256": "8af26c3688f52045e8c9445cba030684be00b0545d594700a7c52a2833d78f97",
+      "bytes": 151972
+    },
+    {
+      "file": "coverage-home.json",
+      "sha256": "17ee9b6620f4fa6ae18332f595439bc8112f8451cc3cbde5f69033f604626609",
+      "bytes": 198193
+    },
+    {
+      "file": "coverage-internal.json",
+      "sha256": "6383e05a4e2fbd2c69c9fab01f983c785e12f2126ca2a055026a25bc5950d867",
+      "bytes": 167571
+    },
+    {
+      "file": "crash-recovery-matrix.json",
+      "sha256": "84941c6b2cf392bd4d60c4a089891a98be3875f8546d59612e8d4b9813349587",
+      "bytes": 7870
+    },
+    {
+      "file": "desktop-environment.json",
+      "sha256": "54b26ef4cfb7b1f6b0114268cc3957084755ef5ff639253241f3ad9e10f4af9c",
+      "bytes": 2685
+    },
+    {
+      "file": "environment.json",
+      "sha256": "45c43e4a8b74be2da28539d88e16074c86fa1a0aad403d5e0a496edbc6cca1f4",
+      "bytes": 704
+    },
+    {
+      "file": "index-real-develop.json",
+      "sha256": "07bfa68ae22d1a258bae2fea0bc780b424838fbc62903180521c68c8729a0ce6",
+      "bytes": 1734
+    },
+    {
+      "file": "index-real-home.json",
+      "sha256": "4faf797be9df767a8df34b6930a33b0855fa4dbc8c8ef4e42e79c4fa896250d6",
+      "bytes": 1734
+    },
+    {
+      "file": "index-real-internal.json",
+      "sha256": "295a91765568d4c9820687fde3272f49091a19d6b908ab7445b1fc2c58324d5a",
+      "bytes": 1749
+    },
+    {
+      "file": "physical-release.json",
+      "sha256": "e4289d74c9ad06f3cc5e23c9c0ddfebd5b8e8c0ed5f42d7cf9f78b9be83b317d",
+      "bytes": 5995
+    },
+    {
+      "file": "soak.json",
+      "sha256": "03e63f512afe78d9af8c0848ba42a54b1eeb013ef0881bad447bbe6036531b2c",
+      "bytes": 1705
+    },
+    {
+      "file": "storage-benchmarks.json",
+      "sha256": "3626303eb5077cc690f1b95bd37065c467b87b9af2e10ff299635ba0d54ddc8c",
+      "bytes": 12533
+    },
+    {
+      "file": "test-summary.json",
+      "sha256": "d5ade806a47b3cb908c655421c47abf3eb52fae82599788e907588c55dd25f41",
+      "bytes": 5395
+    },
+    {
+      "file": "windows-results.json",
+      "sha256": "aae34f5ecbea88e1806eae2935ad22b18eb7b0caaaf90838b991ed5a0f6a01c0",
+      "bytes": 3870
+    }
+  ],
+  "total_evidence_bytes": 681332,
+  "desensitization": "$HOME / <user> substituted in evidence JSON; no large DB, no raw user files, no screenshot",
+  "docs_files": [
+    "00-executive-summary.md",
+    "01-baseline-and-current-architecture.md",
+    "02-source-comparison.md",
+    "03-architecture-decisions.md",
+    "04-streaming-inventory.md",
+    "05-task-scheduling.md",
+    "06-object-incremental-engine.md",
+    "07-dependency-invalidation.md",
+    "08-developer-and-subprocess.md",
+    "09-smart-rule-incremental.md",
+    "10-index-storage-analysis.md",
+    "11-compact-storage-benchmark.md",
+    "12-directory-aggregation.md",
+    "13-memory-profile.md",
+    "14-crash-and-corruption.md",
+    "15-duplicate-fingerprint.md",
+    "16-global-candidate-registry.md",
+    "17-accounting-reconciliation.md",
+    "18-reverse-coverage.md",
+    "19-unclassified-top100.md",
+    "20-desktop-acceptance.md",
+    "21-windows-acceptance.md",
+    "22-performance-benchmark.md",
+    "23-incremental-matrix.md",
+    "24-physical-release-matrix.md",
+    "25-long-running-stability.md",
+    "26-independent-review.md",
+    "27-issue-register.md",
+    "28-acceptance-gates.md",
+    "29-batch-b-readiness.md",
+    "30-git-and-cleanup-ledger.md",
+    "R9-BATCH-A-FINAL-V2-CONSOLIDATED.md",
+    "progress.md"
+  ],
+  "research_files": [
+    "00-source-comparison-summary.md",
+    "01-2drivescan.md",
+    "02-dua-cli.md",
+    "03-ncdu.md",
+    "04-windirstat.md",
+    "05-czkawka.md",
+    "06-watchman.md",
+    "07-salsa.md",
+    "08-diskonaut.md",
+    "09-syncthing.md",
+    "10-bleachbit.md",
+    "11-license-matrix.md",
+    "12-architecture-decisions.md",
+    "13-benchmark-comparison.md"
+  ]
+}

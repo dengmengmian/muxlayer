@@ -201,15 +201,11 @@ fn derive_views_inner(
         if cancel.map(|c| c()).unwrap_or(false) {
             return Err(IndexError::Busy("cancelled".to_string()));
         }
-        let data_scope = query::data_scope_key(conn, &ds.scope_fingerprint)?;
+        let storage_key = query::data_scope_key(conn, &ds.scope_fingerprint)?;
+        let data_scope = query::data_scope_id(conn, &ds.scope_fingerprint)?;
         let scope_info = query::load_scope(conn, &ds.scope_fingerprint)?
             .ok_or_else(|| IndexError::Invalid("no_active_index".to_string()))?;
         generations.push((ds.scope_fingerprint.clone(), scope_info.active_generation));
-        let storage_key = if scope_info.storage_key.is_empty() {
-            data_scope.clone()
-        } else {
-            scope_info.storage_key.clone()
-        };
         inventory_scopes.push(InventoryScopeVersion {
             scope_fingerprint: ds.scope_fingerprint.clone(),
             root: ds.root.clone(),
@@ -228,10 +224,10 @@ fn derive_views_inner(
             let mut stmt = conn.prepare_cached(
                 "SELECT id, parent_id, name, identity_hi, identity_lo, mtime_ns
                  FROM index_directories
-                 WHERE scope_fingerprint = ?1
+                 WHERE scope_id = ?1
                  ORDER BY depth ASC, id ASC",
             )?;
-            let rows = stmt.query_map([&data_scope], |r| {
+            let rows = stmt.query_map([data_scope], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -261,10 +257,10 @@ fn derive_views_inner(
         {
             let mut stmt = conn.prepare_cached(
                 "SELECT DISTINCT dir_id FROM index_directory_entries
-                 WHERE scope_fingerprint = ?1 AND kind = 1 AND name = ?2",
+                 WHERE scope_id = ?1 AND kind = 1 AND name = ?2",
             )?;
             let marker = encode_name(std::ffi::OsStr::new(".git"));
-            let rows = stmt.query_map(params![&data_scope, marker], |r| r.get::<_, i64>(0))?;
+            let rows = stmt.query_map(params![data_scope, marker], |r| r.get::<_, i64>(0))?;
             for row in rows {
                 git_parents.insert(row?);
             }
@@ -426,10 +422,10 @@ fn derive_views_inner(
                     f.nlink, f.nlink_known, f.dataless
              FROM index_directory_entries e
              LEFT JOIN index_file_objects f
-               ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
-             WHERE e.scope_fingerprint = ?1 AND e.kind IN (0, 2)",
+               ON f.id = e.file_object_id AND f.scope_id = e.scope_id
+             WHERE e.scope_id = ?1 AND e.kind IN (0, 2)",
         )?;
-        let rows = stmt.query_map([&data_scope], |r| {
+        let rows = stmt.query_map([data_scope], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, Vec<u8>>(1)?,

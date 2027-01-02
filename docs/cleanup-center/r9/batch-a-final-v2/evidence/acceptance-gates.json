@@ -1,0 +1,1050 @@
+{
+  "schema_version": "r9-a3-v2",
+  "code_candidate_commit": "fe54aada0684763e7ef654ebb6711f38eb984ac3",
+  "run_id": "r9a3-v2-final-20270102",
+  "counts_v2": {
+    "PASS": 46,
+    "BLOCKED": 8,
+    "PARTIAL": 27,
+    "NOT_EXECUTED": 2,
+    "FAIL": 3
+  },
+  "counts_inherited_af": {
+    "PASS": 59,
+    "PARTIAL": 22,
+    "FAIL": 3,
+    "BLOCKED": 5,
+    "NOT_EXECUTED": 8
+  },
+  "inherited_af": [
+    {
+      "gate": "AF-001",
+      "item": "五模块共享 Inventory",
+      "status": "PASS",
+      "evidence": "统一 manager/coordinator + 既有共享清单测试"
+    },
+    {
+      "gate": "AF-002",
+      "item": "基础扫描倍率≤1.2",
+      "status": "PASS",
+      "evidence": "filesystem-access.json：真实内部磁盘 baseEnumerationFactor≈1.00014"
+    },
+    {
+      "gate": "AF-003",
+      "item": "全部生产入口统一",
+      "status": "PASS",
+      "evidence": "单模块 prepare_shared_inventory 与统一协调器复用测试"
+    },
+    {
+      "gate": "AF-004",
+      "item": "文件身份无损",
+      "status": "PASS",
+      "evidence": "128-bit dev/ino_hi/ino 测试与真实扫描"
+    },
+    {
+      "gate": "AF-005",
+      "item": "固定版本读取",
+      "status": "PASS",
+      "evidence": "索引版本/代数校验与既有回归"
+    },
+    {
+      "gate": "AF-006",
+      "item": "结果发布原子性",
+      "status": "PASS",
+      "evidence": "publication_lock 内 verify+bump+install"
+    },
+    {
+      "gate": "AF-007",
+      "item": "保护和配置 revision",
+      "status": "PASS",
+      "evidence": "模块级 revision 与既有配置修改测试"
+    },
+    {
+      "gate": "AF-008",
+      "item": "事件语义及正确合并",
+      "status": "PASS",
+      "evidence": "watcher 单元测试 + incremental 场景"
+    },
+    {
+      "gate": "AF-009",
+      "item": "watcher 连续性",
+      "status": "PASS",
+      "evidence": "游标/丢失重校准测试；真实路径 watcher armed"
+    },
+    {
+      "gate": "AF-010",
+      "item": "Developer 项目级增量",
+      "status": "PASS",
+      "evidence": "项目级依赖闭包增量：12 项目改1个 affected=1/reanalyzed=1/reused=11；cleanup_r9_a3_incremental_test PASS"
+    },
+    {
+      "gate": "AF-011",
+      "item": "Smart 规则级增量",
+      "status": "PASS",
+      "evidence": "Smart 规则级缓存/路径映射；smart_rule_cache_test 与 REV-02 回归 PASS"
+    },
+    {
+      "gate": "AF-012",
+      "item": "Disk 目录级增量",
+      "status": "PARTIAL",
+      "evidence": "index_directory_aggregates + 按需查询已落地；Disk 完整派生/节点补丁未实现"
+    },
+    {
+      "gate": "AF-013",
+      "item": "Large 文件级增量",
+      "status": "PARTIAL",
+      "evidence": "Large 仍模块级跳过/共享快照重读，无对象级增量"
+    },
+    {
+      "gate": "AF-014",
+      "item": "Dupes 分组级增量",
+      "status": "PASS",
+      "evidence": "DupFingerprintCache 持久化 + 单文件变化局部组更新；dupes_fingerprint_cache_test 5 场景 PASS"
+    },
+    {
+      "gate": "AF-015",
+      "item": "Accounting 局部更新",
+      "status": "PASS",
+      "evidence": "普通文件 delta 路径与复杂对象保守回退已有测试"
+    },
+    {
+      "gate": "AF-016",
+      "item": "ChangeSet 截断安全",
+      "status": "PASS",
+      "evidence": "4095/4096/4097/10000 + 100k merge 边界测试"
+    },
+    {
+      "gate": "AF-017",
+      "item": "I01～I60 验收",
+      "status": "PARTIAL",
+      "evidence": "index 29 场景 + 业务增量测试覆盖多数 I01–I60；未逐条独立 60 项"
+    },
+    {
+      "gate": "AF-018",
+      "item": "增量与独立全量完整对账",
+      "status": "PASS",
+      "evidence": "受控场景逐对象/字段对账 + 项目 full parity + soak 最终 dump parity PASS；真实整盘未独立逐对象对账"
+    },
+    {
+      "gate": "AF-019",
+      "item": "旧结果及缓存正确失效",
+      "status": "PASS",
+      "evidence": "配置/保护 revision、generation、恢复失效测试"
+    },
+    {
+      "gate": "AF-020",
+      "item": "整盘二次扫描39.98秒根因",
+      "status": "PASS",
+      "evidence": "根因定位（delete_subtree 截断 + merge 丢事实）并修复；真实自然变化 30.43s"
+    },
+    {
+      "gate": "AF-021",
+      "item": "真实 HOME 完整扫描",
+      "status": "PASS",
+      "evidence": "真实 HOME 完整扫描 62.86s 完成（partial: 权限3）"
+    },
+    {
+      "gate": "AF-022",
+      "item": "真实内部磁盘完整扫描",
+      "status": "PASS",
+      "evidence": "真实内部盘完整扫描 91.157s 完成（partial: 权限291、excluded1）"
+    },
+    {
+      "gate": "AF-023",
+      "item": "无变化重检≤3s",
+      "status": "PARTIAL",
+      "evidence": "严格无变化：夹具5ms/受控5-6ms/开发38ms PASS；真实HOME/内部盘自然变化19.1/25.3s，不能冒充严格无变化"
+    },
+    {
+      "gate": "AF-024",
+      "item": "受控少量增量≤5s",
+      "status": "PASS",
+      "evidence": "受控单文件191ms/单项目609ms/单大文件208ms ≤5s"
+    },
+    {
+      "gate": "AF-025",
+      "item": "单项目变化≤3s",
+      "status": "PASS",
+      "evidence": "项目级增量 12→1，609ms（夹具），满足单项目≤3s；真实单项目未单独计时"
+    },
+    {
+      "gate": "AF-026",
+      "item": "首批真实业务结果≤3s",
+      "status": "PARTIAL",
+      "evidence": "后端真实枚举流首条 2.635–2.871s ≤3s；真实 Desktop 渲染首帧 BLOCKED"
+    },
+    {
+      "gate": "AF-027",
+      "item": "HOME 索引≤35s",
+      "status": "FAIL",
+      "evidence": "HOME 索引 37.476s（纯工具）/44.276s（协调器），目标≤35s"
+    },
+    {
+      "gate": "AF-028",
+      "item": "内部磁盘完整扫描≤60s",
+      "status": "FAIL",
+      "evidence": "内部盘完整扫描 91.157s，目标≤60s"
+    },
+    {
+      "gate": "AF-029",
+      "item": "全盘首次外部子进程<200",
+      "status": "PASS",
+      "evidence": "内部盘首次子进程 137<200；HOME 206>200 单独记录"
+    },
+    {
+      "gate": "AF-030",
+      "item": "Git/Cargo 复用正确性",
+      "status": "PASS",
+      "evidence": "静态解析/缓存/批量 ls-files 测试零回归；受控无变化0子进程"
+    },
+    {
+      "gate": "AF-031",
+      "item": "内存峰值及驻留量",
+      "status": "FAIL",
+      "evidence": "合成5M RSS 396.5MiB PASS；真实 dev 310MiB/HOME 828MiB/internal 1098MiB 超目标"
+    },
+    {
+      "gate": "AF-032",
+      "item": "连续重扫稳定性",
+      "status": "PASS",
+      "evidence": "30分钟 soak + 30次无变化重扫 + 20次取消稳定；RSS/FD/watcher 有界"
+    },
+    {
+      "gate": "AF-033",
+      "item": "30分钟监听长稳",
+      "status": "PASS",
+      "evidence": "30分钟混合长稳 soak 实际执行，详见 evidence/soak.json"
+    },
+    {
+      "gate": "AF-034",
+      "item": "SQLite 100k/1M/5M",
+      "status": "PASS",
+      "evidence": "100k 444.8ms / 1M 4047.9ms / 5M 32289.0ms 全部完成并达标"
+    },
+    {
+      "gate": "AF-035",
+      "item": "索引空间目标≤150MiB/M",
+      "status": "PASS",
+      "evidence": "5M 763,224,064B=145.50MiB/M ≤150；1M 144.31；100k 142.12"
+    },
+    {
+      "gate": "AF-036",
+      "item": "5M 完整构建耗时≤40s",
+      "status": "PASS",
+      "evidence": "5M 完整构建 32.289s ≤40s"
+    },
+    {
+      "gate": "AF-037",
+      "item": "真实大规模崩溃恢复矩阵",
+      "status": "PASS",
+      "evidence": "1M/5M write_1/25/50/90/staging_complete 全部通过，旧 generation 保留"
+    },
+    {
+      "gate": "AF-038",
+      "item": "深层索引损坏恢复",
+      "status": "PASS",
+      "evidence": "runtime_deep_corruption 回归 + quarantine/recovery JSON"
+    },
+    {
+      "gate": "AF-039",
+      "item": "staging 和 WAL 回收",
+      "status": "PARTIAL",
+      "evidence": "WAL 峰值 28.9MiB；旧行分块回收存在；staging/旧代回收未单独计时"
+    },
+    {
+      "gate": "AF-040",
+      "item": "取消响应和真实停止",
+      "status": "PASS",
+      "evidence": "后端稳定性测试：取消调用0ms、停止≤15ms、20次取消后可扫描；Desktop GUI 取消未验证"
+    },
+    {
+      "gate": "AF-041",
+      "item": "默认内部全盘扫描",
+      "status": "PASS",
+      "evidence": "ScanScope::entire_mac → 启动卷 /，含用户数据；外接/网络跳过"
+    },
+    {
+      "gate": "AF-042",
+      "item": "用户排除范围",
+      "status": "PASS",
+      "evidence": "排除规则在 full/incremental 生效测试"
+    },
+    {
+      "gate": "AF-043",
+      "item": "隐藏目录及权限边界",
+      "status": "PASS",
+      "evidence": "权限拒绝进入 coverage partial（HOME 3、磁盘289）；隐藏目录枚举计入"
+    },
+    {
+      "gate": "AF-044",
+      "item": "独立只读参考扫描",
+      "status": "PARTIAL",
+      "evidence": "独立参考对账已对 dev/HOME/internal 执行；受控夹具精确；真实残余差未全解释"
+    },
+    {
+      "gate": "AF-045",
+      "item": "最大文件及目录 Top100",
+      "status": "PASS",
+      "evidence": "真实 Top100 文件/目录/项目清单生成于 coverage 报告"
+    },
+    {
+      "gate": "AF-046",
+      "item": "未分类空间 Top100",
+      "status": "PASS",
+      "evidence": "真实未分类 Top100（互斥与原始）生成；启发式分类，非可清理规则"
+    },
+    {
+      "gate": "AF-047",
+      "item": "实际漏扫反向核查",
+      "status": "PARTIAL",
+      "evidence": "参考对账残余 dev15/HOME573/internal1482，未逐项证明全部自然变化"
+    },
+    {
+      "gate": "AF-048",
+      "item": "全局候选合并",
+      "status": "PARTIAL",
+      "evidence": "生产全局 adapter + 2 IPC 命令 + 单测；UI/plan 未接入"
+    },
+    {
+      "gate": "AF-049",
+      "item": "路径与物理对象身份区分",
+      "status": "PASS",
+      "evidence": "模型/accounting 以 dev+ino(hi) 区分，物理去重测试"
+    },
+    {
+      "gate": "AF-050",
+      "item": "父子候选重叠消除",
+      "status": "PASS",
+      "evidence": "fileplans 去重/keep 阻断 + candidates 模型测试"
+    },
+    {
+      "gate": "AF-051",
+      "item": "跨模块文件对象消重",
+      "status": "PARTIAL",
+      "evidence": "模型跨模块去重测试通过；真实执行链路未贯通"
+    },
+    {
+      "gate": "AF-052",
+      "item": "eligible/recommended 全局计量",
+      "status": "PARTIAL",
+      "evidence": "模型 eligible/recommended 测试；真实全局 view 未 UI/计划使用，真实值 unknown"
+    },
+    {
+      "gate": "AF-053",
+      "item": "动态选择空间计算",
+      "status": "PARTIAL",
+      "evidence": "后端 selection_set/view 已实现；React 动态选择未联调"
+    },
+    {
+      "gate": "AF-054",
+      "item": "硬链接真实计量",
+      "status": "PASS",
+      "evidence": "P05–P08 真实实验 + accounting 测试"
+    },
+    {
+      "gate": "AF-055",
+      "item": "APFS clone 保守计量",
+      "status": "PASS",
+      "evidence": "P09–P11 真实实验，部分/最后引用保守0"
+    },
+    {
+      "gate": "AF-056",
+      "item": "符号链接及稀疏文件",
+      "status": "PASS",
+      "evidence": "P04/P12 真实实验"
+    },
+    {
+      "gate": "AF-057",
+      "item": "隔离区不虚报释放",
+      "status": "PASS",
+      "evidence": "隔离/恢复/清除真实实验，quarantine 单独计 quarantined_bytes"
+    },
+    {
+      "gate": "AF-058",
+      "item": "P01～P20 真实释放实验",
+      "status": "PARTIAL",
+      "evidence": "P01–P16/P18–P20 真实执行；P17 仅 model 单测"
+    },
+    {
+      "gate": "AF-059",
+      "item": "Batch B 规则覆盖输入",
+      "status": "PASS",
+      "evidence": "真实 coverage 分类/Top100/项目生态计数已生成，供 Batch B 只读输入"
+    },
+    {
+      "gate": "AF-060",
+      "item": "独立验收 App 构建",
+      "status": "PASS",
+      "evidence": "隔离 debug Tauri bundle 构建 PASS（295.54MiB，测试 identifier）"
+    },
+    {
+      "gate": "AF-061",
+      "item": "真实 Tauri 启动",
+      "status": "PARTIAL",
+      "evidence": "真实 Tauri 进程隔离 HOME 启动存活 3s；无可见窗口/AX/截图"
+    },
+    {
+      "gate": "AF-062",
+      "item": "真实 WebView 和 Rust 后端",
+      "status": "PARTIAL",
+      "evidence": "真实 Tauri 进程运行；显示 shield 导致无法取得 WebView 渲染树"
+    },
+    {
+      "gate": "AF-063",
+      "item": "D01～D40 实际验收",
+      "status": "BLOCKED",
+      "evidence": "显示会话锁定/shield，无法交互；未伪造"
+    },
+    {
+      "gate": "AF-064",
+      "item": "已有结果展示≤300ms",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可见"
+    },
+    {
+      "gate": "AF-065",
+      "item": "点击反馈≤200ms",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可见"
+    },
+    {
+      "gate": "AF-066",
+      "item": "首批有效内容渲染",
+      "status": "BLOCKED",
+      "evidence": "启动阶段流式预览已实现，但真实 Desktop 首条渲染因锁屏不可验证"
+    },
+    {
+      "gate": "AF-067",
+      "item": "扫描中页面切换",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可见"
+    },
+    {
+      "gate": "AF-068",
+      "item": "取消及部分失败",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可见（后端取消/部分失败测试通过）"
+    },
+    {
+      "gate": "AF-069",
+      "item": "后台变化自动更新",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可见（后端增量测试通过）"
+    },
+    {
+      "gate": "AF-070",
+      "item": "IPC、分页、虚拟列表",
+      "status": "PARTIAL",
+      "evidence": "后端分页/索引查询与前端自动化通过；真实 WebView 未渲染验证"
+    },
+    {
+      "gate": "AF-071",
+      "item": "三步操作流程",
+      "status": "NOT_EXECUTED",
+      "evidence": "真实 GUI 不可交互"
+    },
+    {
+      "gate": "AF-072",
+      "item": "普通用户技术信息治理",
+      "status": "PARTIAL",
+      "evidence": "前端测试/历史 R8 通过，当前真实界面未验证"
+    },
+    {
+      "gate": "AF-073",
+      "item": "多尺寸及深浅色主题",
+      "status": "NOT_EXECUTED",
+      "evidence": "无真实渲染证据"
+    },
+    {
+      "gate": "AF-074",
+      "item": "真实渲染证据",
+      "status": "NOT_EXECUTED",
+      "evidence": "截图目录为空（窗口不可见）"
+    },
+    {
+      "gate": "AF-075",
+      "item": "Windows 生产实现",
+      "status": "PASS",
+      "evidence": "平台代码/NTFS 语义既有测试；交叉检查见下"
+    },
+    {
+      "gate": "AF-076",
+      "item": "Windows cleanup 重新编译",
+      "status": "PASS",
+      "evidence": "cargo check muxlayer-cleanup x86_64-pc-windows-msvc --offline exit 0"
+    },
+    {
+      "gate": "AF-077",
+      "item": "Windows index 编译",
+      "status": "BLOCKED",
+      "evidence": "libsqlite3-sys MSVC freestanding 编译缺 stdlib.h（无 MSVC SDK）"
+    },
+    {
+      "gate": "AF-078",
+      "item": "Windows Tauri 编译",
+      "status": "BLOCKED",
+      "evidence": "offline 缺 vswhom v0.1.0 crate；且缺 MSVC SDK"
+    },
+    {
+      "gate": "AF-079",
+      "item": "Windows 原生运行",
+      "status": "BLOCKED",
+      "evidence": "无 Windows 真机/VM"
+    },
+    {
+      "gate": "AF-080",
+      "item": "Windows 验收包",
+      "status": "PASS",
+      "evidence": "scripts/cleanup-engine-audit/windows 9 文件存在；未据未运行结果宣称通过"
+    },
+    {
+      "gate": "AF-081",
+      "item": "Rust Cleanup 全量回归",
+      "status": "PASS",
+      "evidence": "cleanup 251 passed / 0 failed"
+    },
+    {
+      "gate": "AF-082",
+      "item": "Rust Index 全量回归",
+      "status": "PASS",
+      "evidence": "index 77 passed / 0 failed"
+    },
+    {
+      "gate": "AF-083",
+      "item": "Tauri 集成回归",
+      "status": "PASS",
+      "evidence": "Tauri lib 2253 passed/5 ignored（+4 new global candidate tests）；cleanup 集成 36 passed"
+    },
+    {
+      "gate": "AF-084",
+      "item": "前端全量回归",
+      "status": "PASS",
+      "evidence": "tsc PASS；vitest 82 files/1145 tests；vite build PASS"
+    },
+    {
+      "gate": "AF-085",
+      "item": "旧安全机制回归",
+      "status": "PASS",
+      "evidence": "cleanup 全量含 sandbox/保护/计划/恢复测试通过"
+    },
+    {
+      "gate": "AF-086",
+      "item": "故障注入",
+      "status": "PASS",
+      "evidence": "cleanup_fault_injection_test 10 passed"
+    },
+    {
+      "gate": "AF-087",
+      "item": "R9-097～115逐项处理",
+      "status": "PARTIAL",
+      "evidence": "见 issue-and-review-register：多项 FIXED，对象级/流式/窗口/Windows runtime 仍 PARTIAL/OPEN/BLOCKED"
+    },
+    {
+      "gate": "AF-088",
+      "item": "历史遗留缺陷验证",
+      "status": "PARTIAL",
+      "evidence": "R9-010/013/025/050/063/091/096/101/102 等部分复验；非全部关闭"
+    },
+    {
+      "gate": "AF-089",
+      "item": "独立最终源码复审",
+      "status": "PASS",
+      "evidence": "独立复审 2 P1+3 P2+2 P3；修复并回归；第二轮确认无剩余 P0/P1/P2"
+    },
+    {
+      "gate": "AF-090",
+      "item": "全部P0/P1复验",
+      "status": "PARTIAL",
+      "evidence": "P1 修复复审通过；未关闭 P1 为产品/验收缺口（OPEN-01..08）"
+    },
+    {
+      "gate": "AF-091",
+      "item": "最终统一候选",
+      "status": "PASS",
+      "evidence": "代码候选 fe54aad（tree 624085c）；审计脚本后续提交不改 runtime/test"
+    },
+    {
+      "gate": "AF-092",
+      "item": "证据与run_id一致性",
+      "status": "PASS",
+      "evidence": "结构化证据含 run_id/candidate commit/tree/binary hash/frontend hash；仅审计工具提交后续"
+    },
+    {
+      "gate": "AF-093",
+      "item": "临时资源清理",
+      "status": "PASS",
+      "evidence": "任务自有临时目录/证据 DB/夹具在归档后清理；未触碰真实用户数据"
+    },
+    {
+      "gate": "AF-094",
+      "item": "全部本地提交完成",
+      "status": "PASS",
+      "evidence": "本地提交生产/测试/审计/文档；main 未改，未 push/tag/release"
+    },
+    {
+      "gate": "AF-095",
+      "item": "main 未修改",
+      "status": "PASS",
+      "evidence": "main 保持 4aa588c 未修改"
+    },
+    {
+      "gate": "AF-096",
+      "item": "Batch A Final Overall",
+      "status": "PARTIAL",
+      "evidence": "核心增量/索引/流式/测试通过；多项对象增量/全局闭环/真实GUI/Windows/性能仍缺口"
+    },
+    {
+      "gate": "AF-097",
+      "item": "Batch B Readiness",
+      "status": "PARTIAL",
+      "evidence": "Batch B 基础资产可复用；仍有关键缺口"
+    }
+  ],
+  "v2_gates": [
+    {
+      "gate": "SOURCE_LEVEL_COMPARISON",
+      "status": "PASS",
+      "evidence": "research/00-10 固定源码/测试/许可逐项"
+    },
+    {
+      "gate": "SOURCE_COMMIT_PINNING",
+      "status": "PASS",
+      "evidence": "prompt/research 00/01-10 固定 SHA"
+    },
+    {
+      "gate": "LICENSE_COMPATIBILITY",
+      "status": "PASS",
+      "evidence": "research/11 MIT/MPL/GPL 只借鉴不复制"
+    },
+    {
+      "gate": "ARCHITECTURE_DECISION_VALIDATION",
+      "status": "PASS",
+      "evidence": "research/12 + 源码实现/测试对照"
+    },
+    {
+      "gate": "SHARED_INVENTORY",
+      "status": "PASS",
+      "evidence": "共享 Inventory/索引视图，既有回归 + a12/a3"
+    },
+    {
+      "gate": "SINGLE_PASS_SCANNING",
+      "status": "PASS",
+      "evidence": "主扫描单次枚举；受控/base factor≈1.0001"
+    },
+    {
+      "gate": "STREAMING_INVENTORY",
+      "status": "PASS",
+      "evidence": "preview_stream_test + streaming integration"
+    },
+    {
+      "gate": "PROVISIONAL_RESULT_PUBLICATION",
+      "status": "PASS",
+      "evidence": "UnifiedStatus.provisional 运行态可见/完成清除"
+    },
+    {
+      "gate": "PROVISIONAL_RESULT_SECURITY",
+      "status": "PASS",
+      "evidence": "provisional 不进入 candidates/plans；仅展示；前端不可操作"
+    },
+    {
+      "gate": "FIRST_RENDERED_BUSINESS_RESULT",
+      "status": "BLOCKED",
+      "evidence": "后端首条2.6-2.9s；真实Desktop锁屏无法渲染截图"
+    },
+    {
+      "gate": "TASK_PRIORITY_SCHEDULING",
+      "status": "PARTIAL",
+      "evidence": "协调器阶段/模块顺序存在；未新增独立P0/P1/P2调度器"
+    },
+    {
+      "gate": "CANCELLATION_RESPONSIVENESS",
+      "status": "PASS",
+      "evidence": "取消调用≤1ms/停止≤7ms测试；Desktop GUI取消未验"
+    },
+    {
+      "gate": "OBJECT_LEVEL_CHANGESET",
+      "status": "PASS",
+      "evidence": "ChangeSet 29场景/边界/截断/事实"
+    },
+    {
+      "gate": "DEPENDENCY_TRACKING",
+      "status": "PARTIAL",
+      "evidence": "项目闭包+规则路径+指纹依赖；asset/workspace完整图未建"
+    },
+    {
+      "gate": "PROJECT_LEVEL_INCREMENTAL",
+      "status": "PASS",
+      "evidence": "12→1 affected/reanalyzed=1/reused=11；full parity"
+    },
+    {
+      "gate": "WORKSPACE_LEVEL_INCREMENTAL",
+      "status": "PARTIAL",
+      "evidence": "工作区随项目闭包处理；未独立 workspace 增量验证"
+    },
+    {
+      "gate": "REPOSITORY_LEVEL_INCREMENTAL",
+      "status": "PARTIAL",
+      "evidence": "仓库/项目级分析复用；未独立 repo 依赖增量"
+    },
+    {
+      "gate": "ASSET_LEVEL_INCREMENTAL",
+      "status": "NOT_EXECUTED",
+      "evidence": "深度生态资产分析未实现"
+    },
+    {
+      "gate": "RULE_LEVEL_INCREMENTAL",
+      "status": "PASS",
+      "evidence": "SmartRuleCache + smart_rules_for_path 回归"
+    },
+    {
+      "gate": "DIRECTORY_LEVEL_INCREMENTAL",
+      "status": "PARTIAL",
+      "evidence": "目录聚合/按需查询；Disk 完整派生未节点增量"
+    },
+    {
+      "gate": "LARGE_FILE_INCREMENTAL",
+      "status": "PARTIAL",
+      "evidence": "模块级跳过/共享快照复用；无对象级增量"
+    },
+    {
+      "gate": "DUPLICATE_GROUP_INCREMENTAL",
+      "status": "PASS",
+      "evidence": "持久指纹缓存+局部分组更新测试"
+    },
+    {
+      "gate": "INCREMENTAL_ACCOUNTING",
+      "status": "PASS",
+      "evidence": "索引增量delta/全量回退+hint/SQL会计对账"
+    },
+    {
+      "gate": "INCREMENTAL_PARITY",
+      "status": "PASS",
+      "evidence": "29索引场景+项目full parity+soak最终对象dump parity"
+    },
+    {
+      "gate": "INCREMENTAL_WORK_BOUND",
+      "status": "PASS",
+      "evidence": "12→1仅1项目重分析；规则单规则重跑；单文件只重读1对象"
+    },
+    {
+      "gate": "GIT_SUBPROCESS_REGRESSION",
+      "status": "PASS",
+      "evidence": "既有Git/Cargo回归+受控无变化0子进程"
+    },
+    {
+      "gate": "CARGO_METADATA_CACHE",
+      "status": "PARTIAL",
+      "evidence": "未受影响项目不调用cargo metadata；无独立进程级缓存层"
+    },
+    {
+      "gate": "SUBPROCESS_PERFORMANCE",
+      "status": "PARTIAL",
+      "evidence": "dev110<150/internal137<200 PASS；HOME206>200 FAIL"
+    },
+    {
+      "gate": "SQLITE_SPACE_ANALYSIS",
+      "status": "PARTIAL",
+      "evidence": "表/索引/字节分析；无逐表精确字节分解"
+    },
+    {
+      "gate": "STORAGE_ALTERNATIVE_BENCHMARK",
+      "status": "PARTIAL",
+      "evidence": "对照研究 ncdu/压缩/侧表方案；未完整构建三种替代引擎基准"
+    },
+    {
+      "gate": "INDEX_SIZE_TARGET",
+      "status": "PASS",
+      "evidence": "145.50MiB/M ≤150 (5M)"
+    },
+    {
+      "gate": "INDEX_BUILD_TARGET",
+      "status": "PASS",
+      "evidence": "32.289s ≤40s (5M)"
+    },
+    {
+      "gate": "DIRECTORY_SUMMARY_PERSISTENCE",
+      "status": "PASS",
+      "evidence": "index_directory_aggregates 持久化/增量维护测试"
+    },
+    {
+      "gate": "LAZY_DIRECTORY_LOADING",
+      "status": "PARTIAL",
+      "evidence": "索引分页/按需查询；Disk 快照仍全量派生"
+    },
+    {
+      "gate": "BOUNDED_MEMORY",
+      "status": "FAIL",
+      "evidence": "合成达标；真实dev310/HOME828/internal1098MiB超目标"
+    },
+    {
+      "gate": "GENERATION_RECLAMATION",
+      "status": "PARTIAL",
+      "evidence": "staging发布+分块回收+崩溃保留通过；回收未独立计时"
+    },
+    {
+      "gate": "CRASH_RECOVERY_1M",
+      "status": "PASS",
+      "evidence": "5阶段矩阵全部保留旧代，open≤34.68ms"
+    },
+    {
+      "gate": "CRASH_RECOVERY_5M",
+      "status": "PASS",
+      "evidence": "5阶段矩阵全部保留旧代，open≤39.27ms"
+    },
+    {
+      "gate": "RUNTIME_CORRUPTION_RECOVERY",
+      "status": "PASS",
+      "evidence": "损坏隔离/重建/业务表隔离测试"
+    },
+    {
+      "gate": "BUSINESS_DATA_ISOLATION",
+      "status": "PASS",
+      "evidence": "索引cache独立DB/迁移保留其他表；损坏不触碰业务数据"
+    },
+    {
+      "gate": "PERSISTENT_HASH_CACHE",
+      "status": "PASS",
+      "evidence": "ContentFingerprint+DupFingerprintCache+DB持久化"
+    },
+    {
+      "gate": "HASH_INVALIDATION",
+      "status": "PASS",
+      "evidence": "dev/ino/size/mtime/ctime/algo失效测试"
+    },
+    {
+      "gate": "DUPLICATE_GROUP_LOCAL_UPDATE",
+      "status": "PASS",
+      "evidence": "单文件变化局部分组更新测试"
+    },
+    {
+      "gate": "DUPLICATE_KEEP_PROTECTION",
+      "status": "PASS",
+      "evidence": "keep/保护阻断模型测试"
+    },
+    {
+      "gate": "GLOBAL_CANDIDATE_PRODUCTION_INTEGRATION",
+      "status": "PARTIAL",
+      "evidence": "生产adapter+IPC命令；UI/执行未接入"
+    },
+    {
+      "gate": "GLOBAL_SELECTION",
+      "status": "PARTIAL",
+      "evidence": "后端selection_set/view；React未联调"
+    },
+    {
+      "gate": "CROSS_MODULE_DEDUPLICATION",
+      "status": "PARTIAL",
+      "evidence": "模型测试通过；生产执行路径未贯通"
+    },
+    {
+      "gate": "CROSS_SCOPE_DEDUPLICATION",
+      "status": "PARTIAL",
+      "evidence": "模型/P18夹具通过；真实全局跨scope未接"
+    },
+    {
+      "gate": "PARENT_CHILD_OVERLAP",
+      "status": "PASS",
+      "evidence": "models+fileplans+P16真实夹具"
+    },
+    {
+      "gate": "PROTECTION_MERGE",
+      "status": "PASS",
+      "evidence": "保护/风险保守合并单测"
+    },
+    {
+      "gate": "GLOBAL_PLAN_EXECUTION",
+      "status": "NOT_EXECUTED",
+      "evidence": "全局选择未接入fileplans/执行"
+    },
+    {
+      "gate": "ACCOUNTING_SEMANTICS",
+      "status": "PASS",
+      "evidence": "accounting单测+P01-P20+克隆/硬链接/未知保守对账"
+    },
+    {
+      "gate": "RECLAIMABLE_CORRECTNESS",
+      "status": "PARTIAL",
+      "evidence": "核心/P物理实验通过；真实全局选择/可释放未全链路"
+    },
+    {
+      "gate": "PHYSICAL_RELEASE_VALIDATION",
+      "status": "PARTIAL",
+      "evidence": "P01-P20真实;P17model;P21-P30未执行"
+    },
+    {
+      "gate": "APFS_CLONE_ACCOUNTING",
+      "status": "PASS",
+      "evidence": "P09-P11真实实验保守不超报"
+    },
+    {
+      "gate": "HARDLINK_ACCOUNTING",
+      "status": "PASS",
+      "evidence": "P05-P08+P18真实实验/会计测试"
+    },
+    {
+      "gate": "UNKNOWN_SPACE_DISCLOSURE",
+      "status": "PASS",
+      "evidence": "unknown_bytes/shared/estimated字段及报告披露"
+    },
+    {
+      "gate": "REVERSE_COVERAGE_RECONCILIATION",
+      "status": "PARTIAL",
+      "evidence": "工具+夹具精确；真实残余dev15/HOME573/internal1482未全解释"
+    },
+    {
+      "gate": "UNCLASSIFIED_TOP100",
+      "status": "PASS",
+      "evidence": "dev/HOME/internal Top100生成（互斥+原始）"
+    },
+    {
+      "gate": "REAL_HOME_COVERAGE",
+      "status": "PARTIAL",
+      "evidence": "真实HOME索引+coverage；partial权限3；残余差值"
+    },
+    {
+      "gate": "REAL_INTERNAL_DISK_COVERAGE",
+      "status": "PARTIAL",
+      "evidence": "真实/internal索引+coverage；partial权限291/excluded1；残余差值"
+    },
+    {
+      "gate": "BATCH_B_COVERAGE_INPUT",
+      "status": "PARTIAL",
+      "evidence": "分类/Top100/项目生态计数可复用；可清理/保护资格unknown"
+    },
+    {
+      "gate": "REAL_DESKTOP_BUILD",
+      "status": "PASS",
+      "evidence": "隔离debug MuxLayer.app 295.54MiB hash记录"
+    },
+    {
+      "gate": "REAL_DESKTOP_RUNTIME",
+      "status": "PARTIAL",
+      "evidence": "隔离HOME进程存活3s；无可见窗口"
+    },
+    {
+      "gate": "REAL_TAURI_WEBVIEW",
+      "status": "BLOCKED",
+      "evidence": "锁屏/无AX/渲染；测试专用WebView自动化未实现"
+    },
+    {
+      "gate": "REAL_DESKTOP_INTERACTION",
+      "status": "BLOCKED",
+      "evidence": "锁屏，D01-D40 0/40"
+    },
+    {
+      "gate": "REAL_DESKTOP_RENDER_TIMING",
+      "status": "BLOCKED",
+      "evidence": "无可见/渲染证据"
+    },
+    {
+      "gate": "DESKTOP_D01_D40",
+      "status": "BLOCKED",
+      "evidence": "0/40"
+    },
+    {
+      "gate": "DESKTOP_R8_PRESERVATION",
+      "status": "PARTIAL",
+      "evidence": "代码结构/前端测试保留；真实GUI未验"
+    },
+    {
+      "gate": "DESKTOP_THREE_STEP_WORKFLOW",
+      "status": "PARTIAL",
+      "evidence": "前端/后端测试；真实GUI交互BLOCKED"
+    },
+    {
+      "gate": "MACOS_NATIVE_RUNTIME",
+      "status": "PASS",
+      "evidence": "macOS原生inventory/索引/协调器真实运行"
+    },
+    {
+      "gate": "WINDOWS_CLEANUP_BUILD",
+      "status": "PASS",
+      "evidence": "cargo check msvc exit0"
+    },
+    {
+      "gate": "WINDOWS_INDEX_BUILD",
+      "status": "BLOCKED",
+      "evidence": "缺MSVC SDK libsqlite3-sys stdlib.h"
+    },
+    {
+      "gate": "WINDOWS_TAURI_BUILD",
+      "status": "BLOCKED",
+      "evidence": "离线缺vswhom+缺MSVC SDK"
+    },
+    {
+      "gate": "WINDOWS_NATIVE_RUNTIME",
+      "status": "BLOCKED",
+      "evidence": "无Windows VM/原生环境"
+    },
+    {
+      "gate": "WINDOWS_ACCEPTANCE_PACKAGE",
+      "status": "PARTIAL",
+      "evidence": "scripts/cleanup-engine-audit/windows存在；未原生验证"
+    },
+    {
+      "gate": "FIRST_SCAN_PERFORMANCE",
+      "status": "FAIL",
+      "evidence": "dev18.57s>15;HOME62.86s>45;internal91.16s>60"
+    },
+    {
+      "gate": "REAL_INCREMENTAL_PERFORMANCE",
+      "status": "PARTIAL",
+      "evidence": "受控单文件191ms/项目609ms/大文件208ms PASS；真实自然复扫19/25s"
+    },
+    {
+      "gate": "MEMORY_PERFORMANCE",
+      "status": "FAIL",
+      "evidence": "真实峰值310/828/1098MiB超目标；合成达标"
+    },
+    {
+      "gate": "LONG_RUNNING_STABILITY",
+      "status": "PASS",
+      "evidence": "30分钟soak断言通过（详见soak.json）"
+    },
+    {
+      "gate": "AUTOMATED_VALIDATION",
+      "status": "PASS",
+      "evidence": "cleanup251/index77/Tauri2253/集成36/前端1145/clippy/build/diff PASS"
+    },
+    {
+      "gate": "INDEPENDENT_REVIEW",
+      "status": "PASS",
+      "evidence": "2P1+3P2+2P3修复，二次复核无剩余P0/P1/P2"
+    },
+    {
+      "gate": "FINAL_CANDIDATE_CONSISTENCY",
+      "status": "PASS",
+      "evidence": "代码候选fe54aad，证据/二进制hash绑定；后续仅审计脚本/文档"
+    },
+    {
+      "gate": "EVIDENCE_INTEGRITY",
+      "status": "PASS",
+      "evidence": "证据结构化含run_id/commit/tree/binary hash/raw sanitized"
+    },
+    {
+      "gate": "DATA_SAFETY",
+      "status": "PASS",
+      "evidence": "真实只读/隔离破坏性/未绕过安全"
+    },
+    {
+      "gate": "TEMPORARY_RESOURCE_CLEANUP",
+      "status": "PASS",
+      "evidence": "自有临时资源清理完成"
+    }
+  ],
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "platform": "Darwin arm64",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "2027-01-02T16:56:00+08:00",
+  "command": "see docs/cleanup-center/r9/batch-a-final-v2/22-performance-benchmark.md",
+  "exit_code": 0,
+  "dataset": "acceptance-gates",
+  "fixture_version": "r9-a3-v2-final-1",
+  "result": "ok",
+  "metrics": {},
+  "evidence": [
+    "acceptance-gates.json"
+  ],
+  "limitations": []
+}

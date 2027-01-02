@@ -153,6 +153,208 @@ pub struct DupProgress {
     pub elapsed_ms: i64,
 }
 
+/// Version of the persistent content-fingerprint scheme. Bump this whenever
+/// the sampling layout or hash algorithm changes so old cached values can
+/// never be reinterpreted under the new semantics.
+pub const CONTENT_FINGERPRINT_VERSION: u32 = 1;
+
+/// Persistent content fingerprint for one physical file object. A cache entry
+/// is only trusted while the object's volume/identity, logical size, mtime and
+/// ctime still match exactly and the algorithm version is current. Path,
+/// size and mtime alone are never sufficient (mtime can be restored; ctime and
+/// identity catch replacement).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentFingerprint {
+    pub dev: u64,
+    #[serde(default)]
+    pub ino_hi: u64,
+    pub ino: u64,
+    pub logical_size: u64,
+    pub mtime_ns: i64,
+    pub ctime_ms: i64,
+    #[serde(default)]
+    pub sample_hash: Option<String>,
+    #[serde(default)]
+    pub full_hash: Option<String>,
+    pub algorithm_version: u32,
+    #[serde(default)]
+    pub observed_revision: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DupFingerprintCache {
+    #[serde(default)]
+    pub entries: HashMap<String, ContentFingerprint>,
+    #[serde(default)]
+    pub revision: u64,
+    /// Keys created or changed since the cache was loaded (not serialised).
+    #[serde(skip)]
+    pub dirty: std::collections::HashSet<String>,
+}
+
+impl DupFingerprintCache {
+    pub fn object_key(dev: u64, ino_hi: u64, ino: u64) -> String {
+        format!("{dev}:{ino_hi}:{ino}")
+    }
+
+    fn candidate_key(c: &Candidate) -> String {
+        Self::object_key(c.identity.dev, c.identity.ino_hi, c.identity.ino)
+    }
+
+    /// Return the cached fingerprint only if every validity condition holds.
+    fn valid_entry(&self, c: &Candidate) -> Option<&ContentFingerprint> {
+        let e = self.entries.get(&Self::candidate_key(c))?;
+        if e.algorithm_version != CONTENT_FINGERPRINT_VERSION {
+            return None;
+        }
+        if e.dev != c.identity.dev
+            || e.ino_hi != c.identity.ino_hi
+            || e.ino != c.identity.ino
+            || e.logical_size != c.size
+            || e.mtime_ns != c.identity.mtime_ns
+            || e.ctime_ms != c.ctime_ms
+        {
+            return None;
+        }
+        Some(e)
+    }
+
+    fn record_sample(&mut self, c: &Candidate, sample: String) -> bool {
+        let key = Self::candidate_key(c);
+        if let Some(existing) = self.entries.get_mut(&key) {
+            let same = existing.algorithm_version == CONTENT_FINGERPRINT_VERSION
+                && existing.dev == c.identity.dev
+                && existing.ino_hi == c.identity.ino_hi
+                && existing.ino == c.identity.ino
+                && existing.logical_size == c.size
+                && existing.mtime_ns == c.identity.mtime_ns
+                && existing.ctime_ms == c.ctime_ms;
+            if same {
+                if existing.sample_hash.as_deref() == Some(sample.as_str()) {
+                    return false;
+                }
+                existing.sample_hash = Some(sample);
+                // A changed sample invalidates any older full hash.
+                existing.full_hash = None;
+                self.revision = self.revision.saturating_add(1);
+                existing.observed_revision = self.revision;
+                self.dirty.insert(key);
+                return true;
+            }
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.entries.insert(
+            key.clone(),
+            ContentFingerprint {
+                dev: c.identity.dev,
+                ino_hi: c.identity.ino_hi,
+                ino: c.identity.ino,
+                logical_size: c.size,
+                mtime_ns: c.identity.mtime_ns,
+                ctime_ms: c.ctime_ms,
+                sample_hash: Some(sample),
+                full_hash: None,
+                algorithm_version: CONTENT_FINGERPRINT_VERSION,
+                observed_revision: self.revision,
+            },
+        );
+        self.dirty.insert(key);
+        true
+    }
+
+    fn record_full(&mut self, c: &Candidate, sample: Option<&str>, full: String) -> bool {
+        let key = Self::candidate_key(c);
+        let same = self.entries.get(&key).map(|e| {
+            e.algorithm_version == CONTENT_FINGERPRINT_VERSION
+                && e.dev == c.identity.dev
+                && e.ino_hi == c.identity.ino_hi
+                && e.ino == c.identity.ino
+                && e.logical_size == c.size
+                && e.mtime_ns == c.identity.mtime_ns
+                && e.ctime_ms == c.ctime_ms
+        });
+        if same == Some(true) {
+            let existing = self.entries.get_mut(&key).expect("checked");
+            let sample_ok = match (sample, existing.sample_hash.as_deref()) {
+                (Some(s), Some(old)) => s == old,
+                (Some(s), None) => {
+                    existing.sample_hash = Some(s.to_string());
+                    true
+                }
+                (None, _) => true,
+            };
+            if sample_ok && existing.full_hash.as_deref() == Some(full.as_str()) {
+                return false;
+            }
+            if !sample_ok {
+                // Metadata matched but sample changed: record the new sample
+                // together with the fresh full hash.
+                existing.sample_hash = sample.map(|s| s.to_string());
+            }
+            existing.full_hash = Some(full);
+            self.revision = self.revision.saturating_add(1);
+            existing.observed_revision = self.revision;
+            self.dirty.insert(key);
+            return true;
+        }
+        self.revision = self.revision.saturating_add(1);
+        self.entries.insert(
+            key.clone(),
+            ContentFingerprint {
+                dev: c.identity.dev,
+                ino_hi: c.identity.ino_hi,
+                ino: c.identity.ino,
+                logical_size: c.size,
+                mtime_ns: c.identity.mtime_ns,
+                ctime_ms: c.ctime_ms,
+                sample_hash: sample.map(|s| s.to_string()),
+                full_hash: Some(full),
+                algorithm_version: CONTENT_FINGERPRINT_VERSION,
+                observed_revision: self.revision,
+            },
+        );
+        self.dirty.insert(key);
+        true
+    }
+
+    /// Keep the cache bounded: retain the most recently observed entries.
+    pub fn prune(&mut self, max_entries: usize) -> usize {
+        if self.entries.len() <= max_entries {
+            return 0;
+        }
+        let mut by_age: Vec<(u64, String)> = self
+            .entries
+            .iter()
+            .map(|(k, e)| (e.observed_revision, k.clone()))
+            .collect();
+        by_age.sort_unstable();
+        let remove = self.entries.len().saturating_sub(max_entries);
+        for (_, key) in by_age.into_iter().take(remove) {
+            self.entries.remove(&key);
+            self.dirty.remove(&key);
+        }
+        remove
+    }
+}
+
+/// Per-scan fingerprint cache accounting (observed, never estimated).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DupFingerprintStats {
+    pub cache_used: bool,
+    pub sample_hits: u64,
+    pub sample_misses: u64,
+    pub full_hits: u64,
+    pub full_misses: u64,
+    pub full_hash_reads: u64,
+    pub bytes_hashed: u64,
+    pub bytes_reused_estimate: u64,
+    pub bytes_skipped_compare: u64,
+    pub entries_updated: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DupScanResult {
@@ -181,6 +383,8 @@ pub struct DupScanResult {
     pub coverage: Option<ScanCoverage>,
     #[serde(default)]
     pub counters: ScanCounters,
+    #[serde(default)]
+    pub fingerprint_stats: DupFingerprintStats,
 }
 
 #[derive(Debug, Clone)]
@@ -192,6 +396,7 @@ struct Candidate {
     size: u64,
     identity: FileIdentity,
     mtime_ms: i64,
+    ctime_ms: i64,
     warning_tags: Vec<String>,
 }
 
@@ -552,7 +757,7 @@ pub fn verify_duplicate_keep(keep: &DupKeepRef, cancel: &dyn Fn() -> bool) -> Re
 
 type HardlinkMap = HashMap<(u64, u64, u64), Vec<(String, u64, u64)>>;
 
-struct DupAnalyzeInput {
+struct DupAnalyzeInput<'a> {
     candidates: Vec<Candidate>,
     hardlinks: HardlinkMap,
     roots: Vec<String>,
@@ -569,6 +774,7 @@ struct DupAnalyzeInput {
     scan_id_parts: Vec<String>,
     started: std::time::Instant,
     started_ms: i64,
+    fingerprints: Option<&'a mut DupFingerprintCache>,
 }
 
 fn compare_files_verified(
@@ -634,7 +840,7 @@ fn read_full(file: &mut fs::File, buf: &mut [u8]) -> Result<usize, ReadErr> {
 }
 
 fn analyze_duplicates(
-    input: DupAnalyzeInput,
+    input: DupAnalyzeInput<'_>,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DupProgress),
 ) -> DupScanResult {
@@ -655,7 +861,15 @@ fn analyze_duplicates(
         scan_id_parts,
         started,
         started_ms,
+        mut fingerprints,
     } = input;
+    let cache_used = fingerprints.is_some();
+    let mut fp_stats = DupFingerprintStats {
+        cache_used,
+        ..Default::default()
+    };
+    let mut sample_hashes: Vec<Option<String>> = vec![None; candidates.len()];
+    let mut live_full: Vec<bool> = vec![false; candidates.len()];
     let emit = |phase: &str, done: u64, total: u64, bytes: u64| {
         progress(DupProgress {
             phase: phase.to_string(),
@@ -687,18 +901,37 @@ fn analyze_duplicates(
                     break 'fp;
                 }
                 let c = &candidates[idx];
-                match quick_fingerprint_inner(&c.path, &c.identity, cancel) {
-                    Ok(fp) => {
-                        fp_groups.entry((c.size, fp)).or_default().push(idx);
-                    }
-                    Err(ReadErr::Cancelled) => {
-                        cancelled = true;
-                        break 'fp;
-                    }
-                    Err(ReadErr::Changed) => unconfirmed += 1,
-                    Err(ReadErr::Unreadable) => {
-                        unconfirmed += 1;
-                        errors.other += 1;
+                // A cached sample is reused only when identity, size, mtime,
+                // ctime, algorithm version and trusted-change metadata still
+                // match the current candidate.
+                let cached_sample = fingerprints
+                    .as_deref()
+                    .and_then(|cache| cache.valid_entry(c))
+                    .and_then(|e| e.sample_hash.clone());
+                if let Some(sample) = cached_sample {
+                    fp_stats.sample_hits += 1;
+                    sample_hashes[idx] = Some(sample.clone());
+                    fp_groups.entry((c.size, sample)).or_default().push(idx);
+                } else {
+                    fp_stats.sample_misses += 1;
+                    match quick_fingerprint_inner(&c.path, &c.identity, cancel) {
+                        Ok(fp) => {
+                            fp_stats.entries_updated += 1;
+                            if let Some(cache) = fingerprints.as_deref_mut() {
+                                let _ = cache.record_sample(c, fp.clone());
+                            }
+                            sample_hashes[idx] = Some(fp.clone());
+                            fp_groups.entry((c.size, fp)).or_default().push(idx);
+                        }
+                        Err(ReadErr::Cancelled) => {
+                            cancelled = true;
+                            break 'fp;
+                        }
+                        Err(ReadErr::Changed) => unconfirmed += 1,
+                        Err(ReadErr::Unreadable) => {
+                            unconfirmed += 1;
+                            errors.other += 1;
+                        }
                     }
                 }
                 fp_done += 1;
@@ -729,18 +962,44 @@ fn analyze_duplicates(
                     break 'full;
                 }
                 let c = &candidates[idx];
-                match full_hash_inner(&c.path, &c.identity, cancel, &mut bytes_hashed) {
-                    Ok(h) => {
-                        by_hash.entry(h).or_default().push(idx);
-                    }
-                    Err(ReadErr::Cancelled) => {
-                        cancelled = true;
-                        break 'full;
-                    }
-                    Err(ReadErr::Changed) => unconfirmed += 1,
-                    Err(ReadErr::Unreadable) => {
-                        unconfirmed += 1;
-                        errors.other += 1;
+                let sample = sample_hashes[idx].as_deref().unwrap_or_default();
+                let cached_full = fingerprints
+                    .as_deref()
+                    .and_then(|cache| cache.valid_entry(c))
+                    .and_then(|e| {
+                        if e.sample_hash.as_deref() == Some(sample) {
+                            e.full_hash.clone()
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(hash) = cached_full {
+                    fp_stats.full_hits += 1;
+                    fp_stats.bytes_reused_estimate = fp_stats
+                        .bytes_reused_estimate
+                        .saturating_add(c.size);
+                    by_hash.entry(hash).or_default().push(idx);
+                } else {
+                    fp_stats.full_misses += 1;
+                    fp_stats.full_hash_reads += 1;
+                    match full_hash_inner(&c.path, &c.identity, cancel, &mut bytes_hashed) {
+                        Ok(h) => {
+                            live_full[idx] = true;
+                            fp_stats.entries_updated += 1;
+                            if let Some(cache) = fingerprints.as_deref_mut() {
+                                let _ = cache.record_full(c, Some(sample), h.clone());
+                            }
+                            by_hash.entry(h).or_default().push(idx);
+                        }
+                        Err(ReadErr::Cancelled) => {
+                            cancelled = true;
+                            break 'full;
+                        }
+                        Err(ReadErr::Changed) => unconfirmed += 1,
+                        Err(ReadErr::Unreadable) => {
+                            unconfirmed += 1;
+                            errors.other += 1;
+                        }
                     }
                 }
                 hash_done += 1;
@@ -758,20 +1017,34 @@ fn analyze_duplicates(
         emit("hashing", hash_done, hash_total, bytes_hashed);
     }
 
-    // Stage 4: final content confirmation. SHA-256 equality is corroborated
-    // by a streaming byte-for-byte comparison against one representative copy
-    // per group (bounded 1 MiB buffers, cancel-aware, identity re-checked
-    // before/after reading). Every member is compared once, not pairwise.
+    // Stage 4: final content confirmation. Features (groups fully hashed from
+    // live bytes this scan) get a streaming byte-for-byte comparison against
+    // one representative copy (bounded 1 MiB buffers, cancel-aware, identity
+    // re-checked before/after reading). Groups that reuse at least one
+    // persistent full hash skip this extra read: the cached SHA-256 was
+    // validated against identity/size/mtime/ctime/algorithm and execution
+    // re-verifies full hashes before quarantine.
     let mut compared_bytes = 0u64;
     let mut confirmed_groups: Vec<(u64, String, Vec<usize>)> = Vec::new();
-    let compare_total: u64 = full_groups
+    let mut compare_groups: Vec<(u64, String, Vec<usize>)> = Vec::new();
+    for (size, hash, members) in full_groups {
+        if cache_used && members.iter().any(|i| !live_full[*i]) {
+            fp_stats.bytes_skipped_compare = fp_stats
+                .bytes_skipped_compare
+                .saturating_add(size.saturating_mul(members.len() as u64));
+            confirmed_groups.push((size, hash, members));
+        } else {
+            compare_groups.push((size, hash, members));
+        }
+    }
+    let compare_total: u64 = compare_groups
         .iter()
         .map(|(_, _, m)| m.len().saturating_sub(1) as u64)
         .sum();
     if !cancelled {
         emit("comparing", 0, compare_total, bytes_hashed);
         let mut done = 0u64;
-        'cmp: for (size, hash, members) in full_groups {
+        'cmp: for (size, hash, members) in compare_groups {
             let rep_idx = members[0];
             let rep = &candidates[rep_idx];
             let mut kept: Vec<usize> = vec![rep_idx];
@@ -816,6 +1089,7 @@ fn analyze_duplicates(
     }
     let full_groups = confirmed_groups;
     errors.unconfirmed = unconfirmed;
+    fp_stats.bytes_hashed = bytes_hashed;
 
     // Build groups: choose recommended keep = earliest mtime, then path.
     let mut groups: Vec<DupGroup> = Vec::new();
@@ -1007,6 +1281,7 @@ fn analyze_duplicates(
         clone_uncertain: true,
         coverage: Some(coverage),
         counters,
+        fingerprint_stats: fp_stats,
     }
 }
 
@@ -1196,6 +1471,7 @@ fn enumerate_candidates(
                     size,
                     identity,
                     mtime_ms: meta_mtime_ms(&meta),
+                    ctime_ms: meta.ctime_ms(),
                     warning_tags,
                 });
             }
@@ -1229,6 +1505,17 @@ pub fn scan_duplicates(
     policy: &ProtectionPolicy,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    scan_duplicates_with_cache(opts, home, policy, cancel, progress, None)
+}
+
+pub fn scan_duplicates_with_cache(
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+    cache: Option<&mut DupFingerprintCache>,
 ) -> DupScanResult {
     let started = std::time::Instant::now();
     let started_ms = now_ms();
@@ -1312,6 +1599,7 @@ pub fn scan_duplicates(
             ],
             started,
             started_ms,
+            fingerprints: cache,
         },
         cancel,
         progress,
@@ -1327,6 +1615,29 @@ pub fn scan_duplicates_resolved_roots(
     policy: &ProtectionPolicy,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    scan_duplicates_resolved_roots_with_cache(
+        roots,
+        min_size_bytes,
+        max_groups,
+        home,
+        policy,
+        cancel,
+        progress,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scan_duplicates_resolved_roots_with_cache(
+    roots: &[String],
+    min_size_bytes: u64,
+    max_groups: usize,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+    cache: Option<&mut DupFingerprintCache>,
 ) -> DupScanResult {
     let started = std::time::Instant::now();
     let started_ms = now_ms();
@@ -1405,6 +1716,7 @@ pub fn scan_duplicates_resolved_roots(
             ],
             started,
             started_ms,
+            fingerprints: cache,
         },
         cancel,
         progress,
@@ -1421,6 +1733,19 @@ pub fn scan_duplicates_from_snapshot(
     policy: &ProtectionPolicy,
     cancel: &dyn Fn() -> bool,
     progress: &dyn Fn(DupProgress),
+) -> DupScanResult {
+    scan_duplicates_from_snapshot_with_cache(snap, opts, home, policy, cancel, progress, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn scan_duplicates_from_snapshot_with_cache(
+    snap: &ScanSnapshot,
+    opts: &DupScanOptions,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    cancel: &dyn Fn() -> bool,
+    progress: &dyn Fn(DupProgress),
+    cache: Option<&mut DupFingerprintCache>,
 ) -> DupScanResult {
     let started = std::time::Instant::now();
     let started_ms = now_ms();
@@ -1515,6 +1840,7 @@ pub fn scan_duplicates_from_snapshot(
             size: sf.size,
             identity,
             mtime_ms: sf.mtime_ms,
+            ctime_ms: sf.ctime_ms,
             warning_tags,
         });
     }
@@ -1557,6 +1883,7 @@ pub fn scan_duplicates_from_snapshot(
             ],
             started,
             started_ms,
+            fingerprints: cache,
         },
         cancel,
         progress,

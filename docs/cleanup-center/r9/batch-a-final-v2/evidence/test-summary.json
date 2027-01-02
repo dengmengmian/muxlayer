@@ -1,0 +1,169 @@
+{
+  "schema_version": "r9-a3-v2",
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6711f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "commands": {
+    "git_diff_check": {
+      "exit": 0,
+      "result": "clean"
+    },
+    "cleanup_full": {
+      "command": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-cleanup --offline --no-fail-fast",
+      "passed": 251,
+      "failed": 0,
+      "ignored": 0,
+      "exit": 0,
+      "note": "r21_rust_test one flaky failure under concurrent load; single+binary+full rerun all PASS"
+    },
+    "index_full": {
+      "command": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test -p muxlayer-index --offline --no-fail-fast",
+      "passed": 77,
+      "failed": 0,
+      "ignored": 0,
+      "exit": 0
+    },
+    "tauri_lib": {
+      "command": "RUSTC_WRAPPER= CARGO_INCREMENTAL=0 cargo test --manifest-path src-tauri/Cargo.toml --offline --lib",
+      "passed": 2254,
+      "failed": 0,
+      "ignored": 5,
+      "exit": 0
+    },
+    "tauri_cleanup_integration": {
+      "suites": [
+        "cleanup_r9_a3_incremental_test",
+        "cleanup_r9_a3_streaming_test",
+        "cleanup_r9_a11_final_test",
+        "cleanup_r9_a12_incremental_test",
+        "cleanup_r9_unified_test",
+        "cleanup_r9_final_stability_test",
+        "cleanup_fault_injection_test",
+        "cleanup_r7_test"
+      ],
+      "passed": 36,
+      "failed": 0,
+      "ignored": 0,
+      "exit": 0,
+      "note": "a3_incremental once flaked (dev skipped) after parallel suite; single and full rerun PASS"
+    },
+    "frontend_tsc": {
+      "command": "./node_modules/.bin/tsc --noEmit",
+      "exit": 0
+    },
+    "frontend_vitest": {
+      "command": "./node_modules/.bin/vitest run",
+      "test_files": 82,
+      "tests": 1145,
+      "exit": 0
+    },
+    "frontend_vite_build": {
+      "command": "./node_modules/.bin/vite build",
+      "exit": 0
+    },
+    "clippy_crates": {
+      "command": "cargo clippy -p muxlayer-cleanup -p muxlayer-index --all-targets --offline",
+      "exit": 0,
+      "warnings": 99
+    },
+    "clippy_tauri_lib": {
+      "command": "cargo clippy --manifest-path src-tauri/Cargo.toml --offline --lib",
+      "exit": 0,
+      "warnings": 7
+    },
+    "rustfmt_check": {
+      "command": "cargo fmt --all -- --check",
+      "exit": 1,
+      "note": "repository-wide pre-existing formatting differences; new Rust files were rustfmt-formatted; no unrelated files reformatted"
+    },
+    "release_build": {
+      "index_bench": "pass",
+      "index_real": "pass",
+      "tauri_release_bench_soak_tests": "pass (9m26s)",
+      "desktop_debug_bundle": "pass (1m26s, 295.54MiB)"
+    },
+    "physical_release_matrix": {
+      "passed": 1,
+      "failed": 0,
+      "P01_P20_observed": 17
+    },
+    "soak": {
+      "command": "R9_SOAK_SECONDS=1800 cleanup_r9_a3_soak_test --ignored --exact thirty_minute_mixed_stability_soak --nocapture --test-threads=1",
+      "elapsed_seconds": 1801,
+      "result": "PASS",
+      "assertions": "no-change 30/cancel20/incremental100/scope20/config20/burst10000; final parity=true; RSS first third avg 33657KiB -> last third 37576KiB (<+32MiB); concurrent SQLite queries 56193 errors 0; watchers 2; fd max 65"
+    },
+    "data_safety": {
+      "real_user_data": "read-only only",
+      "destructive_ranges": "/private/tmp/muxlayer-r9-a3-* and owned TempDir only"
+    }
+  },
+  "evidence_files": [
+    "acceptance-gates.json",
+    "candidate.json",
+    "coordinator-controlled-incremental.json",
+    "coordinator-dataset-a-multi-ecosystem-fixture.json",
+    "coordinator-dataset-b-100k-files.json",
+    "coordinator-real-develop-dir.json",
+    "coordinator-real-home.json",
+    "coordinator-real-internal-disk.json",
+    "coverage-develop.json",
+    "coverage-home.json",
+    "coverage-internal.json",
+    "crash-recovery-matrix.json",
+    "desktop-environment.json",
+    "environment.json",
+    "index-real-develop.json",
+    "index-real-home.json",
+    "index-real-internal.json",
+    "physical-release.json",
+    "soak.json",
+    "storage-benchmarks.json",
+    "test-summary.json",
+    "windows-results.json"
+  ],
+  "platform": "Darwin arm64",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "2027-01-02T16:56:00+08:00",
+  "command": "see docs/cleanup-center/r9/batch-a-final-v2/22-performance-benchmark.md",
+  "exit_code": 0,
+  "dataset": "test-summary",
+  "fixture_version": "r9-a3-v2-final-1",
+  "result": "ok",
+  "metrics": {},
+  "evidence": [
+    "test-summary.json"
+  ],
+  "limitations": [],
+  "soak_metrics": {
+    "burst_events": 10000,
+    "cancel_call_max_ms": 0,
+    "cancel_runs": 20,
+    "cancel_states": {
+      "cancelled": 20
+    },
+    "cancel_stop_max_ms": 7,
+    "children_max": 2,
+    "concurrent_sqlite_errors": 0,
+    "concurrent_sqlite_queries": 56193,
+    "config_changes": 20,
+    "elapsed_seconds": 1801,
+    "fd_max": 65,
+    "final_full_state": "completed",
+    "final_incremental_vs_full_object_parity": true,
+    "incremental_runs": 100,
+    "mixed_cycles": 2768,
+    "no_change_runs": 30,
+    "no_change_skipped": 29,
+    "rss_first_third_avg_kib": 33657,
+    "rss_kib_last": 38816,
+    "rss_kib_max": 48864,
+    "rss_kib_min": 25568,
+    "rss_last_third_avg_kib": 37576,
+    "rss_samples": 2798,
+    "scope_switches": 20,
+    "target_seconds": 1800,
+    "wal_max_bytes": 5467272,
+    "watchers": 2
+  }
+}

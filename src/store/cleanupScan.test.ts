@@ -201,6 +201,72 @@ describe("cleanupScan unified coordinator store", () => {
     expect(useCleanupScan.getState().state).toBe("completed");
   });
 
+  it("shows a real provisional preview while running and clears it when done", async () => {
+    const provisional = {
+      scope: "/Users/test",
+      state: "provisional",
+      sequence: 2,
+      updatedAtMs: 10,
+      elapsedMs: 500,
+      entries: 3,
+      files: 2,
+      dirs: 1,
+      symlinks: 0,
+      other: 0,
+      logicalBytes: 1024,
+      allocatedBytes: 4096,
+      unknownFiles: 0,
+      permissionDenied: 1,
+      topDirectories: [
+        { path: "/Users/test/data", allocatedBytes: 4096, logicalBytes: 1024, files: 2, dirs: 0 },
+      ],
+      topFiles: [
+        { path: "/Users/test/data/a.bin", allocatedBytes: 4096, logicalBytes: 1024, modifiedMs: 1 },
+      ],
+      projectCount: 1,
+      projectCountCapped: false,
+      projects: [{ path: "/Users/test/proj", markers: ["Cargo.toml"] }],
+      cacheCategories: [{ key: "node_modules", allocatedBytes: 2048, logicalBytes: 512, files: 1 }],
+    };
+    unifiedMock.start.mockResolvedValue({ ...baseStatus });
+    let resolveSecond: (v: unknown) => void = () => {};
+    unifiedMock.status
+      .mockResolvedValueOnce({ ...baseStatus, provisional })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+    vi.useFakeTimers();
+    try {
+      const run = useCleanupScan.getState().startFullScan();
+      // Poll 1 resolves with provisional data; the next loop iteration
+      // applies it and then sleeps before polling again.
+      await vi.advanceTimersByTimeAsync(350);
+      expect(useCleanupScan.getState().state).toBe("running");
+      expect(useCleanupScan.getState().provisional?.state).toBe("provisional");
+      expect(useCleanupScan.getState().provisional?.topFiles[0].path).toBe(
+        "/Users/test/data/a.bin"
+      );
+      // Advance past the second poll sleep so the pending status call is
+      // created, then resolve it as completed.
+      await vi.advanceTimersByTimeAsync(350);
+      resolveSecond({
+        ...baseStatus,
+        state: "completed",
+        phase: "done",
+        provisional: null,
+      });
+      await vi.advanceTimersByTimeAsync(50);
+      await run;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(useCleanupScan.getState().state).toBe("completed");
+    expect(useCleanupScan.getState().provisional).toBeNull();
+  });
+
   it("cancels through the unified backend", async () => {
     unifiedMock.start.mockResolvedValue({ ...baseStatus });
     let resolveStatus: (v: unknown) => void = () => {};

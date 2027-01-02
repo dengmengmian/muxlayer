@@ -277,12 +277,12 @@ fn high_bit_file_identities_are_preserved_and_not_zeroed() {
     let spec = ScopeSpec::for_root(&root);
     build_full_index(&mut db, &spec, 2, None, "{}", None).unwrap();
     let data_scope =
-        muxlayer_index::query::data_scope_key(&db.conn, &spec.scope_fingerprint).unwrap();
+        muxlayer_index::query::data_scope_id(&db.conn, &spec.scope_fingerprint).unwrap();
     let ids: Vec<i64> = db
         .conn
-        .prepare("SELECT id FROM index_file_objects WHERE scope_fingerprint = ?1 ORDER BY id")
+        .prepare("SELECT id FROM index_file_objects WHERE scope_id = ?1 ORDER BY id")
         .unwrap()
-        .query_map([&data_scope], |r| r.get::<_, i64>(0))
+        .query_map([data_scope], |r| r.get::<_, i64>(0))
         .unwrap()
         .map(|r| r.unwrap())
         .collect();
@@ -291,15 +291,15 @@ fn high_bit_file_identities_are_preserved_and_not_zeroed() {
     let lo: u64 = 0xFFFF_FFFF_FFFF_FFFE;
     db.conn
         .execute(
-            "UPDATE index_file_objects SET identity_known = 1, identity_hi = ?1, identity_lo = ?2 WHERE id = ?3",
+            "UPDATE index_file_objects SET meta = meta | 1, identity_hi = ?1, identity_lo = ?2 WHERE id = ?3",
             rusqlite::params![hi as i64, lo as i64, ids[0]],
         )
         .unwrap();
     // Also set a directory identity with the high bit set.
     db.conn
         .execute(
-            "UPDATE index_directories SET identity_known = 1, identity_hi = ?1, identity_lo = ?2 WHERE scope_fingerprint = ?3",
-            rusqlite::params![0xFFFF_FFFF_FFFF_FFFFu64 as i64, 0x8000_0000_0000_0000u64 as i64, &data_scope],
+            "UPDATE index_directories SET identity_known = 1, identity_hi = ?1, identity_lo = ?2 WHERE scope_id = ?3",
+            rusqlite::params![0xFFFF_FFFF_FFFF_FFFFu64 as i64, 0x8000_0000_0000_0000u64 as i64, data_scope],
         )
         .unwrap();
     let views = derive_multi(&db, &[(&root, &spec)], 9);
@@ -337,25 +337,25 @@ fn windows_128bit_identities_are_distinct_and_cross_scope_hardlinks_dedupe_physi
     build_full_index(&mut db, &s3, 2, None, "{}", None).unwrap();
     let scopes: [(&std::path::Path, &ScopeSpec); 3] = [(&r1, &s1), (&r2, &s2), (&r3, &s3)];
     for (idx, (_, s)) in scopes.iter().enumerate() {
-        let key = muxlayer_index::query::data_scope_key(&db.conn, &s.scope_fingerprint).unwrap();
+        let key = muxlayer_index::query::data_scope_id(&db.conn, &s.scope_fingerprint).unwrap();
         let id: i64 = db
             .conn
             .query_row(
-                "SELECT id FROM index_file_objects WHERE scope_fingerprint = ?1 LIMIT 1",
-                [&key],
+                "SELECT id FROM index_file_objects WHERE scope_id = ?1 LIMIT 1",
+                [key],
                 |row| row.get(0),
             )
             .unwrap();
         db.conn
             .execute(
-                "UPDATE index_file_objects SET identity_known = 1, identity_hi = ?1, identity_lo = 100, nlink = 2, nlink_known = 1 WHERE id = ?2",
+                "UPDATE index_file_objects SET meta = meta | 1 | 8, identity_hi = ?1, identity_lo = 100, nlink = 2 WHERE id = ?2",
                 rusqlite::params![(idx + 1) as i64, id],
             )
             .unwrap();
         db.conn
             .execute(
-                "UPDATE index_directories SET volume_id = 'winvol:7' WHERE scope_fingerprint = ?1",
-                [&key],
+                "UPDATE index_scopes SET volume_id = 'winvol:7' WHERE scope_fingerprint = ?1",
+                [&s.scope_fingerprint],
             )
             .unwrap();
     }
@@ -369,11 +369,11 @@ fn windows_128bit_identities_are_distinct_and_cross_scope_hardlinks_dedupe_physi
     // Same Windows object (volume + hi + lo) across three scopes: all paths
     // remain visible, physical bytes/count are attributed once globally.
     for (_, s) in &scopes {
-        let key = muxlayer_index::query::data_scope_key(&db.conn, &s.scope_fingerprint).unwrap();
+        let key = muxlayer_index::query::data_scope_id(&db.conn, &s.scope_fingerprint).unwrap();
         db.conn
             .execute(
-                "UPDATE index_file_objects SET identity_hi = 5, identity_lo = 200 WHERE scope_fingerprint = ?1",
-                [&key],
+                "UPDATE index_file_objects SET identity_hi = 5, identity_lo = 200 WHERE scope_id = ?1",
+                [key],
             )
             .unwrap();
     }

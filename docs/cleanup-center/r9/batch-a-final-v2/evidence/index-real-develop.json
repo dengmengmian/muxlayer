@@ -1,0 +1,62 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "real_develop_dir_index",
+  "command": "muxlayer-index-real <root> <db> --keep",
+  "exit_code": 0,
+  "result": "ok",
+  "metrics": {
+    "accounting": {
+      "allocatedBytes": 132455477248,
+      "attributedBytes": 175564328960,
+      "cloneAliases": 16446,
+      "confidence": "estimated",
+      "dirs": 66050,
+      "eligibleBytes": 0,
+      "estimatedReclaimableBytes": 118399594496,
+      "files": 663571,
+      "hardlinksDeduped": 143329,
+      "logicalBytes": 133006671624,
+      "observedFreeSpaceDeltaBytes": null,
+      "quarantinedBytes": 0,
+      "recommendedBytes": 0,
+      "sharedBytes": 25830334464,
+      "symlinks": 7682,
+      "symlinksBytes": 0,
+      "unknownBytes": 6806065152
+    },
+    "concurrency": 8,
+    "dbBytes": 136245248,
+    "dirs": 66050,
+    "entries": 880635,
+    "errors": 2,
+    "files": 806900,
+    "pageMs": 2.581,
+    "pageRows": 100,
+    "peakRssKb": 153200,
+    "root": "$HOME/Develop/app",
+    "summaryMs": 0.047334,
+    "symlinks": 7682,
+    "topDirs": 100,
+    "topDirsMs": 0.671542,
+    "topFiles": 100,
+    "topFilesMs": 2.754458,
+    "wallMs": 8386
+  },
+  "evidence": [
+    "index-real-develop.json"
+  ],
+  "limitations": [
+    "permission_denied errors=2"
+  ]
+}

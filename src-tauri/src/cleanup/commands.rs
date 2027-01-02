@@ -1053,6 +1053,51 @@ pub async fn cleanup_unified_scan_cancel(manager: Manager<'_>) -> Result<bool, A
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cleanup_global_candidates_view(
+    selected_ids_json: Option<String>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let selection: Option<Vec<String>> = match selected_ids_json.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            serde_json::from_str(raw)
+                .map_err(|_| AppError::new("INVALID_INPUT", "候选选择参数无效"))?,
+        ),
+        _ => None,
+    };
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::global_candidates::global_candidates_view(
+            &manager.shared,
+            &manager,
+            selection,
+        )?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_global_selection_set(
+    selected_ids_json: String,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let selection: Vec<String> = serde_json::from_str(&selected_ids_json)
+        .map_err(|_| AppError::new("INVALID_INPUT", "候选选择参数无效"))?;
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::global_candidates::global_candidates_view(
+            &manager.shared,
+            &manager,
+            Some(selection),
+        )?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cleanup_index_status(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {

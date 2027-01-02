@@ -11,6 +11,8 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { Button, Segmented, Tag } from "@/components/ui";
+import { ProvisionalPreviewPanel } from "@/components/cleanup/ProvisionalPreview";
+import { useCleanupScan } from "@/store/cleanupScan";
 import { Treemap } from "@/components/cleanup/Treemap";
 import {
   CleanupPageShell,
@@ -102,6 +104,7 @@ export function DiskAnalysisPage() {
   const setSort = useCleanupDisk((s) => s.setDiskSort);
   const setViewMode = useCleanupDisk((s) => s.setDiskViewMode);
   const setSelected = useCleanupDisk((s) => s.setDiskSelectedPath);
+  const provisional = useCleanupScan((s) => s.provisional);
   const [cancelRequested, setCancelRequested] = useState(false);
 
   useEffect(() => {
@@ -199,6 +202,7 @@ export function DiskAnalysisPage() {
           onCancel={doCancel}
           footnote={t("cleanup.r8.scanFootNote")}
         />
+        <ProvisionalPreviewPanel preview={provisional} />
       </CleanupPageShell>
     );
   }
@@ -408,13 +412,16 @@ export function DiskAnalysisPage() {
         </div>
       ) : null}
       {scanning ? (
-        <ScanStrip
-          text={t("cleanup.r8.scanPhaseDisk")}
-          cancelLabel={t("cleanup.r8.stop")}
-          cancellingLabel={t("cleanup.r8.stopping")}
-          cancelRequested={cancelRequested}
-          onCancel={doCancel}
-        />
+        <>
+          <ScanStrip
+            text={t("cleanup.r8.scanPhaseDisk")}
+            cancelLabel={t("cleanup.r8.stop")}
+            cancellingLabel={t("cleanup.r8.stopping")}
+            cancelRequested={cancelRequested}
+            onCancel={doCancel}
+          />
+          {provisional ? <ProvisionalPreviewPanel preview={provisional} /> : null}
+        </>
       ) : null}
       {disk?.stale ? (
         <div className="cleanup-notice items-center" role="status">

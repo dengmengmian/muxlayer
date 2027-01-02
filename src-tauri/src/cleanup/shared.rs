@@ -244,6 +244,8 @@ pub struct CleanupShared {
     pub index_watchers: Mutex<Vec<super::unified::RootWatcher>>,
     /// Unified scan coordinator status (single-flight backend orchestration).
     pub unified: Mutex<Option<super::unified::UnifiedStatus>>,
+    /// Cross-module candidate selection ids shared by Tauri commands/UI.
+    pub global_selection: Mutex<Vec<String>>,
     /// Guard so the background event monitor thread is spawned once.
     pub index_monitor_started: AtomicBool,
     pub plans: Mutex<super::fileplans::FilePlanStore>,
@@ -286,6 +288,7 @@ impl CleanupShared {
             index_db: Mutex::new(None),
             index_watchers: Mutex::new(Vec::new()),
             unified: Mutex::new(None),
+            global_selection: Mutex::new(Vec::new()),
             index_monitor_started: AtomicBool::new(false),
             plans: Mutex::new(super::fileplans::FilePlanStore::default()),
             pending_changes: Mutex::new(muxlayer_index::incremental::ChangeSet::default()),

@@ -11,8 +11,9 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::dupes::{
-    scan_duplicates_from_snapshot, scan_duplicates_resolved_roots, DupErrorCounts, DupGroup,
-    DupHardlinkGroup, DupKeepRef, DupProgress, DupScanOptions, DupScanResult,
+    scan_duplicates_from_snapshot_with_cache, scan_duplicates_resolved_roots_with_cache,
+    DupErrorCounts, DupFingerprintStats, DupGroup, DupHardlinkGroup, DupKeepRef, DupProgress,
+    DupScanOptions, DupScanResult,
 };
 use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
 use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
@@ -75,6 +76,8 @@ pub struct DupesView {
     pub counters: ScanCounters,
     #[serde(default)]
     pub scope: Option<ResolvedScope>,
+    #[serde(default)]
+    pub fingerprint_stats: DupFingerprintStats,
 }
 
 fn get_cache(shared: &CleanupShared) -> Result<Option<Arc<DupesCache>>, AppError> {
@@ -226,22 +229,39 @@ fn start_dupes_scan_inner(
             });
         };
         let cancel_fn = || cancel.load(Ordering::SeqCst);
+        // Persistent content fingerprint cache (A3.4): loaded from the
+        // rebuildable index database, reused only for entries whose identity,
+        // size, mtime, ctime and algorithm version still match, and written
+        // back after the scan. A failure to open/save the cache only costs
+        // extra reads; it never changes scan results or authorizes cleanup.
+        let mut fp_db = {
+            let path = super::unified::index_db_path(shared);
+            match muxlayer_index::db::IndexDb::open(&path) {
+                Ok(db) => match muxlayer_index::fingerprints::load(&db.conn) {
+                    Ok(cache) => Some((db, cache)),
+                    Err(_) => None,
+                },
+                Err(_) => None,
+            }
+        };
         let mut result = muxlayer_cleanup::access::with_consumer(
             muxlayer_cleanup::access::ScanConsumer::Duplicates,
             || {
+                let cache_ref = fp_db.as_mut().map(|(_, c)| &mut *c);
                 if let Some(snap) = shared_snap.as_ref() {
                     snap.with_snapshot(|s| {
-                        scan_duplicates_from_snapshot(
+                        scan_duplicates_from_snapshot_with_cache(
                             s,
                             &options_clone,
                             Some(&shared.home),
                             &policy,
                             &cancel_fn,
                             &progress,
+                            cache_ref,
                         )
                     })
                 } else {
-                    let mut r = scan_duplicates_resolved_roots(
+                    let mut r = scan_duplicates_resolved_roots_with_cache(
                         &resolved_clone.roots,
                         min_size_bytes,
                         options_clone.max_groups,
@@ -249,6 +269,7 @@ fn start_dupes_scan_inner(
                         &policy,
                         &cancel_fn,
                         &progress,
+                        cache_ref,
                     );
                     r.counters.snapshot_reused = false;
                     r.counters.snapshot_reuse_reason = reuse_reason.clone();
@@ -257,6 +278,13 @@ fn start_dupes_scan_inner(
                 }
             },
         );
+        if let Some((db, ref mut cache)) = fp_db {
+            if cache.dirty.is_empty() {
+                cache.prune(muxlayer_index::fingerprints::MAX_FINGERPRINT_ENTRIES);
+            } else if let Err(e) = muxlayer_index::fingerprints::save(&db.conn, cache) {
+                eprintln!("[cleanup] duplicate fingerprint cache save failed: {e}");
+            }
+        }
         if let Some(cov) = result.coverage.as_mut() {
             scope_api::coverage_apply_scope(cov, &resolved_clone);
             cov.counters = result.counters.clone();
@@ -363,6 +391,20 @@ pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
     true
 }
 
+/// All duplicate groups from the last completed scan (for global registry).
+pub fn all_groups(shared: &CleanupShared) -> Option<Vec<DupGroup>> {
+    let cache = get_cache(shared).ok().flatten()?;
+    let guard = cache.slot.result.lock().ok()?;
+    let cached = guard.as_ref()?;
+    if cached.result.state != "completed" || cache.slot.view_snapshot().state != "completed" {
+        return None;
+    }
+    if cached.generation != 0 && shared.is_stale(cached.generation) {
+        return None;
+    }
+    Some(cached.result.groups.clone())
+}
+
 pub fn dupes_status(shared: &CleanupShared) -> Result<JobView, AppError> {
     let cache = get_cache(shared)?;
     let mut job = cache
@@ -449,6 +491,7 @@ pub fn dupes_view(
                 coverage: c.result.coverage.clone(),
                 counters: c.result.counters.clone(),
                 scope,
+                fingerprint_stats: c.result.fingerprint_stats.clone(),
             })
         }
         None => Ok(DupesView {
@@ -483,6 +526,7 @@ pub fn dupes_view(
             coverage: None,
             counters: ScanCounters::default(),
             scope,
+            fingerprint_stats: DupFingerprintStats::default(),
         }),
     }
 }

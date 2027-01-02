@@ -911,3 +911,27 @@ fn change_set_merge_100k_entries_stays_bounded_and_keeps_subtree_facts() {
     assert_eq!(target.invalidated_subtree_max_file_bytes, 12_000_000);
     assert!(target.invalidated_subtree_unknown_size);
 }
+
+// 24 single-link rename/move to a lexicographically larger name must not
+// delete the still-referenced object (review finding regression).
+#[test]
+fn scenario_24_single_link_rename_and_move_preserve_object() {
+    let mut h = setup(|_| {});
+    fs::rename(h.root.join("a/one.bin"), h.root.join("a/zzz-one.bin")).unwrap();
+    let out = h.refresh(&[h.root.join("a")]);
+    assert_eq!(out.mode, "incremental");
+    let entries = dump_entries(&h.db.conn, &h.spec.scope_fingerprint).unwrap();
+    assert!(entries.iter().any(|e| e.path.ends_with("a/zzz-one.bin")));
+    assert!(!entries.iter().any(|e| e.path.ends_with("a/one.bin")));
+    let files = muxlayer_index::query::top_files(&h.db.conn, &h.spec.scope_fingerprint, 50).unwrap();
+    assert!(files.iter().any(|f| f.path.ends_with("a/zzz-one.bin")));
+    h.assert_parity();
+
+    fs::rename(h.root.join("a/zzz-one.bin"), h.root.join("c/zzz-one.bin")).unwrap();
+    let out = h.refresh(&[h.root.join("a"), h.root.join("c")]);
+    assert_eq!(out.mode, "incremental");
+    let entries = dump_entries(&h.db.conn, &h.spec.scope_fingerprint).unwrap();
+    assert!(entries.iter().any(|e| e.path.ends_with("c/zzz-one.bin")));
+    assert!(!entries.iter().any(|e| e.path.ends_with("zzz-one.bin") && e.path.contains("/a/")));
+    h.assert_parity();
+}

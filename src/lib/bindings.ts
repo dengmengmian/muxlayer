@@ -3831,6 +3831,22 @@ async cleanupUnifiedScanCancel() : Promise<Result<boolean, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async cleanupGlobalCandidatesView(selectedIdsJson: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_global_candidates_view", { selectedIdsJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupGlobalSelectionSet(selectedIdsJson: string) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_global_selection_set", { selectedIdsJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cleanupIndexStatus() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_index_status") };

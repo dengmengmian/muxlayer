@@ -615,6 +615,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_unified_scan_start,
             commands::cleanup_unified_scan_status,
             commands::cleanup_unified_scan_cancel,
+            commands::cleanup_global_candidates_view,
+            commands::cleanup_global_selection_set,
             commands::cleanup_index_status,
             commands::cleanup_index_summary,
             commands::cleanup_index_children,

@@ -1,0 +1,37 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "code_candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "code_candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "build_configuration": "rustc 1.98.0 release + node v24.13.0 vite build; debug Tauri acceptance bundle",
+  "binary_hashes": {
+    "muxlayer-index-bench": "4b543146b0f3cd10e4cb93fee457f7e4f93cf0ef44c10566002c244bbf88eac2",
+    "muxlayer-index-real": "80710d9080a2b02660ac7856171a0c7bce1530925b8679b36cdc5c06d28771d9",
+    "cleanup_r9_a11_final_bench": "80481997d31a0f9ea4188ccf4b3c68ab3f8c76e889b0c6a164ce68ce1f7cbd09",
+    "cleanup_r9_a3_soak_test": "16ffc44cb50a598b125467304cb63b609f757d8daead87df9794c8ee4a2e2e97",
+    "desktop_debug_MuxLayer": "b23e77a46983d23636a42584494ad010c8d6272ffee5351284f02d2c0f9e9f3b"
+  },
+  "frontend_asset_hash": "d2f43c2da35431f503241c77ad1f496d4b0dc71e45d65b68d35c71112b46017d",
+  "frontend_dist_files": 82,
+  "database_schema_version": 5,
+  "benchmark_harness_version": "cleanup_r9_a11_final_bench + muxlayer-index-bench; r9-a3-v2",
+  "command": "see docs/cleanup-center/r9/batch-a-final-v2/22-performance-benchmark.md",
+  "exit_code": 0,
+  "dataset": "candidate",
+  "result": "ok",
+  "metrics": {},
+  "evidence": [
+    "candidate.json"
+  ],
+  "limitations": []
+}

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui";
 import { IconBadge, ScanningView } from "@/components/cleanup/r8";
+import { ProvisionalPreviewPanel } from "@/components/cleanup/ProvisionalPreview";
 import { formatBytes } from "@/lib/cleanupFormat";
 import { useI18n } from "@/lib/i18n";
 import { useCleanup } from "@/store/cleanup";
@@ -49,6 +50,7 @@ export function OverviewPage() {
   const fullScanError = useCleanupScan((s) => s.errorCode);
   const fullScanMessage = useCleanupScan((s) => s.errorMessage);
   const cancelRequested = useCleanupScan((s) => s.cancelRequested);
+  const provisional = useCleanupScan((s) => s.provisional);
   const startFullScan = useCleanupScan((s) => s.startFullScan);
   const cancelFullScan = useCleanupScan((s) => s.cancelFullScan);
   const reviewRecommended = useRecommendedCleanup((s) => s.review);
@@ -130,13 +132,15 @@ export function OverviewPage() {
           title={t("cleanup.r8.scanMacTitle")}
           phase={phaseText}
           detail={
-            overview?.smartDefaultBytes
-              ? t("cleanup.r8.foundSoFar", {
-                  size: formatBytes(overview.smartDefaultBytes),
-                })
-              : devScan && devScan.projects.length > 0
-                ? t("cleanup.scan_projects", { n: devScan.projects.length })
-                : undefined
+            provisional && provisional.entries > 0
+              ? `${provisional.files.toLocaleString()} · ${formatBytes(provisional.allocatedBytes)}`
+              : overview?.smartDefaultBytes
+                ? t("cleanup.r8.foundSoFar", {
+                    size: formatBytes(overview.smartDefaultBytes),
+                  })
+                : devScan && devScan.projects.length > 0
+                  ? t("cleanup.scan_projects", { n: devScan.projects.length })
+                  : undefined
           }
           cancelLabel={t("cleanup.r8.stop")}
           cancellingLabel={t("cleanup.r8.stopping")}
@@ -144,6 +148,7 @@ export function OverviewPage() {
           onCancel={() => void cancelFullScan()}
           footnote={t("cleanup.r8.scanFootNote")}
         />
+        <ProvisionalPreviewPanel preview={provisional} />
       </div>
     );
   }

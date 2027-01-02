@@ -3,7 +3,7 @@
 //! persistence and honest result views. All file-system mutations happen in
 //! `muxlayer-cleanup`; this module only adapts Tauri + SQLite.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -23,9 +23,10 @@ use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rustmod::is_verified_cargo_version;
 use muxlayer_cleanup::inventory_source::InventorySource;
 use muxlayer_cleanup::scan::{
-    recompute_totals, scan, scan_with_source, ScanOptions, ScanPartialEvent,
+    recompute_totals, scan_with_source, ScanOptions, ScanPartialEvent,
 };
 use muxlayer_index::db::IndexDb;
+use muxlayer_index::incremental::ChangeSet;
 use muxlayer_index::inventory_source::IndexInventorySource;
 use muxlayer_cleanup::types::{
     AssetView, ExecProgress, ExecReport, ExecTotals, ItemOutcome, OutcomeStatus, Plan, PlanState,
@@ -233,6 +234,192 @@ struct DevScanPlan {
     authorized_roots: Option<Vec<PathBuf>>,
     discover_authorized: bool,
     rules: Vec<ProtectionRule>,
+}
+
+/// Object-level incremental project refresh: only projects whose dependency
+/// closure was touched by the bounded ChangeSet are re-analysed; unaffected
+/// projects/candidates/assets are reused from the previous snapshot.
+#[derive(Clone)]
+struct DevIncrementalPlan {
+    snapshot: Arc<ScanSnapshot>,
+    refresh_roots: Vec<PathBuf>,
+    affected_ids: Vec<String>,
+    reused_projects: u64,
+}
+
+fn marker_like_path(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    matches!(
+        name,
+        "Cargo.toml"
+            | "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "pnpm-lock.yaml"
+            | "pnpm-workspace.yaml"
+            | "yarn.lock"
+            | "pyproject.toml"
+            | "requirements.txt"
+            | "Pipfile"
+            | "poetry.lock"
+            | "Package.swift"
+            | "go.mod"
+            | "go.sum"
+            | ".git"
+            | ".gitmodules"
+            | "rust-toolchain"
+            | "rust-toolchain.toml"
+    )
+}
+
+/// Compute the minimal project dependency closure affected by `changes`.
+/// Returns None when a full developer scan is required (truncated changes,
+/// new/deleted projects, shared global caches, unowned worktree changes or a
+/// closure too large to be worth the bookkeeping).
+fn plan_incremental_projects(
+    snapshot: &ScanSnapshot,
+    changes: &ChangeSet,
+) -> Option<DevIncrementalPlan> {
+    if changes.truncated || snapshot.projects.is_empty() {
+        return None;
+    }
+    let projects = &snapshot.projects;
+    let roots: Vec<&Path> = projects.iter().map(|p| Path::new(&p.path)).collect();
+    let mut affected: HashSet<usize> = HashSet::new();
+    let mut consider = |path: &Path| -> bool {
+        let mut matched = false;
+        for (i, root) in roots.iter().enumerate() {
+            if path == *root || path.starts_with(root) || root.starts_with(path) {
+                affected.insert(i);
+                matched = true;
+            }
+        }
+        if matched {
+            return true;
+        }
+        // Changes inside a linked worktree or global cache (but not inside a
+        // known project) require the complete analysis path.
+        for w in &snapshot.worktrees {
+            let wp = Path::new(&w.path);
+            if !wp.as_os_str().is_empty() && (path == wp || path.starts_with(wp)) {
+                return false;
+            }
+        }
+        for g in &snapshot.global_caches {
+            if g.path.is_empty() {
+                continue;
+            }
+            let gp = Path::new(&g.path);
+            if path == gp || path.starts_with(gp) {
+                return false;
+            }
+        }
+        // Unrelated user files outside every dev root do not affect results,
+        // unless they look like a new project marker or directory.
+        if marker_like_path(path) || path.extension().is_none() {
+            return false;
+        }
+        true
+    };
+    let entries = changes
+        .added_entries
+        .iter()
+        .chain(changes.removed_entries.iter())
+        .chain(changes.updated_entries.iter());
+    let mut saw_any = false;
+    for entry in entries {
+        saw_any = true;
+        let p = PathBuf::from(&entry.path);
+        if !consider(&p) {
+            return None;
+        }
+    }
+    for subtree in &changes.invalidated_subtrees {
+        saw_any = true;
+        if !consider(subtree) {
+            return None;
+        }
+    }
+    for dir in &changes.changed_directories {
+        saw_any = true;
+        if !consider(dir) {
+            return None;
+        }
+    }
+    if !saw_any || affected.is_empty() {
+        return None;
+    }
+    // Workspace dependency closure: a change inside a workspace project
+    // invalidates every member project under that workspace.
+    loop {
+        let workspaces: Vec<PathBuf> = affected
+            .iter()
+            .filter_map(|&i| {
+                let p = &projects[i];
+                p.is_workspace.then(|| PathBuf::from(&p.path))
+            })
+            .collect();
+        if workspaces.is_empty() {
+            break;
+        }
+        let mut added = false;
+        for (i, p) in projects.iter().enumerate() {
+            if affected.contains(&i) {
+                continue;
+            }
+            let pp = Path::new(&p.path);
+            if workspaces.iter().any(|w| pp != w && pp.starts_with(w)) {
+                affected.insert(i);
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut refresh: Vec<PathBuf> = affected
+        .iter()
+        .map(|&i| PathBuf::from(&projects[i].path))
+        .collect();
+    refresh.sort();
+    refresh.dedup();
+    refresh.sort_by_key(|p| p.components().count());
+    let mut refresh_roots: Vec<PathBuf> = Vec::new();
+    for p in refresh {
+        if refresh_roots.iter().any(|r| p.starts_with(r)) {
+            continue;
+        }
+        if !p.is_dir() {
+            return None; // deleted/renamed project root: full scan
+        }
+        refresh_roots.push(p);
+    }
+    if refresh_roots.is_empty() {
+        return None;
+    }
+    let reanalyzed = projects
+        .iter()
+        .filter(|p| {
+            let pp = Path::new(&p.path);
+            refresh_roots.iter().any(|r| pp == r || pp.starts_with(r))
+        })
+        .count();
+    if reanalyzed == 0 || reanalyzed > 250 {
+        return None;
+    }
+    let affected_ids: Vec<String> = affected
+        .iter()
+        .map(|&i| projects[i].id.clone())
+        .collect();
+    Some(DevIncrementalPlan {
+        snapshot: Arc::new(snapshot.clone()),
+        refresh_roots,
+        affected_ids,
+        reused_projects: projects.len().saturating_sub(reanalyzed) as u64,
+    })
 }
 
 /// Scope of a local refresh; only the affected projects/repos/caches are
@@ -980,11 +1167,34 @@ impl CleanupManager {
         self: &Arc<Self>,
         resolved: Option<&muxlayer_cleanup::scope::ResolvedScope>,
     ) -> Result<String, AppError> {
+        self.start_scan_with_resolved_inner(resolved, None)
+    }
+
+    /// Coordinator entry: when the bounded incremental sync produced a clean
+    /// ChangeSet, reuse unaffected projects and re-analyse only the affected
+    /// dependency closure (A3.2 object-level project incrementality).
+    pub fn start_scan_with_resolved_and_changes(
+        self: &Arc<Self>,
+        resolved: Option<&muxlayer_cleanup::scope::ResolvedScope>,
+        changes: Option<&ChangeSet>,
+    ) -> Result<String, AppError> {
+        self.start_scan_with_resolved_inner(resolved, changes)
+    }
+
+    fn start_scan_with_resolved_inner(
+        self: &Arc<Self>,
+        resolved: Option<&muxlayer_cleanup::scope::ResolvedScope>,
+        changes: Option<&ChangeSet>,
+    ) -> Result<String, AppError> {
         let (settings, rules) = self.load_settings_and_rules()?;
         let plan = self.dev_scan_plan_with(&settings, rules.clone(), resolved)?;
         // Fail early when a persisted index exists but the resolved roots have
         // no published scope; never silently fall back to an independent walk.
         let _ = self.dev_inventory_source(&plan.roots)?;
+        let scan_protection_revision =
+            super::unified::current_protection_revision(&self.shared).unwrap_or(0);
+        let scan_configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared).unwrap_or(0);
         let mut st = self.lock()?;
         if st.active_scan.is_some() || st.refreshing {
             return Err(AppError::new(
@@ -992,19 +1202,52 @@ impl CleanupManager {
                 "已有扫描正在运行，请先取消或等待完成",
             ));
         }
+        // Object-level plan: only trusted when the previous completed result
+        // matches this exact scope and its protection/configuration revisions.
+        let mut incremental_plan: Option<DevIncrementalPlan> = None;
+        if let (Some(resolved_scope), Some(changes)) = (resolved, changes) {
+            if let Some(cur) = st.current.as_ref() {
+                if !cur.snapshot.historical
+                    && cur.snapshot.state == ScanState::Completed
+                    && cur.protection_revision == scan_protection_revision
+                    && cur.configuration_revision == scan_configuration_revision
+                {
+                    let mut snap_roots: Vec<PathBuf> =
+                        cur.snapshot.roots.iter().map(PathBuf::from).collect();
+                    let mut want_roots: Vec<PathBuf> = resolved_scope
+                        .roots
+                        .iter()
+                        .map(PathBuf::from)
+                        .collect();
+                    snap_roots.sort();
+                    want_roots.sort();
+                    if snap_roots == want_roots {
+                        incremental_plan = plan_incremental_projects(&cur.snapshot, changes);
+                    }
+                }
+            }
+        }
         let config_epoch = st.config_epoch;
         st.generation = st.generation.wrapping_add(1).max(1);
         let generation = st.generation;
         let scan_id = uuid::Uuid::new_v4().to_string();
         let cancel = Arc::new(AtomicBool::new(false));
         let started = now_ms();
+        let initial_phase = if incremental_plan.is_some() {
+            "refreshing_projects"
+        } else {
+            "starting"
+        };
         st.status = Some(ScanStatusView {
             scan_id: Some(scan_id.clone()),
             generation,
             state: ScanState::Running,
-            phase: "starting".to_string(),
+            phase: initial_phase.to_string(),
             entries_scanned: 0,
-            projects_found: 0,
+            projects_found: incremental_plan
+                .as_ref()
+                .map(|p| p.snapshot.projects.len() as u64)
+                .unwrap_or(0),
             candidates_found: 0,
             permission_denied: 0,
             errors_total: 0,
@@ -1017,11 +1260,21 @@ impl CleanupManager {
         if let Some(cur) = st.current.as_mut() {
             cur.stale = true;
         }
+        let initial_projects: BTreeMap<String, Project> = incremental_plan
+            .as_ref()
+            .map(|p| {
+                p.snapshot
+                    .projects
+                    .iter()
+                    .map(|proj| (proj.path.clone(), proj.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let partial = Arc::new(Mutex::new(PartialScanState {
             scan_id: scan_id.clone(),
             generation,
-            phase: "starting".to_string(),
-            projects: BTreeMap::new(),
+            phase: initial_phase.to_string(),
+            projects: initial_projects,
         }));
         st.active_scan = Some(ActiveScan {
             scan_id: scan_id.clone(),
@@ -1042,6 +1295,7 @@ impl CleanupManager {
                 cancel,
                 partial,
                 config_epoch,
+                incremental_plan,
             );
         });
         Ok(scan_id)
@@ -1243,6 +1497,156 @@ impl CleanupManager {
         .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
     }
 
+    /// Re-analyse only the affected project dependency closure from a bounded
+    /// ChangeSet and merge it over the previous completed snapshot. Returns the
+    /// merged snapshot; never falls back to an independent filesystem walk.
+    fn execute_incremental_projects(
+        &self,
+        plan: &DevIncrementalPlan,
+        settings: &CleanupSettings,
+        rules: &[ProtectionRule],
+        cancel: &Arc<AtomicBool>,
+        generation: u64,
+    ) -> Result<ScanSnapshot, String> {
+        let now = now_ms();
+        let policy = self.build_policy(rules);
+        let authorized = plan.snapshot.authorized_roots.clone();
+        let protection_revision =
+            super::unified::current_protection_revision(&self.shared).map_err(|e| e.message)?;
+        let configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared).map_err(|e| e.message)?;
+        let source = self
+            .dev_inventory_source_for_paths(&plan.refresh_roots)
+            .map_err(|e| format!("{}:{}", e.code, e.message))?
+            .ok_or_else(|| "INVENTORY_NOT_READY:共享清单尚未就绪".to_string())?;
+        let source_version = source.inventory_version();
+        let options = ScanOptions {
+            scan_id: uuid::Uuid::new_v4().to_string(),
+            generation,
+            roots: plan.refresh_roots.clone(),
+            authorized_roots: Some(authorized.clone()),
+            user_rules: rules.to_vec(),
+            extra_protected: self.extra_protected.clone(),
+            keep_days: settings.keep_days,
+            now_ms: now,
+            scan_concurrency: settings.scan_concurrency as usize,
+            active_tasks: self.active_agent_tasks(),
+            global_cache_env: None,
+            discover_authorized_roots: false,
+            home_dir: Some(self.shared.home.clone()),
+        };
+        let cancel_fn = || cancel.load(Ordering::Relaxed);
+        let mut scoped = scan_with_source(
+            &options,
+            Some(&source as &dyn InventorySource),
+            &cancel_fn,
+            &mut |_| {},
+            &mut |_| {},
+        );
+        if cancel.load(Ordering::Relaxed) || scoped.state == ScanState::Cancelled {
+            return Err("SCAN_CANCELLED".to_string());
+        }
+        if scoped.state != ScanState::Completed {
+            return Err("增量项目刷新未完成，请重试".to_string());
+        }
+        if let Some(version) = source_version.as_ref() {
+            if !super::unified::verify_inventory_version_for_module(
+                &self.shared,
+                version,
+                protection_revision,
+                configuration_revision,
+            ) {
+                return Err("扫描期间共享清单版本已变化，请重新扫描".to_string());
+            }
+        }
+        let reanalyzed = scoped.projects.len() as u64;
+        scoped.stats.incremental_projects = true;
+        scoped.stats.affected_projects = plan.affected_ids.len() as u64;
+        scoped.stats.reanalyzed_projects = reanalyzed;
+        scoped.stats.reused_projects = plan.reused_projects;
+        scoped.stats.project_reuse_reason = Some("incremental_project_refresh".to_string());
+        let label = format!("incremental-projects:{}", plan.refresh_roots.len());
+        let scan_id = uuid::Uuid::new_v4().to_string();
+        let merged = muxlayer_cleanup::scan::merge_scoped_refresh(
+            plan.snapshot.as_ref(),
+            &scoped,
+            &plan.refresh_roots,
+            "",
+            false,
+            &label,
+            now,
+            generation,
+            &scan_id,
+            &policy,
+            &authorized,
+        )
+        .map_err(|code| {
+            if code == "SCAN_CANCELLED" {
+                "SCAN_CANCELLED".to_string()
+            } else {
+                "增量项目刷新未完成，请重试".to_string()
+            }
+        })?;
+        Ok(merged)
+    }
+
+    /// Open a fixed-generation inventory source covering arbitrary paths
+    /// inside already-indexed scopes (used by incremental project refresh and
+    /// local refresh; no independent filesystem traversal).
+    fn dev_inventory_source_for_paths(
+        &self,
+        roots: &[PathBuf],
+    ) -> Result<Option<IndexInventorySource>, AppError> {
+        let path = super::unified::index_db_path(&self.shared);
+        if !path.exists() {
+            return Err(AppError::new(
+                "INVENTORY_NOT_READY",
+                "共享清单尚未就绪，请先完成统一扫描",
+            ));
+        }
+        let conn = IndexDb::open_reader(&path)
+            .map_err(|e| AppError::internal(format!("无法读取共享清单索引：{e}")))?;
+        let scopes = muxlayer_index::query::list_scopes(&conn)
+            .map_err(|e| AppError::internal(format!("无法读取共享清单范围：{e}")))?;
+        let mut fps: Vec<String> = Vec::new();
+        for root in roots {
+            let canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            let found = scopes
+                .iter()
+                .filter(|s| {
+                    canon == s.root_path
+                        || canon.starts_with(&s.root_path)
+                        || root == &s.root_path
+                        || root.starts_with(&s.root_path)
+                })
+                .max_by_key(|s| s.root_path.components().count())
+                .ok_or_else(|| {
+                    AppError::new(
+                        "INVENTORY_NOT_READY",
+                        "共享清单范围未覆盖所选目录，请重新扫描",
+                    )
+                })?;
+            if !fps.contains(&found.scope_fingerprint) {
+                fps.push(found.scope_fingerprint.clone());
+            }
+        }
+        if fps.is_empty() {
+            return Ok(None);
+        }
+        let protection_revision =
+            super::unified::current_protection_revision(&self.shared)?;
+        let configuration_revision =
+            super::unified::dev_configuration_revision(&self.shared)?;
+        IndexInventorySource::new_with_revisions(
+            conn,
+            &fps,
+            protection_revision,
+            configuration_revision,
+        )
+        .map(Some)
+        .map_err(|e| AppError::internal(format!("无法固定共享清单读取版本：{e}")))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_scan(
         self: Arc<Self>,
@@ -1254,6 +1658,7 @@ impl CleanupManager {
         cancel: Arc<AtomicBool>,
         partial: Arc<Mutex<PartialScanState>>,
         config_epoch: u64,
+        incremental: Option<DevIncrementalPlan>,
     ) {
         let started = Instant::now();
         let scan_protection_revision =
@@ -1337,7 +1742,39 @@ impl CleanupManager {
                 }
             }
         };
-        let outcome = if let Some(err) = source_error.clone() {
+        let incremental_result: Option<(ScanState, Option<ScanSnapshot>, Option<String>)> =
+            if let Some(inc) = incremental {
+                let cancel_inc = cancel.clone();
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    self.execute_incremental_projects(
+                        &inc,
+                        &settings,
+                        &rules,
+                        &cancel_inc,
+                        generation,
+                    )
+                }));
+                Some(match res {
+                    Ok(Ok(snapshot)) => (ScanState::Completed, Some(snapshot), None),
+                    Ok(Err(msg)) => {
+                        if cancel.load(Ordering::Relaxed) {
+                            (ScanState::Cancelled, None, None)
+                        } else {
+                            (ScanState::Failed, None, Some(msg))
+                        }
+                    }
+                    Err(_) => (
+                        ScanState::Failed,
+                        None,
+                        Some("增量项目刷新发生内部错误，请重试".to_string()),
+                    ),
+                })
+            } else {
+                None
+            };
+        let outcome = if incremental_result.is_some() {
+            None
+        } else if let Some(err) = source_error.clone() {
             eprintln!("[cleanup] developer inventory unavailable: {err}");
             None
         } else {
@@ -1366,10 +1803,20 @@ impl CleanupManager {
             })
             .unwrap_or(false);
 
-        let (state, snapshot, error_message) = if let Some(err) = source_error {
+        let (state, snapshot, error_message) = if let Some(result) = incremental_result {
+            if version_changed {
+                (
+                    ScanState::Failed,
+                    None,
+                    Some("扫描期间共享清单版本已变化，请重新扫描".to_string()),
+                )
+            } else {
+                result
+            }
+        } else if let Some(err) = source_error {
             (ScanState::Failed, None, Some(err))
         } else {
-            match outcome.unwrap() {
+            match outcome.unwrap_or(Err(Box::new(()))) {
                 Ok(_snapshot) if version_changed => (
                     ScanState::Failed,
                     None,
@@ -1744,6 +2191,19 @@ impl CleanupManager {
             }
         }
         false
+    }
+
+    /// Current completed developer snapshot (shared Arc) for read-only
+    /// consumers such as the global candidate registry.
+    pub fn current_snapshot(&self) -> Option<Arc<ScanSnapshot>> {
+        let st = self.state.lock().ok()?;
+        if st.active_scan.is_some() || st.refreshing {
+            return None;
+        }
+        st.current
+            .as_ref()
+            .filter(|c| !c.stale)
+            .map(|c| Arc::clone(&c.snapshot))
     }
 
     pub fn scan_result_json(&self) -> Result<String, AppError> {
@@ -2619,7 +3079,18 @@ impl CleanupManager {
             discover_authorized_roots: false,
             home_dir: Some(self.shared.home.clone()),
         };
-        let scoped = scan(&options, &cancel, &mut |_| {});
+        // Local refresh must read the shared inventory; never fall back to an
+        // independent recursive filesystem traversal.
+        let source = self
+            .dev_inventory_source_for_paths(&walk_roots)?
+            .ok_or_else(|| AppError::new("INVENTORY_NOT_READY", "共享清单尚未就绪，请先完成统一扫描"))?;
+        let scoped = scan_with_source(
+            &options,
+            Some(&source as &dyn InventorySource),
+            &cancel,
+            &mut |_| {},
+            &mut |_| {},
+        );
         if scoped.state != ScanState::Completed {
             return Err(AppError::new(
                 if scoped.state == ScanState::Cancelled {

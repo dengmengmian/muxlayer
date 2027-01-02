@@ -362,6 +362,20 @@ fn large_job(shared: &CleanupShared) -> Result<JobView, AppError> {
     Ok(job)
 }
 
+/// All large-file results from the last completed scan (for global registry).
+pub fn all_files(shared: &CleanupShared) -> Option<Vec<muxlayer_cleanup::large::LargeFile>> {
+    let cache = get_cache(shared).ok().flatten()?;
+    let guard = cache.slot.result.lock().ok()?;
+    let cached = guard.as_ref()?;
+    if cached.result.state != "completed" || cache.slot.view_snapshot().state != "completed" {
+        return None;
+    }
+    if cached.generation != 0 && shared.is_stale(cached.generation) {
+        return None;
+    }
+    Some(cached.result.files.clone())
+}
+
 pub fn large_status(shared: &CleanupShared) -> Result<JobView, AppError> {
     large_job(shared)
 }

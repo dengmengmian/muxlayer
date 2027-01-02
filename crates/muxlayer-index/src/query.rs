@@ -44,6 +44,13 @@ pub fn data_scope_key(conn: &Connection, scope: &str) -> Result<String> {
     })
 }
 
+/// Resolve the integer storage id for a public scope fingerprint.
+pub fn data_scope_id(conn: &Connection, scope: &str) -> Result<i64> {
+    let key = data_scope_key(conn, scope)?;
+    crate::schema::scope_id_for_key(conn, &key)?
+        .ok_or_else(|| crate::IndexError::Invalid("scope_storage_missing".to_string()))
+}
+
 pub fn load_scope(conn: &Connection, scope_fingerprint: &str) -> Result<Option<ScopeInfo>> {
     let row = conn
         .query_row(
@@ -142,6 +149,7 @@ pub fn find_scope_by_root(conn: &Connection, root: &Path) -> Result<Option<Scope
 
 pub fn summary(conn: &Connection, scope: &str) -> Result<Option<AccountingSummary>> {
     let data_scope = data_scope_key(conn, scope)?;
+    let scope_id = data_scope_id(conn, scope)?;
     let active: Option<i64> = conn
         .query_row(
             "SELECT active_generation FROM index_scopes WHERE scope_fingerprint = ?1",
@@ -167,25 +175,13 @@ pub fn summary(conn: &Connection, scope: &str) -> Result<Option<AccountingSummar
             return Ok(Some(summary));
         }
     }
-    Ok(Some(compute_accounting_for_scope(conn, &data_scope, 0)?))
+    Ok(Some(compute_accounting_for_scope(conn, scope_id, 0)?))
 }
 
 pub fn path_for_dir(conn: &Connection, scope: &str, dir_id: i64) -> Result<PathBuf> {
     let data_scope = data_scope_key(conn, scope)?;
-    let mut stmt = conn.prepare_cached(
-        "WITH RECURSIVE ancestors(id, parent_id, name, lvl) AS (
-            SELECT id, parent_id, name, 0 FROM index_directories
-             WHERE id = ?1 AND scope_fingerprint = ?2
-            UNION ALL
-            SELECT d.id, d.parent_id, d.name, a.lvl + 1
-              FROM index_directories d JOIN ancestors a ON d.id = a.parent_id
-             WHERE d.scope_fingerprint = ?2 AND a.parent_id != 0
-         )
-         SELECT name FROM ancestors WHERE parent_id != 0 ORDER BY lvl DESC",
-    )?;
-    let raw_parts: Vec<Vec<u8>> = stmt
-        .query_map(params![dir_id, data_scope], |r| r.get(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let scope_id = crate::schema::scope_id_for_key(conn, &data_scope)?
+        .ok_or_else(|| crate::IndexError::Invalid("scope_storage_missing".to_string()))?;
     let root_raw: Option<Vec<u8>> = match conn
         .query_row(
             "SELECT root_path FROM index_scopes WHERE scope_fingerprint = ?1",
@@ -205,8 +201,34 @@ pub fn path_for_dir(conn: &Connection, scope: &str, dir_id: i64) -> Result<PathB
             .optional()?,
     };
     let mut base = root_raw.map(|raw| decode_path(&raw)).unwrap_or_default();
-    for part in raw_parts {
-        base.push(decode_name(&part));
+    // Walk ancestors iteratively using the primary key. Each step is a single
+    // point lookup with a cached statement; this avoids planning a recursive
+    // CTE for every directory row (hot path for top-file/identity queries).
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    let mut cur = dir_id;
+    let mut guard = 0usize;
+    loop {
+        guard += 1;
+        if guard > 4096 {
+            return Err(crate::IndexError::Invalid("directory_ancestry_too_deep".into()));
+        }
+        let row: Option<(i64, Vec<u8>)> = conn
+            .prepare_cached(
+                "SELECT parent_id, name FROM index_directories WHERE id = ?1 AND scope_id = ?2",
+            )?
+            .query_row(params![cur, scope_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        let Some((parent_id, raw_name)) = row else {
+            break;
+        };
+        if parent_id == 0 {
+            break;
+        }
+        names.push(raw_name);
+        cur = parent_id;
+    }
+    for raw in names.into_iter().rev() {
+        base.push(decode_name(&raw));
     }
     Ok(base)
 }
@@ -229,6 +251,8 @@ pub fn resolve_dir_path(conn: &Connection, scope: &str, path: &Path) -> Result<O
     } else {
         info.storage_key.clone()
     };
+    let scope_id = crate::schema::scope_id_for_key(conn, &data_scope)?
+        .ok_or_else(|| crate::IndexError::Invalid("scope_storage_missing".to_string()))?;
     let mut cur = info.root_dir_id;
     for comp in rel.components() {
         let name = comp.as_os_str();
@@ -238,8 +262,8 @@ pub fn resolve_dir_path(conn: &Connection, scope: &str, path: &Path) -> Result<O
         let raw = encode_name(name);
         let next: Option<i64> = conn
             .query_row(
-                "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND parent_id = ?2 AND name = ?3",
-                params![data_scope, cur, raw],
+                "SELECT id FROM index_directories WHERE scope_id = ?1 AND parent_id = ?2 AND name = ?3",
+                params![scope_id, cur, raw],
                 |r| r.get(0),
             )
             .optional()?;
@@ -263,15 +287,16 @@ pub struct IndexedDirRow {
 }
 
 pub fn top_directories(conn: &Connection, scope: &str, limit: u32) -> Result<Vec<IndexedDirRow>> {
-    let scope = data_scope_key(conn, scope)?;
+    let public_scope = scope.to_string();
+    let scope = data_scope_id(conn, &public_scope)?;
     let mut stmt = conn.prepare_cached(
         "SELECT dir_id, total_allocated, total_logical, file_count, dir_count
          FROM index_directory_aggregates
-         WHERE scope_fingerprint = ?1
+         WHERE scope_id = ?1
          ORDER BY total_allocated DESC, dir_id ASC
          LIMIT ?2",
     )?;
-    let rows = stmt.query_map(params![&scope, limit as i64], |r| {
+    let rows = stmt.query_map(params![scope, limit as i64], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, i64>(1)?,
@@ -283,7 +308,7 @@ pub fn top_directories(conn: &Connection, scope: &str, limit: u32) -> Result<Vec
     let mut out = Vec::new();
     for row in rows {
         let (dir_id, alloc, logical, files, dirs) = row?;
-        let path = path_for_dir(conn, &scope, dir_id)?;
+        let path = path_for_dir(conn, &public_scope, dir_id)?;
         out.push(IndexedDirRow {
             dir_id,
             path: path.to_string_lossy().into_owned(),
@@ -350,41 +375,80 @@ fn object_row(
 
 fn representative_entry(
     conn: &Connection,
-    scope: &str,
+    scope_id: i64,
     object_id: i64,
-) -> Result<(i64, i64, Vec<u8>, i64)> {
-    let scope = data_scope_key(conn, scope)?;
-    let row = conn
+) -> Result<(i64, Vec<u8>, i64)> {
+    // Stored representative entry avoids a full scan of directory entries
+    // (the index is keyed by directory+name, not file_object_id). For
+    // hard-linked objects the full writer also stores the in-scope occurrence
+    // count in the sparse clone side table, so the common read path is two
+    // primary-key lookups instead of a million-row scan.
+    let row: Option<(i64, Vec<u8>, i64, i64, Option<i64>)> = conn
         .query_row(
-            "SELECT id, dir_id, name FROM index_directory_entries
-             WHERE scope_fingerprint = ?1 AND file_object_id = ?2
-             ORDER BY id LIMIT 1",
-            params![&scope, object_id],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Vec<u8>>(2)?)),
+            "SELECT rep_dir_id, rep_name, nlink_known, nlink, c.link_entries
+             FROM index_file_objects f
+             LEFT JOIN index_file_clone c
+               ON c.scope_id = f.scope_id AND c.file_object_id = f.id
+             WHERE f.id = ?1 AND f.scope_id = ?2",
+            params![object_id, scope_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()?;
-    let (entry_id, dir_id, name) = row
-        .ok_or_else(|| crate::IndexError::Invalid("file object without directory entry".into()))?;
-    let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 AND file_object_id = ?2",
-        params![&scope, object_id],
-        |r| r.get(0),
-    )?;
-    Ok((entry_id, dir_id, name, count))
+    let Some((mut dir_id, mut name, nlink_known, nlink, link_entries)) = row else {
+        return Err(crate::IndexError::Invalid(
+            "file object without directory entry".into(),
+        ));
+    };
+    let linked = nlink_known != 0 && nlink > 1;
+    if dir_id == 0 {
+        // Fallback for missing representative (legacy/incomplete rows).
+        if let Some((d, n)) = conn
+            .query_row(
+                "SELECT dir_id, name FROM index_directory_entries
+                 WHERE scope_id = ?1 AND file_object_id = ?2
+                 ORDER BY dir_id, name LIMIT 1",
+                params![scope_id, object_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?
+        {
+            dir_id = d;
+            name = n;
+        }
+    }
+    if dir_id == 0 {
+        return Err(crate::IndexError::Invalid(
+            "file object without directory entry".into(),
+        ));
+    }
+    let count: i64 = if linked {
+        match link_entries {
+            Some(n) if n > 0 => n,
+            _ => conn.query_row(
+                "SELECT COUNT(*) FROM index_directory_entries WHERE scope_id = ?1 AND file_object_id = ?2",
+                params![scope_id, object_id],
+                |r| r.get(0),
+            )?,
+        }
+    } else {
+        1
+    };
+    Ok((dir_id, name, count))
 }
 
 pub fn top_files(conn: &Connection, scope: &str, limit: u32) -> Result<Vec<IndexedFileRow>> {
-    let scope = data_scope_key(conn, scope)?;
+    let public_scope = scope.to_string();
+    let scope_id = data_scope_id(conn, &public_scope)?;
     let mut stmt = conn.prepare_cached(
-        "SELECT id, allocated_bytes, logical_bytes, allocated_known, nlink, nlink_known,
-                clone_known, ext_flags, clone_ref_count, mtime_ns
-         FROM index_file_objects
-         WHERE scope_fingerprint = ?1 AND kind = 0
-         ORDER BY allocated_bytes DESC, id ASC
+        "SELECT f.id, f.allocated_bytes, f.logical_bytes, f.allocated_known, f.nlink, f.nlink_known,
+                f.clone_known, f.ext_flags, f.clone_ref_count, f.mtime_ns
+         FROM index_file_objects f
+         WHERE f.scope_id = ?1 AND f.kind = 0
+         ORDER BY f.allocated_bytes DESC, f.id ASC
          LIMIT ?2",
     )?;
     let rows: Vec<(i64, i64, i64, i64, i64, i64, i64, i64, i64, Option<i64>)> = stmt
-        .query_map(params![&scope, limit as i64], |r| {
+        .query_map(params![scope_id, limit as i64], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -401,11 +465,11 @@ pub fn top_files(conn: &Connection, scope: &str, limit: u32) -> Result<Vec<Index
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, alloc, logical, alloc_known, nlink, nlink_known, clone_known, ext_flags, refcnt, mtime_ns) in rows {
-        let (entry_id, dir_id, name, count) = representative_entry(conn, &scope, id)?;
+        let (dir_id, name, count) = representative_entry(conn, scope_id, id)?;
         out.push(object_row(
             conn,
-            &scope,
-            entry_id,
+            &public_scope,
+            id,
             dir_id,
             &name,
             alloc,
@@ -468,10 +532,10 @@ pub fn list_children(
     sort: &str,
 ) -> Result<ChildrenPage> {
     let public_scope = scope.to_string();
-    let scope = data_scope_key(conn, scope)?;
+    let scope = data_scope_id(conn, &public_scope)?;
     let total: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 AND dir_id = ?2",
-        params![&scope, dir_id],
+        "SELECT COUNT(*) FROM index_directory_entries WHERE scope_id = ?1 AND dir_id = ?2",
+        params![scope, dir_id],
         |r| r.get(0),
     )?;
     let order = if sort == "name" {
@@ -490,16 +554,16 @@ pub fn list_children(
                 COALESCE(f.allocated_known, 1)
          FROM index_directory_entries e
          LEFT JOIN index_file_objects f
-           ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
+           ON f.id = e.file_object_id AND f.scope_id = e.scope_id
          LEFT JOIN index_directory_aggregates a
-           ON a.dir_id = e.child_dir_id AND a.scope_fingerprint = e.scope_fingerprint
-         WHERE e.scope_fingerprint = ?1 AND e.dir_id = ?2
+           ON a.dir_id = e.child_dir_id AND a.scope_id = e.scope_id
+         WHERE e.scope_id = ?1 AND e.dir_id = ?2
          ORDER BY {order}
          LIMIT ?3 OFFSET ?4"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(
-        params![&scope, dir_id, limit as i64, offset as i64],
+        params![scope, dir_id, limit as i64, offset as i64],
         |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
@@ -561,7 +625,7 @@ pub fn page_files(
     min_bytes: u64,
 ) -> Result<FilePage> {
     let public_scope = scope.to_string();
-    let scope = data_scope_key(conn, scope)?;
+    let scope = data_scope_id(conn, &public_scope)?;
     let total: i64 = if min_bytes == 0 {
         // Use the generation-cached unique file count instead of a full
         // index scan for unfiltered pagination.
@@ -569,8 +633,8 @@ pub fn page_files(
             .map(|s| s.files as i64)
             .unwrap_or_else(|| {
                 conn.query_row(
-                    "SELECT COUNT(*) FROM index_file_objects WHERE scope_fingerprint = ?1 AND kind = 0",
-                    [&scope],
+                    "SELECT COUNT(*) FROM index_file_objects WHERE scope_id = ?1 AND kind = 0",
+                    [scope],
                     |r| r.get(0),
                 )
                 .unwrap_or(0)
@@ -578,22 +642,22 @@ pub fn page_files(
     } else {
         conn.query_row(
             "SELECT COUNT(*) FROM index_file_objects
-             WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_bytes >= ?2",
-            params![&scope, min_bytes as i64],
+             WHERE scope_id = ?1 AND kind = 0 AND allocated_bytes >= ?2",
+            params![scope, min_bytes as i64],
             |r| r.get(0),
         )?
     };
     let mut stmt = conn.prepare_cached(
-        "SELECT id, allocated_bytes, logical_bytes, allocated_known, nlink, nlink_known,
-                clone_known, ext_flags, clone_ref_count, mtime_ns
-         FROM index_file_objects
-         WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_bytes >= ?2
-         ORDER BY allocated_bytes DESC, id ASC
+        "SELECT f.id, f.allocated_bytes, f.logical_bytes, f.allocated_known, f.nlink, f.nlink_known,
+                f.clone_known, f.ext_flags, f.clone_ref_count, f.mtime_ns
+         FROM index_file_objects f
+         WHERE f.scope_id = ?1 AND f.kind = 0 AND f.allocated_bytes >= ?2
+         ORDER BY f.allocated_bytes DESC, f.id ASC
          LIMIT ?3 OFFSET ?4",
     )?;
     let rows: Vec<(i64, i64, i64, i64, i64, i64, i64, i64, i64, Option<i64>)> = stmt
         .query_map(
-            params![&scope, min_bytes as i64, limit as i64, offset as i64],
+            params![scope, min_bytes as i64, limit as i64, offset as i64],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -612,11 +676,11 @@ pub fn page_files(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let mut out = Vec::with_capacity(rows.len());
     for (id, alloc, logical, alloc_known, nlink, nlink_known, clone_known, ext_flags, refcnt, mtime_ns) in rows {
-        let (entry_id, dir_id, name, count) = representative_entry(conn, &scope, id)?;
+        let (dir_id, name, count) = representative_entry(conn, scope, id)?;
         out.push(object_row(
             conn,
-            &scope,
-            entry_id,
+            &public_scope,
+            id,
             dir_id,
             &name,
             alloc,
@@ -659,21 +723,22 @@ pub struct EntryDump {
 /// Deterministic full listing of indexed entries for parity verification.
 pub fn dump_entries(conn: &Connection, scope: &str) -> Result<Vec<EntryDump>> {
     let public_scope = scope.to_string();
-    let scope = data_scope_key(conn, scope)?;
+    let scope = data_scope_id(conn, &public_scope)?;
     let mut stmt = conn.prepare(
         "SELECT e.dir_id, e.name, e.kind,
                 f.allocated_bytes, f.logical_bytes, f.allocated_known, f.nlink, f.nlink_known,
                 f.identity_known, f.identity_hi, f.identity_lo,
-                f.clone_known, f.clone_id, f.ext_flags, f.clone_ref_count, f.dataless,
+                f.clone_known, COALESCE(c.clone_id, 0), f.ext_flags, f.clone_ref_count, f.dataless,
                 d.identity_known, d.identity_hi, d.identity_lo, f.mtime_ns, f.ctime_ns
          FROM index_directory_entries e
          LEFT JOIN index_file_objects f ON f.id = e.file_object_id
+         LEFT JOIN index_file_clone c ON c.scope_id = f.scope_id AND c.file_object_id = f.id
          LEFT JOIN index_directories d ON d.id = e.child_dir_id
-         WHERE e.scope_fingerprint = ?1",
+         WHERE e.scope_id = ?1",
     )?;
     let mut dir_paths: HashMap<i64, PathBuf> = HashMap::new();
     let mut out = Vec::new();
-    let rows = stmt.query_map([&scope], |r| {
+    let rows = stmt.query_map([scope], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, Vec<u8>>(1)?,
@@ -795,12 +860,13 @@ pub fn lookup_identity(
     identity_lo: u64,
 ) -> Result<Option<IdentityLookup>> {
     let public_scope = scope.to_string();
-    let scope = data_scope_key(conn, scope)?;
+    let scope = data_scope_id(conn, &public_scope)?;
     let row = conn
         .query_row(
-            "SELECT id, kind, logical_bytes, allocated_bytes, allocated_known, nlink, nlink_known
+            "SELECT id, kind, logical_bytes, allocated_bytes, allocated_known, nlink, nlink_known,
+                    rep_dir_id, rep_name
              FROM index_file_objects
-             WHERE scope_fingerprint = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
+             WHERE scope_id = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
             params![scope, identity_hi as i64, identity_lo as i64],
             |r| {
                 Ok((
@@ -811,23 +877,37 @@ pub fn lookup_identity(
                     r.get::<_, i64>(4)?,
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, Vec<u8>>(8)?,
                 ))
             },
         )
         .optional()?;
-    let Some((object_id, kind, logical, allocated, alloc_known, nlink, nlink_known)) = row else {
+    let Some((object_id, kind, logical, allocated, alloc_known, nlink, nlink_known, rep_dir, rep_name)) = row else {
         return Ok(None);
     };
-    let mut stmt = conn.prepare_cached(
-        "SELECT dir_id, name FROM index_directory_entries WHERE scope_fingerprint = ?1 AND file_object_id = ?2",
-    )?;
+    let mut path_pairs: Vec<(i64, Vec<u8>)> = Vec::new();
+    if rep_dir != 0 {
+        path_pairs.push((rep_dir, rep_name));
+    }
+    let linked = nlink_known != 0 && nlink > 1;
+    if linked || rep_dir == 0 {
+        let mut stmt = conn.prepare_cached(
+            "SELECT dir_id, name FROM index_directory_entries WHERE scope_id = ?1 AND file_object_id = ?2",
+        )?;
+        let rows = stmt.query_map(params![scope, object_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        for row in rows {
+            let pair = row?;
+            if !path_pairs.contains(&pair) {
+                path_pairs.push(pair);
+            }
+        }
+    }
     let mut paths = Vec::new();
     let mut dir_cache: HashMap<i64, PathBuf> = HashMap::new();
-    let rows = stmt.query_map(params![scope, object_id], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-    })?;
-    for row in rows {
-        let (dir_id, name) = row?;
+    for (dir_id, name) in path_pairs {
         let dir_path = match dir_cache.get(&dir_id) {
             Some(p) => p.clone(),
             None => {

@@ -2720,6 +2720,28 @@ export const cleanup: MessageTable = {
     "已找到 {size} 可清理内容",
     "{size} cleanable found so far",
   ],
+  "cleanup.provisional.badge": ["扫描中 · 临时结果", "Scanning · provisional"],
+  "cleanup.provisional.note": [
+    "结果仍在更新，仅用于预览，不能用于清理或创建计划",
+    "Results are still updating — preview only, not eligible for cleanup or planning",
+  ],
+  "cleanup.provisional.files": ["已发现文件", "Files found"],
+  "cleanup.provisional.dirs": ["已发现目录", "Folders found"],
+  "cleanup.provisional.discovered": ["当前已统计空间", "Space seen so far"],
+  "cleanup.provisional.inaccessible": ["不可访问目录", "Inaccessible folders"],
+  "cleanup.provisional.projects": ["已发现项目", "Projects found"],
+  "cleanup.provisional.topDirs": ["当前最大目录", "Largest folders so far"],
+  "cleanup.provisional.topFiles": ["当前最大文件", "Largest files so far"],
+  "cleanup.provisional.categories": ["缓存类别（暂估）", "Cache categories (preview)"],
+  "cleanup.provisional.projectList": ["已发现开发项目", "Developer projects found"],
+  "cleanup.provisional.pending": [
+    "其余范围仍在扫描",
+    "Remaining scopes are still scanning",
+  ],
+  "cleanup.provisional.waiting": [
+    "正在等待首批目录结果…",
+    "Waiting for the first enumerated results…",
+  ],
   "cleanup.r8.scanFailed": ["扫描未完成", "Scan did not finish"],
   "cleanup.r8.scanCancelled": ["扫描已停止", "Scan stopped"],
   "cleanup.r8.scanPartial": [

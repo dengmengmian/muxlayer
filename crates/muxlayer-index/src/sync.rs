@@ -16,12 +16,17 @@ use muxlayer_cleanup::inventory::{
 
 use crate::db::IndexDb;
 use crate::incremental::{DirtyDir, IncrementalReport};
+use crate::preview::ProvisionalPreview;
 use crate::query::summary;
 use crate::writer::{BuildReport, CursorUpdate, FullScanWriter, ScopeSpec, WalkSummary};
 use crate::{IndexError, Result};
 
 const CHANNEL_BATCH: usize = 512;
 const CHANNEL_DEPTH: usize = 16;
+
+/// Optional callback for bounded provisional previews emitted while a full
+/// index build is still streaming entries (never called on cache-only paths).
+pub type PreviewObserver<'a> = &'a (dyn Fn(ProvisionalPreview) + Sync);
 
 /// Caller-supplied scope context used to build a real coverage record for the
 /// committed generation (R9-040). Exclusions are already applied by the skip
@@ -286,6 +291,31 @@ pub fn build_full_index_with_coverage(
     exclude_paths: &[PathBuf],
     coverage_ctx: &CoverageContext,
 ) -> Result<BuildReport> {
+    build_full_index_with_coverage_observer(
+        db,
+        spec,
+        concurrency,
+        cancel,
+        coverage_json,
+        cursor,
+        exclude_paths,
+        coverage_ctx,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_full_index_with_coverage_observer(
+    db: &mut IndexDb,
+    spec: &ScopeSpec,
+    concurrency: usize,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    coverage_json: &str,
+    cursor: Option<CursorUpdate>,
+    exclude_paths: &[PathBuf],
+    coverage_ctx: &CoverageContext,
+    observer: Option<PreviewObserver<'_>>,
+) -> Result<BuildReport> {
     let started = Instant::now();
     let mut writer = FullScanWriter::begin(db, spec)?;
     let (tx, rx) = sync_channel::<(PathBuf, Vec<DirScanEntry>)>(CHANNEL_DEPTH);
@@ -331,6 +361,7 @@ pub fn build_full_index_with_coverage(
         });
         drop(tx);
         let mut write_error: Option<IndexError> = None;
+        let mut last_preview_emit: Option<Instant> = None;
         for (parent, batch) in rx {
             if write_error.is_some() {
                 continue; // keep draining so producers unblock
@@ -338,7 +369,26 @@ pub fn build_full_index_with_coverage(
             if let Err(e) = writer.ingest_batch(&parent, &batch) {
                 write_error = Some(e);
                 internal_cancel.store(true, Ordering::Relaxed);
+                continue;
             }
+            if let Some(observe) = observer {
+                let due = last_preview_emit
+                    .map(|t| t.elapsed() >= std::time::Duration::from_millis(150))
+                    .unwrap_or(true);
+                if due && !batch.is_empty() {
+                    let denied = errors
+                        .lock()
+                        .map(|g| g.permission_denied)
+                        .unwrap_or(0);
+                    observe(writer.preview_snapshot(denied));
+                    last_preview_emit = Some(Instant::now());
+                }
+            }
+        }
+        // Final provisional snapshot before finish() publishes the generation
+        // (the frontend replaces it with verified results once modules run).
+        if write_error.is_none() && observer.is_some() {
+            let _ = &last_preview_emit;
         }
         let stats = handle.join().unwrap_or_default();
         let error_summary = errors
@@ -359,6 +409,11 @@ pub fn build_full_index_with_coverage(
     writer.counters.errors = stats.errors.max(
         error_summary.permission_denied + error_summary.not_found + error_summary.other,
     );
+    if let Some(observe) = observer {
+        if !stats.cancelled {
+            observe(writer.preview_snapshot(error_summary.permission_denied));
+        }
+    }
     let walk_summary = WalkSummary::from_stats(&stats);
     let summary_for_coverage = error_summary.clone();
     // Build the real coverage record before finish so it is committed in the
@@ -539,6 +594,18 @@ pub fn sync_scope(
     req: &SyncRequest,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<SyncOutcome> {
+    sync_scope_with_observer(db, req, cancel, None)
+}
+
+/// Like [`sync_scope`], but invokes `observer` with bounded provisional
+/// previews while a full rebuild is streaming entries. Incremental syncs are
+/// fast and emit no previews.
+pub fn sync_scope_with_observer(
+    db: &mut IndexDb,
+    req: &SyncRequest,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    observer: Option<PreviewObserver<'_>>,
+) -> Result<SyncOutcome> {
     let started = Instant::now();
     let scope = req.scope.scope_fingerprint.clone();
     // Legacy (schema v1/v2) indexes have no persisted coverage record; force
@@ -573,7 +640,7 @@ pub fn sync_scope(
             }
             Ok(report) => {
                 let reason = report.reason.clone().unwrap_or_else(|| "incremental_requires_full".to_string());
-                let full = build_full_index_with_coverage(
+                let full = build_full_index_with_coverage_observer(
                     db,
                     &req.scope,
                     req.concurrency.max(1),
@@ -582,6 +649,7 @@ pub fn sync_scope(
                     req.cursor.clone(),
                     &req.exclude_paths,
                     &req.coverage_context,
+                    observer,
                 )?;
                 let coverage = load_coverage(&db.conn, &scope);
                 let walk = Some(full.walk.clone());
@@ -600,7 +668,7 @@ pub fn sync_scope(
             }
             Err(e) if can_fallback(&e) => {
                 let reason = e.to_string();
-                let full = build_full_index_with_coverage(
+                let full = build_full_index_with_coverage_observer(
                     db,
                     &req.scope,
                     req.concurrency.max(1),
@@ -609,6 +677,7 @@ pub fn sync_scope(
                     req.cursor.clone(),
                     &req.exclude_paths,
                     &req.coverage_context,
+                    observer,
                 )?;
                 let coverage = load_coverage(&db.conn, &scope);
                 let walk = Some(full.walk.clone());
@@ -658,7 +727,7 @@ pub fn sync_scope(
             }
         }
     }
-    let full = build_full_index_with_coverage(
+    let full = build_full_index_with_coverage_observer(
         db,
         &req.scope,
         req.concurrency.max(1),
@@ -667,6 +736,7 @@ pub fn sync_scope(
         req.cursor.clone(),
         &req.exclude_paths,
         &req.coverage_context,
+        observer,
     )?;
     let coverage = load_coverage(&db.conn, &scope);
     let walk = Some(full.walk.clone());

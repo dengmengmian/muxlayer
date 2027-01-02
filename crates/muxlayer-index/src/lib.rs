@@ -8,9 +8,11 @@
 
 pub mod db;
 pub mod derive;
+pub mod fingerprints;
 pub mod incremental;
 pub mod inventory_source;
 pub mod names;
+pub mod preview;
 pub mod query;
 pub mod schema;
 pub mod sync;
