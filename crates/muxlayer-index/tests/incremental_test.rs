@@ -831,3 +831,83 @@ fn scenario_22_parent_direct_and_child_subtree_both_apply() {
     assert!(dump.iter().any(|e| e.path.ends_with("a/b/c/new.bin")));
     assert!(dump.iter().any(|e| e.path.ends_with("a/direct.bin")));
 }
+
+// 23 ChangeSet bounded boundary: actual changed entries are recorded up to the
+// limit; overflow marks truncated while the index itself still applies every
+// change (no silent index loss).
+#[test]
+fn scenario_23_change_set_boundaries_and_truncation() {
+    for (n, expect_truncated, expect_recorded) in [
+        (4095usize, false, 4095usize),
+        (4096usize, false, 4096usize),
+        (4097usize, true, 4096usize),
+        (10_000usize, true, 4096usize),
+    ] {
+        let mut h = setup(|_| {});
+        for i in 0..n {
+            fs::write(h.root.join(format!("bulk-{i:05}.bin")), b"x").unwrap();
+        }
+        let out = h.refresh(&[h.root.clone()]);
+        let rep = out.incremental.unwrap();
+        assert_eq!(rep.entries_added, n as u64, "index must apply all {n} additions");
+        assert_eq!(
+            rep.changes.added_entries.len(),
+            expect_recorded,
+            "recorded bounded change entries for {n}"
+        );
+        assert_eq!(rep.changes.truncated, expect_truncated, "truncated flag for {n}");
+        assert_eq!(rep.changes.changed_directories.len(), 1);
+        // Full-index parity still holds after an over-limit ChangeSet.
+        h.assert_parity();
+    }
+}
+
+#[test]
+fn change_set_merge_100k_entries_stays_bounded_and_keeps_subtree_facts() {
+    use muxlayer_index::incremental::{ChangeEntry, ChangeSet};
+    let mut source = ChangeSet {
+        added_entries: (0..100_000)
+            .map(|i| ChangeEntry {
+                path: format!("/root/large/{i}"),
+                kind: "file".into(),
+                change: "added".into(),
+                old_size: None,
+                new_size: Some(1),
+                old_allocated: None,
+                new_allocated: Some(4096),
+                identity: None,
+            })
+            .collect(),
+        changed_directories: (0..100_000).map(|i| PathBuf::from(format!("/root/d{i}"))).collect(),
+        invalidated_subtrees: (0..5000).map(|i| PathBuf::from(format!("/root/t{i}"))).collect(),
+        invalidated_subtree_files: 123,
+        invalidated_subtree_max_file_bytes: 9_000_000,
+        invalidated_subtree_unknown_size: true,
+        truncated: false,
+        ..Default::default()
+    };
+    source.previous_generation = 7;
+    source.new_generation = 8;
+    let mut target = ChangeSet { new_generation: 6, ..Default::default() };
+    target.merge_bounded(&source, 4096);
+    assert_eq!(target.added_entries.len(), 4096);
+    assert_eq!(target.changed_directories.len(), 4096);
+    assert_eq!(target.invalidated_subtrees.len(), 4096);
+    assert!(target.truncated, "overflow must mark merged set truncated");
+    assert_eq!(target.previous_generation, 7);
+    assert_eq!(target.new_generation, 8);
+    assert_eq!(target.invalidated_subtree_files, 123);
+    assert_eq!(target.invalidated_subtree_max_file_bytes, 9_000_000);
+    assert!(target.invalidated_subtree_unknown_size);
+    // Merging a second observation aggregates max file bytes and sums counts.
+    let mut second = ChangeSet {
+        invalidated_subtree_files: 2,
+        invalidated_subtree_max_file_bytes: 12_000_000,
+        ..Default::default()
+    };
+    second.invalidated_subtree_unknown_size = false;
+    target.merge_bounded(&second, 4096);
+    assert_eq!(target.invalidated_subtree_files, 125);
+    assert_eq!(target.invalidated_subtree_max_file_bytes, 12_000_000);
+    assert!(target.invalidated_subtree_unknown_size);
+}

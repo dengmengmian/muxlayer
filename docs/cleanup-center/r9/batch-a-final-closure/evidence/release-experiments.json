@@ -1,0 +1,184 @@
+{
+  "source_test": "crates/muxlayer-cleanup/tests/r9_physical_release_matrix_test.rs",
+  "isolated_root_pattern": "/private/tmp/muxlayer-r9-a-final-<pid>-*",
+  "observations": [
+    {
+      "allocated_bytes": 0,
+      "capture_error_kind": "symlink_not_allowed",
+      "confidence": "observed",
+      "external_content_ok": true,
+      "id": "P12",
+      "logical_bytes": 0,
+      "symlinks": 1
+    },
+    {
+      "allocated_bytes": 0,
+      "confidence": "observed",
+      "id": "P04",
+      "logical_bytes": 16777216,
+      "purge_freed_bytes": 0,
+      "quarantined_bytes": 0,
+      "remaining_references": 0
+    },
+    {
+      "allocated_bytes": 1048576,
+      "confidence": "observed",
+      "hardlinks_deduped": 1,
+      "id": "P05",
+      "logical_bytes": 1048576,
+      "remaining_references": 1,
+      "selected_purge_freed_bytes": 0,
+      "shared_bytes": 1048576
+    },
+    {
+      "after_volume_available": 85417402368,
+      "allocated_bytes": 1048576,
+      "before_volume_available": 85416353792,
+      "captured_allocated": 1048576,
+      "confidence": "observed",
+      "id": "P01",
+      "logical_bytes": 1048576,
+      "purge_freed_bytes": 1048576,
+      "quarantined_bytes": 1048576,
+      "remaining_references": 0,
+      "restored_content_ok": true
+    },
+    {
+      "files_deleted": 1,
+      "id": "P08",
+      "purge_freed_bytes": 1048576,
+      "remaining_references": 0
+    },
+    {
+      "allocated_bytes": 1048576,
+      "confidence": "observed",
+      "estimated_reclaimable_bytes": 1048576,
+      "id": "P16",
+      "logical_bytes": 1048576,
+      "remaining_references": 0,
+      "selected_bytes": 1048576
+    },
+    {
+      "allocated_bytes": 2097152,
+      "confidence": "observed",
+      "hardlinks_deduped": 1,
+      "id": "P06",
+      "logical_bytes": 2097152,
+      "purge_freed_bytes": 0,
+      "remaining_references": 1,
+      "shared_bytes": 2097152
+    },
+    {
+      "combined_allocated": 1310720,
+      "combined_attributed": 2359296,
+      "confidence": "observed",
+      "cross_scope_deduplicated": true,
+      "id": "P18",
+      "scope1_allocated": 1048576,
+      "scope2_allocated": 1048576,
+      "shared_bytes": 1048576
+    },
+    {
+      "confidence": "unknown",
+      "errors": 1,
+      "files": 0,
+      "id": "P19",
+      "inaccessible_reported": true
+    },
+    {
+      "allocated_bytes": 1310720,
+      "confidence": "observed",
+      "files_deleted": 2,
+      "id": "P02",
+      "logical_bytes": 1310720,
+      "purge_freed_bytes": 1310720,
+      "quarantine_path": "/private/tmp/muxlayer-r9-a-final-94110-DDgwt1/quarantine/p02b/p02b/tree",
+      "remaining_references": 0
+    },
+    {
+      "id": "P20",
+      "move_error_kind": "changed",
+      "replacement_untouched": true,
+      "verify_error_kind": "changed"
+    },
+    {
+      "allocated_bytes": 2097152,
+      "confidence": "observed",
+      "estimated_reclaimable_bytes": 0,
+      "external_content_ok": true,
+      "id": "P07",
+      "logical_bytes": 2097152,
+      "purge_freed_bytes": 0,
+      "remaining_references": 1,
+      "shared_bytes": 2097152
+    },
+    {
+      "allocated_bytes": 524288,
+      "id": "P13_P14_P15",
+      "logical_bytes": 524288,
+      "purge_freed_bytes": 524288,
+      "quarantined_bytes": 524288,
+      "remaining_references": 0,
+      "restored_content_ok": true
+    },
+    {
+      "allocated_bytes": 4194304,
+      "attributed_bytes": 8388608,
+      "clone_aliases": 1,
+      "confidence": "observed",
+      "id": "P09",
+      "logical_bytes": 8388608,
+      "purge_freed_bytes": 0,
+      "remaining_references": 1,
+      "shared_bytes": 4194304
+    },
+    {
+      "allocated_bytes": 0,
+      "confidence": "observed",
+      "files_deleted": 0,
+      "id": "P03",
+      "logical_bytes": 0,
+      "purge_freed_bytes": 0,
+      "remaining_references": 0
+    },
+    {
+      "allocated_bytes": 8388608,
+      "clone_aliases": 0,
+      "confidence": "estimated",
+      "external_content_ok": true,
+      "id": "P10",
+      "logical_bytes": 8388608,
+      "purge_freed_bytes": 0,
+      "remaining_references": 1,
+      "shared_bytes": 8388608
+    },
+    {
+      "confidence": "observed",
+      "id": "P11",
+      "note": "APFS may keep SHARES_ALL_BLOCKS/refcnt flags on last clone; conservative 0",
+      "purge_freed_bytes": 0,
+      "remaining_references": 0
+    }
+  ],
+  "coverage": [
+    "P01",
+    "P02",
+    "P03",
+    "P04",
+    "P05",
+    "P06",
+    "P07",
+    "P08",
+    "P09",
+    "P10",
+    "P11",
+    "P12",
+    "P13_P14_P15",
+    "P16",
+    "P18",
+    "P19",
+    "P20"
+  ],
+  "P17": "covered in candidates.rs unit test same_file_across_modules_is_counted_once_and_keeps_strictest_risk (model-level, not production plan execution)",
+  "all_tests_passed": true
+}

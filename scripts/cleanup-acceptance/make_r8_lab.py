@@ -17,9 +17,11 @@ LAB = Path(
         "R8_LAB", "/private/tmp/muxlayer-cleanup-r3-final-r8-lab"
     )
 ).resolve()
-assert str(LAB).startswith(
-    "/private/tmp/muxlayer-cleanup-r3-final-"
-) or str(LAB).startswith("/tmp/muxlayer-cleanup-r3-final-"), LAB
+assert (
+    str(LAB).startswith("/private/tmp/muxlayer-cleanup-r3-final-")
+    or str(LAB).startswith("/tmp/muxlayer-cleanup-r3-final-")
+    or str(LAB).startswith("/private/tmp/muxlayer-r9-a-final-")
+), LAB
 HOME = LAB / "lab/home"
 OLD = time.time() - 10 * 86400
 HERE = Path(__file__).parent

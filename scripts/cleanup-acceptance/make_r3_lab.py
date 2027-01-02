@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 LAB = Path(os.environ["R3_LAB"]).resolve()
-assert str(LAB).startswith("/private/tmp/muxlayer-cleanup-r3-final-") or str(LAB).startswith("/tmp/muxlayer-cleanup-r3-final-"), LAB
+assert str(LAB).startswith("/private/tmp/muxlayer-cleanup-r3-final-") or str(LAB).startswith("/tmp/muxlayer-cleanup-r3-final-") or str(LAB).startswith("/private/tmp/muxlayer-r9-a-final-"), LAB
 HOME = LAB / "lab/home"
 TMP = LAB / "lab/tmp"
 APPS = HOME / "Applications"

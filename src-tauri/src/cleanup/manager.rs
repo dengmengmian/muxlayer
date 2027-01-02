@@ -1560,6 +1560,12 @@ impl CleanupManager {
         let Some(current) = st.current.as_ref() else {
             return false;
         };
+        // Any runtime index recovery invalidates cached developer results.
+        if let Ok(recovery) = self.shared.index_recovery.lock() {
+            if recovery.last_at_ms.unwrap_or(0) > current.snapshot.created_at_ms {
+                return false;
+            }
+        }
         let mut snap_roots: Vec<std::path::PathBuf> = current
             .snapshot
             .roots
@@ -1605,7 +1611,7 @@ impl CleanupManager {
         &self,
         changes: &muxlayer_index::incremental::ChangeSet,
     ) -> bool {
-        if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+        if changes.truncated {
             return true;
         }
         let st = match self.state.lock() {
@@ -1632,6 +1638,34 @@ impl CleanupManager {
             .map(|g| PathBuf::from(&g.path))
             .filter(|p| !p.as_os_str().is_empty())
             .collect();
+        let all_roots: Vec<&PathBuf> = project_roots
+            .iter()
+            .chain(worktree_roots.iter())
+            .chain(global_roots.iter())
+            .collect();
+        // A changed path affects a Developer input when it is inside (or is)
+        // one of the cached project/worktree/global-cache roots. An ancestor
+        // directory's metadata update (for example $HOME or /Users) does NOT
+        // change the contents of every descendant project; only deleted
+        // subtrees are checked against overlap (handled below).
+        let inside = |path: &Path| {
+            all_roots
+                .iter()
+                .any(|root| !root.as_os_str().is_empty() && (path == root.as_path() || path.starts_with(root)))
+        };
+        let overlaps = |path: &Path| {
+            all_roots.iter().any(|root| {
+                !root.as_os_str().is_empty()
+                    && (path == root.as_path()
+                        || path.starts_with(root)
+                        || root.starts_with(path))
+            })
+        };
+        for subtree in &changes.invalidated_subtrees {
+            if overlaps(subtree) {
+                return true;
+            }
+        }
         let marker_names = [
             "Cargo.toml",
             "Cargo.lock",
@@ -1661,27 +1695,36 @@ impl CleanupManager {
         for entry in entries {
             let path = PathBuf::from(&entry.path);
             if entry.kind != "file" {
-                // A newly created directory is covered by its added marker /
-                // source file entries. A directory metadata update matters
-                // only inside a known project/worktree/global-cache root;
-                // unrelated directory mtime churn (Library/system caches)
-                // must not re-run Developer analysis.
-                if entry.kind == "dir" && entry.change == "added" {
-                    continue;
-                }
-                if entry.kind == "dir" && entry.change == "updated" {
-                    let inside = project_roots
-                        .iter()
-                        .chain(worktree_roots.iter())
-                        .chain(global_roots.iter())
-                        .any(|root| {
-                            !root.as_os_str().is_empty()
-                                && (path == *root || path.starts_with(root))
-                        });
-                    if !inside {
+                if entry.kind == "dir" {
+                    if entry.change == "added" {
                         continue;
                     }
-                    return true;
+                    // Metadata update of an ancestor directory (e.g. $HOME)
+                    // does not change descendant project data; an update of a
+                    // directory inside/equal to a dev root does.
+                    if entry.change == "updated" {
+                        if inside(&path) {
+                            return true;
+                        }
+                        continue;
+                    }
+                    // A renamed/moved or removed ancestor can invalidate the
+                    // cached project path even without an invalidated subtree
+                    // (renames keep the subtree alive). Any overlap with a dev
+                    // root is therefore conservative and must re-run Developer.
+                    if overlaps(&path) {
+                        return true;
+                    }
+                    if entry.change == "removed" {
+                        let covered = changes
+                            .invalidated_subtrees
+                            .iter()
+                            .any(|s| path == *s || path.starts_with(s) || s.starts_with(&path));
+                        if covered {
+                            continue;
+                        }
+                    }
+                    continue;
                 }
                 return true;
             }
@@ -1696,12 +1739,7 @@ impl CleanupManager {
                     return true;
                 }
             }
-            if project_roots
-                .iter()
-                .chain(worktree_roots.iter())
-                .chain(global_roots.iter())
-                .any(|root| !root.as_os_str().is_empty() && (path == *root || path.starts_with(root)))
-            {
+            if inside(&path) {
                 return true;
             }
         }

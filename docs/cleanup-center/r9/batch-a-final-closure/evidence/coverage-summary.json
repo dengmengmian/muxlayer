@@ -1,0 +1,55 @@
+{
+  "real_home": [
+    {
+      "coverage_state": "partial",
+      "enumerated_directories": 378398,
+      "excluded_count": 0,
+      "observed_files": 2504973,
+      "partial_reasons": [
+        "permission_denied"
+      ],
+      "permission_denied": 3
+    }
+  ],
+  "real_internal_disk": [
+    {
+      "coverage_state": "partial",
+      "enumerated_directories": 744007,
+      "excluded_count": 1,
+      "observed_files": 3469980,
+      "partial_reasons": [
+        "permission_denied"
+      ],
+      "permission_denied": 289
+    }
+  ],
+  "real_home_counts": {
+    "dev_projects": 1306,
+    "dev_state": "Completed",
+    "disk_allocated_bytes": 239761354752,
+    "disk_dirs": 378397,
+    "disk_files": 2382959,
+    "dupes_groups": 9,
+    "dupes_state": "completed",
+    "large_found": 33,
+    "large_state": "completed",
+    "smart_items": 376,
+    "smart_state": "completed"
+  },
+  "real_internal_disk_counts": {
+    "dev_projects": 1306,
+    "dev_state": "Completed",
+    "disk_allocated_bytes": 376667873280,
+    "disk_dirs": 743997,
+    "disk_files": 3293863,
+    "dupes_groups": 14,
+    "dupes_state": "completed",
+    "large_found": 68,
+    "large_state": "completed",
+    "smart_items": 380,
+    "smart_state": "completed"
+  },
+  "disk_scope": "ScanScope::entire_mac -> startup volume root / (includes user data via APFS firmlinks); external/network/system-support skipped",
+  "independent_reference": "NOT_EXECUTED",
+  "top100_unclassified": "NOT_EXECUTED"
+}

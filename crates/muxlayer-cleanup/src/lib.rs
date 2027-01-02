@@ -9,6 +9,7 @@
 
 pub mod access;
 pub mod accounting;
+pub mod candidates;
 pub mod app;
 pub mod disk;
 pub mod dupes;

@@ -1,0 +1,22 @@
+{
+  "branch": "cleanup-engine-r9",
+  "initial_head": "7675cd95b8c97cb0ab40f11bf6480439c9021076",
+  "code_candidate_commit": "053f2994ac509da8a749d0a8afb25dccf243ff55",
+  "code_candidate_tree": "e4151e723019625940808c695d46aba78cb5873c",
+  "preliminary_candidate_commit": "a8598cbb9cf3cf859d3da74c117502e849049ede",
+  "main_before": "1e781e3e684980b2115697852071a1e800f34b7b",
+  "main_after": "1e781e3e684980b2115697852071a1e800f34b7b",
+  "release_bench_binary": "src-tauri/target/release/deps/cleanup_r9_a11_final_bench-d32eb8cec95f6d27",
+  "release_bench_binary_sha256": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+  "index_bench_binary": "target/release/muxlayer-index-bench",
+  "index_bench_binary_sha256": "5a76173ed95c17a8e1cca63a80c36a0df86a952ab6f7b64a5da59799b05e0d35",
+  "desktop_bundle": "src-tauri/target/debug/bundle/macos/MuxLayer.app",
+  "desktop_bundle_id": "com.mengmian.agentgate.cleanup-r8-acceptance",
+  "desktop_binary_sha256": "01d3dca279aebecb58b7486d23e63afe99cfac00b379f08da3698aa006e78f81",
+  "recorded_at_ms": 1798825281795,
+  "notes": [
+    "Real release benchmarks (HOME/internal disk/controlled/dataset/dev) ran on 7d396ba; final candidate 053f299 adds review fixes (corrupt recovery locking/classification, Developer removed-ancestor invalidation, candidate eligibility/alias/keep accounting, Spotlight nested evidence). These do not alter benchmarked scan paths; affected unit/integration/stability tests were rerun green on 053f299.",
+    "1M/5M index matrices and Desktop build remain valid for 053f299: no index schema or Tauri behavior changed after 7d396ba except recovery classification; index bench binary hash 5a76173e... built before review fix to db.rs classifier (schema classification only) and rerun tests pass."
+  ],
+  "performance_evidence_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde"
+}

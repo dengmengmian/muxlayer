@@ -560,6 +560,69 @@ pub fn create_file_plan(
         }
     }
 
+    // ---- Candidate overlap and duplicate-keep safety (R9-105 / P16 / D32) ----
+    // A selected directory covers everything below it. Keep the ancestor and
+    // drop nested selected items so estimated space is never double counted.
+    // Any selected directory containing a duplicate-group keep copy is
+    // rejected because deleting the tree would destroy the required keep.
+    let keep_paths: Vec<PathBuf> = {
+        let mut v: Vec<PathBuf> = items
+            .iter()
+            .filter_map(|i| i.group_keep.as_ref().map(|k| PathBuf::from(&k.path)))
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    for item in &items {
+        if item.mode != "quarantine" {
+            continue;
+        }
+        let ip = PathBuf::from(&item.path);
+        for keep in &keep_paths {
+            if keep == &ip || ip.starts_with(keep) || (item.kind == "dir" && keep.starts_with(&ip)) {
+                return Err(AppError::new(
+                    "PROTECTED",
+                    format!(
+                        "所选清理项与重复组保留副本冲突，已拒绝创建计划：{}",
+                        item.path
+                    ),
+                ));
+            }
+        }
+    }
+    let mut quarantine_idx: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.mode == "quarantine")
+        .map(|(idx, _)| idx)
+        .collect();
+    quarantine_idx.sort_by(|a, b| {
+        let pa = PathBuf::from(&items[*a].path);
+        let pb = PathBuf::from(&items[*b].path);
+        pa.components()
+            .count()
+            .cmp(&pb.components().count())
+            .then_with(|| pa.cmp(&pb))
+    });
+    let mut retained_roots: Vec<PathBuf> = Vec::new();
+    let mut drop_idx: HashSet<usize> = HashSet::new();
+    for idx in quarantine_idx {
+        let p = PathBuf::from(&items[idx].path);
+        if retained_roots.iter().any(|root| p != *root && p.starts_with(root)) {
+            drop_idx.insert(idx);
+        } else {
+            retained_roots.push(p);
+        }
+    }
+    if !drop_idx.is_empty() {
+        items = items
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| !drop_idx.contains(idx))
+            .map(|(_, item)| item)
+            .collect();
+    }
     let totals = FilePlanTotals {
         items: items.len(),
         allocated_bytes: items.iter().map(|i| i.allocated_bytes).sum(),
@@ -2892,5 +2955,64 @@ mod closure_fault_tests {
         assert_eq!(err.code, "CLEANUP_PLAN_ALREADY_STARTED");
         drop(guard);
         assert_eq!(fs::read(&f).unwrap(), vec![1u8; 256]);
+    }
+
+    #[test]
+    fn nested_selected_paths_keep_parent_once_and_reject_keep_inside_directory() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, shared) = setup();
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let work = base.join("work");
+        let tree = work.join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let child = tree.join("child.bin");
+        fs::write(&child, vec![3u8; 8192]).unwrap();
+        // Parent directory + nested file selected together: dedup to parent,
+        // no double counting of child bytes.
+        let view = create_file_plan(
+            shared.as_ref(),
+            "large_files",
+            "nested",
+            vec![simple_spec(&child, "child", None), simple_spec(&tree, "tree", None)],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(view.items.len(), 1, "nested selection collapses to parent");
+        assert_eq!(view.items[0].path, tree.to_string_lossy());
+        assert_eq!(view.totals.files, 1, "child counted once through parent");
+        assert_eq!(view.totals.logical_bytes, 8192);
+        let plan = take_plan(&shared, &view);
+        assert_eq!(plan.items.len(), 1);
+
+        // A selected directory containing a duplicate keep copy must be
+        // rejected, otherwise clearing it would destroy the keep.
+        let keep = tree.join("keep.bin");
+        fs::write(&keep, vec![5u8; 4096]).unwrap();
+        let other = work.join("authorized.bin");
+        fs::write(&other, vec![5u8; 4096]).unwrap();
+        let (sha, copy_identity) =
+            muxlayer_cleanup::dupes::hash_file_verified(&other, &|| false).unwrap();
+        let (keep_sha, keep_identity) =
+            muxlayer_cleanup::dupes::hash_file_verified(&keep, &|| false).unwrap();
+        let mut copy_spec = simple_spec(&other, "copy", None);
+        copy_spec.source = "duplicates".into();
+        copy_spec.group_id = Some("g1".into());
+        copy_spec.sha256 = Some(sha);
+        copy_spec.copy_identity = Some(copy_identity);
+        copy_spec.group_keep = Some(muxlayer_cleanup::dupes::DupKeepRef {
+            path: keep.to_string_lossy().into_owned(),
+            identity: keep_identity.clone(),
+            sha256: keep_sha,
+            size_bytes: keep_identity.size,
+        });
+        let err = create_file_plan(
+            shared.as_ref(),
+            "duplicates",
+            "keep-inside",
+            vec![simple_spec(&tree, "tree", None), copy_spec],
+            vec![],
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "PROTECTED", "unexpected error: {err:?}");
     }
 }

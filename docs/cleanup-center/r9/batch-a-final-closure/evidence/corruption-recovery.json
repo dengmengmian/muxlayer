@@ -1,0 +1,12 @@
+{
+  "test": "runtime_deep_corruption_is_quarantined_and_index_is_rebuilt",
+  "result": "PASS (cargo test --test cleanup_r9_unified_test)",
+  "behavior": [
+    "detects SQLite corruption during index query/sync",
+    "single-flight recover_corrupt_index under publication lock drops index db, clears watchers/snapshot, bumps generation",
+    "quarantines main/WAL/SHM files with .corrupt-<timestamp> suffix, prunes to 3 copies",
+    "reopens empty index and writes app_data_dir/cleanup/index-recovery.json",
+    "returns INDEX_RECOVERED; fresh sync restores files/children query"
+  ],
+  "runtime_evidence": "test overwrote pages 2..17 with 0xA5, observed INDEX_RECOVERED, .corrupt-* and index-recovery.json, then fresh sync restored 2 files"
+}

@@ -1,0 +1,5 @@
+{
+  "status": "NOT_EXECUTED",
+  "reason": "Real scan evidence contains coverage counts only; no production Top100 dirs/files/unclassified reverse list was exported in this round. Synthetic index top100 query timings exist in storage-benchmarks.json.",
+  "do_not_infer": "Do not treat aggregate counts as a classified/unclassified space breakdown."
+}

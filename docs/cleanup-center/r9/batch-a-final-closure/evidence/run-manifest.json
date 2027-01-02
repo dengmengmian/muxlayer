@@ -1,0 +1,77 @@
+{
+  "runs": [
+    {
+      "dataset": "controlled_incremental",
+      "run_id": "controlled_incremental-final-1798825661-595",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "controlled_incremental",
+      "scan_scope": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/.tmppcaSmT/home"
+    },
+    {
+      "dataset": "dataset_a_multi_ecosystem_fixture",
+      "run_id": "dataset_a_multi_ecosystem_fixture-final-1798825623-595",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "dataset_a_multi_ecosystem_fixture",
+      "scan_scope": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/.tmpp80bZm/home"
+    },
+    {
+      "dataset": "dataset_b_100k_files",
+      "run_id": "dataset_b_100k_files-final-1798825628-595",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "dataset_b_100k_files",
+      "scan_scope": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/.tmp7DEYAb/root"
+    },
+    {
+      "dataset": "real_develop_dir",
+      "run_id": "real_develop_dir-final-1798825640-595",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "real_develop_dir",
+      "scan_scope": "/Users/mengmian/Develop/app"
+    },
+    {
+      "dataset": "real_home",
+      "run_id": "real_home-final-1798822361-87279",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "real_home",
+      "scan_scope": "home"
+    },
+    {
+      "dataset": "real_internal_disk",
+      "run_id": "real_internal_disk-final-1798822234-87279",
+      "candidate_commit": "7d396ba698a4ceb9af17fbb7bc66a89dac716fde",
+      "candidate_tree": "fd35f72008f46cc4d4cf9c08deb9d861ed03811c",
+      "binary_hash": "de6db64d8f1824a10539cdde3abeca927f2192a2613786c771d2be9541a790b3",
+      "build_profile": "release",
+      "platform": "Darwin arm64",
+      "os_version": "26.6.2",
+      "dataset_meta": "real_internal_disk",
+      "scan_scope": "entire_mac"
+    }
+  ],
+  "note": "One process-level dataset entry per run; sub-scans share run_id and retain independent started/finished timestamps."
+}

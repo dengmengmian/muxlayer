@@ -1,0 +1,29 @@
+{
+  "stability": {
+    "cancel_call_ms_max": 0,
+    "cancel_cycles": 20,
+    "cancel_states": {
+      "cancelled": 20
+    },
+    "cancel_stop_ms_max": 19,
+    "first_scan_ms": 7023,
+    "generation_after_nochange": 1,
+    "index_bytes": 4096,
+    "no_change_cycles": 30,
+    "no_change_ms_max": 28,
+    "no_change_ms_min": 10,
+    "no_change_skipped_cycles": 30,
+    "post_cancel_scan_ms": 15,
+    "post_cancel_scan_state": "completed",
+    "rss_kib_last": 41808,
+    "rss_kib_max": 41808,
+    "rss_kib_min": 41696,
+    "wal_bytes": 2076512,
+    "watchers": 1
+  },
+  "not_executed": [
+    "30-minute continuous real filesystem watcher soak",
+    "100 controlled file increments"
+  ],
+  "note": "30 no-change rescans, 20 cancel/rescan cycles, post-cancel scan executed; 30-min soak not run."
+}

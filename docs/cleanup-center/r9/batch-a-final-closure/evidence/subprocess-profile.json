@@ -1,0 +1,155 @@
+{
+  "method": "process counter around scan (after session app warmup)",
+  "rows": {
+    "controlled_incremental:first_full": {
+      "external_subprocesses": 13,
+      "process_names": {
+        "cargo": 1,
+        "git": 1,
+        "go": 2,
+        "mount": 1,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "controlled_incremental:settled_no_change": {
+      "external_subprocesses": 0,
+      "process_names": {}
+    },
+    "controlled_incremental:single_ordinary_file": {
+      "external_subprocesses": 1,
+      "process_names": null
+    },
+    "controlled_incremental:single_project_file": {
+      "external_subprocesses": 11,
+      "process_names": null
+    },
+    "controlled_incremental:single_large_file": {
+      "external_subprocesses": 1,
+      "process_names": null
+    },
+    "dataset_a_multi_ecosystem_fixture:first_full": {
+      "external_subprocesses": 13,
+      "process_names": {
+        "cargo": 1,
+        "git": 1,
+        "go": 2,
+        "mount": 1,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "dataset_a_multi_ecosystem_fixture:no_change": {
+      "external_subprocesses": 1,
+      "process_names": {
+        "pkgutil": 1
+      }
+    },
+    "dataset_b_100k_files:first_full": {
+      "external_subprocesses": 13,
+      "process_names": {
+        "cargo": 1,
+        "git": 1,
+        "go": 2,
+        "mount": 1,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "dataset_b_100k_files:no_change": {
+      "external_subprocesses": 0,
+      "process_names": {}
+    },
+    "real_develop_dir:first_full": {
+      "external_subprocesses": 216,
+      "process_names": {
+        "cargo": 171,
+        "git": 34,
+        "go": 2,
+        "mount": 2,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "real_develop_dir:no_change": {
+      "external_subprocesses": 0,
+      "process_names": {}
+    },
+    "real_home:first_full": {
+      "external_subprocesses": 136,
+      "process_names": {
+        "cargo": 75,
+        "git": 48,
+        "go": 2,
+        "mount": 3,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "real_home:no_change": {
+      "external_subprocesses": 134,
+      "process_names": {
+        "cargo": 75,
+        "git": 47,
+        "go": 2,
+        "mount": 2,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "real_internal_disk:first_full": {
+      "external_subprocesses": 137,
+      "process_names": {
+        "cargo": 75,
+        "git": 48,
+        "go": 2,
+        "mount": 4,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    },
+    "real_internal_disk:no_change": {
+      "external_subprocesses": 135,
+      "process_names": {
+        "cargo": 75,
+        "git": 47,
+        "go": 2,
+        "mount": 3,
+        "npm": 1,
+        "pkgutil": 1,
+        "pnpm": 1,
+        "python3": 2,
+        "uv": 2,
+        "yarn": 1
+      }
+    }
+  }
+}

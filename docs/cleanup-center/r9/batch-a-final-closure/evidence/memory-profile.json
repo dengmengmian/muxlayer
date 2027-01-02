@@ -1,0 +1,126 @@
+{
+  "method": "ps -o rss= before/while/after scan; includes concurrent modules; not heap-only",
+  "rows": {
+    "controlled_incremental:first_full": {
+      "rss_before_kib": 17696,
+      "peak_rss_kib": 62720,
+      "rss_after_kib": 56960,
+      "rss_delta_peak_kib": 45024,
+      "index_bytes": 753776,
+      "wal_peak_bytes": 716912
+    },
+    "controlled_incremental:settled_no_change": {
+      "rss_before_kib": 57360,
+      "peak_rss_kib": 57360,
+      "rss_after_kib": 57360,
+      "rss_delta_peak_kib": 0,
+      "index_bytes": 865016,
+      "wal_peak_bytes": 828152
+    },
+    "controlled_incremental:single_ordinary_file": {
+      "rss_before_kib": null,
+      "peak_rss_kib": 57904,
+      "rss_after_kib": null,
+      "rss_delta_peak_kib": null,
+      "index_bytes": null,
+      "wal_peak_bytes": null
+    },
+    "controlled_incremental:single_project_file": {
+      "rss_before_kib": null,
+      "peak_rss_kib": 57904,
+      "rss_after_kib": null,
+      "rss_delta_peak_kib": null,
+      "index_bytes": null,
+      "wal_peak_bytes": null
+    },
+    "controlled_incremental:single_large_file": {
+      "rss_before_kib": null,
+      "peak_rss_kib": 57824,
+      "rss_after_kib": null,
+      "rss_delta_peak_kib": null,
+      "index_bytes": null,
+      "wal_peak_bytes": null
+    },
+    "dataset_a_multi_ecosystem_fixture:first_full": {
+      "rss_before_kib": 16944,
+      "peak_rss_kib": 62512,
+      "rss_after_kib": 56496,
+      "rss_delta_peak_kib": 45568,
+      "index_bytes": 753776,
+      "wal_peak_bytes": 716912
+    },
+    "dataset_a_multi_ecosystem_fixture:no_change": {
+      "rss_before_kib": 56496,
+      "peak_rss_kib": 56896,
+      "rss_after_kib": 56896,
+      "rss_delta_peak_kib": 400,
+      "index_bytes": 840296,
+      "wal_peak_bytes": 803432
+    },
+    "dataset_b_100k_files:first_full": {
+      "rss_before_kib": 14896,
+      "peak_rss_kib": 77760,
+      "rss_after_kib": 77760,
+      "rss_delta_peak_kib": 62864,
+      "index_bytes": 42726368,
+      "wal_peak_bytes": 19149792
+    },
+    "dataset_b_100k_files:no_change": {
+      "rss_before_kib": 77760,
+      "peak_rss_kib": 77808,
+      "rss_after_kib": 77808,
+      "rss_delta_peak_kib": 48,
+      "index_bytes": 42726368,
+      "wal_peak_bytes": 19149792
+    },
+    "real_develop_dir:first_full": {
+      "rss_before_kib": 15056,
+      "peak_rss_kib": 326240,
+      "rss_after_kib": 326240,
+      "rss_delta_peak_kib": 311184,
+      "index_bytes": 303569856,
+      "wal_peak_bytes": 65903552
+    },
+    "real_develop_dir:no_change": {
+      "rss_before_kib": 330352,
+      "peak_rss_kib": 330416,
+      "rss_after_kib": 330416,
+      "rss_delta_peak_kib": 64,
+      "index_bytes": 303569856,
+      "wal_peak_bytes": 65903552
+    },
+    "real_home:first_full": {
+      "rss_before_kib": 14768,
+      "peak_rss_kib": 925312,
+      "rss_after_kib": 925312,
+      "rss_delta_peak_kib": 910544,
+      "index_bytes": 1027180536,
+      "wal_peak_bytes": 187381752
+    },
+    "real_home:no_change": {
+      "rss_before_kib": 925312,
+      "peak_rss_kib": 1138880,
+      "rss_after_kib": 1138896,
+      "rss_delta_peak_kib": 213568,
+      "index_bytes": 1027180536,
+      "wal_peak_bytes": 187381752
+    },
+    "real_internal_disk:first_full": {
+      "rss_before_kib": 14960,
+      "peak_rss_kib": 1215104,
+      "rss_after_kib": 802848,
+      "rss_delta_peak_kib": 1200144,
+      "index_bytes": 1549226544,
+      "wal_peak_bytes": 284865072
+    },
+    "real_internal_disk:no_change": {
+      "rss_before_kib": 802848,
+      "peak_rss_kib": 1350496,
+      "rss_after_kib": 878432,
+      "rss_delta_peak_kib": 547648,
+      "index_bytes": 1549312560,
+      "wal_peak_bytes": 284865072
+    }
+  },
+  "assessment": "real HOME/internals peaks remain high (925MB/1215MB first; 1.14GB/1.35GB second); no sustained leak proven in 30-cycle test; target <=150MiB increment not met"
+}
