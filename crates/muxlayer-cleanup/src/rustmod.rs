@@ -351,13 +351,45 @@ pub fn cargo_version() -> Option<String> {
     cargo_version_cancellable(None)
 }
 
+fn cargo_version_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    static CACHE: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, String>>,
+    > = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn version_cache_key(program: &std::ffi::OsStr) -> String {
+    format!(
+        "{}|{}",
+        program.to_string_lossy(),
+        file_evidence_signature(Path::new(program))
+    )
+}
+
 pub fn cargo_version_cancellable(cancel: Option<&dyn Fn() -> bool>) -> Option<String> {
-    let out = run_cargo_cancellable(&["--version"], None, 5_000, cancel);
-    if out.ok() {
+    let env = sanitized_env();
+    let program = resolve_cargo_program(&env).unwrap_or_else(|_| OsString::from("cargo"));
+    let key = version_cache_key(&program);
+    if let Ok(cache) = cargo_version_cache().lock() {
+        if let Some(v) = cache.get(&key) {
+            return Some(v.clone());
+        }
+    }
+    let out = crate::proc::with_reason("cargo_version", || {
+        run_cargo_cancellable(&["--version"], None, 5_000, cancel)
+    });
+    let version = if out.ok() {
         parse_cargo_version(&out.stdout_lossy())
     } else {
         None
+    };
+    if let Some(v) = &version {
+        if let Ok(mut cache) = cargo_version_cache().lock() {
+            cache.insert(key, v.clone());
+        }
     }
+    version
 }
 
 /// Run `cargo --version` with an already-sanitized explicit environment (used
@@ -372,20 +404,34 @@ pub fn cargo_version_with_env(
         .iter()
         .find(|(k, _)| k == std::ffi::OsStr::new("HOME"))
         .map(|(_, v)| PathBuf::from(v));
-    let out = run_command_cancellable(
-        std::ffi::OsStr::new(&program),
-        &[OsString::from("--version")],
-        home.as_deref(),
-        env,
-        Duration::from_millis(5_000),
-        64 * 1024,
-        cancel,
-    );
-    if out.ok() {
+    let key = version_cache_key(&program);
+    if let Ok(cache) = cargo_version_cache().lock() {
+        if let Some(v) = cache.get(&key) {
+            return Some(v.clone());
+        }
+    }
+    let out = crate::proc::with_reason("cargo_version_env", || {
+        run_command_cancellable(
+            std::ffi::OsStr::new(&program),
+            &[OsString::from("--version")],
+            home.as_deref(),
+            env,
+            Duration::from_millis(5_000),
+            64 * 1024,
+            cancel,
+        )
+    });
+    let version = if out.ok() {
         parse_cargo_version(&out.stdout_lossy())
     } else {
         None
+    };
+    if let Some(v) = &version {
+        if let Ok(mut cache) = cargo_version_cache().lock() {
+            cache.insert(key, v.clone());
+        }
     }
+    version
 }
 
 pub fn is_verified_cargo_version(version: &str) -> bool {
@@ -831,6 +877,136 @@ pub fn probe_project(project_dir: &Path, manifest_path: &Path) -> RustBase {
     probe_project_cancellable(project_dir, manifest_path, None)
 }
 
+fn file_evidence_signature(path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                format!(
+                    "{}:{}:{}:{}.{}:{}.{}",
+                    m.dev(),
+                    m.ino(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                format!("{}:{:?}", m.len(), m.modified().ok())
+            }
+        }
+        Err(_) => "missing".to_string(),
+    }
+}
+
+/// Content-independent, metadata-based signature of every input that can
+/// change `cargo metadata` output for a project: manifests, lockfiles, pin
+/// files and ancestor `.cargo/config(.toml)` files, plus the pinned toolchain
+/// environment. Ordinary source edits never change it.
+fn probe_input_signature(
+    project_dir: &Path,
+    manifest_path: &Path,
+    env: &[(OsString, OsString)],
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    parts.push(format!("manifest:{}", file_evidence_signature(manifest_path)));
+    parts.push(format!("dir:{}", project_dir.to_string_lossy()));
+    let names = [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        ".cargo/config",
+    ];
+    let mut cur = Some(project_dir);
+    for _ in 0..16 {
+        let Some(dir) = cur else { break };
+        for name in names {
+            let p = dir.join(name);
+            parts.push(format!("{}={}", p.to_string_lossy(), file_evidence_signature(&p)));
+        }
+        cur = dir.parent();
+    }
+    for key in [
+        "RUSTUP_TOOLCHAIN",
+        "CARGO_HOME",
+        "RUSTUP_HOME",
+        "CARGO_BUILD_RUSTC_WRAPPER",
+        "RUSTC",
+        "CARGO_NET_OFFLINE",
+    ] {
+        if let Some((_, v)) = env.iter().find(|(k, _)| k == std::ffi::OsStr::new(key)) {
+            parts.push(format!("env:{key}={}", v.to_string_lossy()));
+        }
+    }
+    if let Ok(program) = resolve_cargo_program(env) {
+        parts.push(format!("cargo:{}", program.to_string_lossy()));
+    }
+    fnv1a_hex_parts(&parts)
+}
+
+fn fnv1a_hex_parts(parts: &[String]) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in parts {
+        for b in part.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn rust_probe_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, RustBase>> {
+    static CACHE: OnceLock<std::sync::Mutex<std::collections::HashMap<String, RustBase>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn probe_cache_get(key: &str) -> Option<RustBase> {
+    let cache = rust_probe_cache().lock().ok()?;
+    cache.get(key).cloned()
+}
+
+fn probe_cache_put(key: String, base: &RustBase) {
+    if let Ok(mut cache) = rust_probe_cache().lock() {
+        if cache.len() >= 2048 && !cache.contains_key(&key) {
+            cache.clear();
+        }
+        cache.insert(key, base.clone());
+    }
+}
+
+/// Cached wrapper around `probe_project_into`: hit only when every metadata
+/// input (manifest/lock/pin/config/toolchain env) is unchanged.
+fn probe_with_cache(
+    mut base: RustBase,
+    project_dir: &Path,
+    manifest_path: &Path,
+    env: &[(OsString, OsString)],
+    cancel: Option<&dyn Fn() -> bool>,
+) -> RustBase {
+    let key = probe_input_signature(project_dir, manifest_path, env);
+    if let Some(mut cached) = probe_cache_get(&key) {
+        // Keep caller identity paths fresh while reusing measured metadata.
+        cached.manifest_path = manifest_path.to_path_buf();
+        cached.project_dir = project_dir.to_path_buf();
+        return cached;
+    }
+    probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
+    let cancelled = cancel.map(|f| f()).unwrap_or(false);
+    if base.error.is_none() && !cancelled {
+        probe_cache_put(key, &base);
+    }
+    base
+}
+
 pub fn probe_project_cancellable(
     project_dir: &Path,
     manifest_path: &Path,
@@ -855,8 +1031,7 @@ pub fn probe_project_cancellable(
     };
     let env = sanitized_env();
     resolve_pin_for_base(&mut base, &env);
-    probe_project_into(&mut base, project_dir, manifest_path, &env, cancel);
-    base
+    probe_with_cache(base, project_dir, manifest_path, &env, cancel)
 }
 
 /// Probe with an explicit environment (used by tests and for isolated
@@ -886,8 +1061,7 @@ pub fn probe_project_with_env(
         member_manifests: Vec::new(),
     };
     resolve_pin_for_base(&mut base, env);
-    probe_project_into(&mut base, project_dir, manifest_path, env, cancel);
-    base
+    probe_with_cache(base, project_dir, manifest_path, env, cancel)
 }
 
 fn probe_project_into(
@@ -947,14 +1121,23 @@ fn probe_project_into(
             return;
         }
     };
-    let out = run_command_cancellable(
-        std::ffi::OsStr::new(&program),
-        &args,
-        Some(project_dir),
-        env,
-        Duration::from_millis(METADATA_TIMEOUT_MS),
-        4 * 1024 * 1024,
-        cancel,
+    let project_id = crate::proc::anonymous_id("proj", &project_dir.to_string_lossy());
+    let out = crate::proc::with_process_fields(
+        "cargo_metadata",
+        Some(project_id),
+        None,
+        None,
+        || {
+            run_command_cancellable(
+                std::ffi::OsStr::new(&program),
+                &args,
+                Some(project_dir),
+                env,
+                Duration::from_millis(METADATA_TIMEOUT_MS),
+                4 * 1024 * 1024,
+                cancel,
+            )
+        },
     );
     if !out.ok() {
         base.error = Some(metadata_error(&out));

@@ -23,6 +23,10 @@ use muxlayer_cleanup::worktree_remove::{
 };
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -272,14 +276,7 @@ fn command_asset_policy_and_whitelist_are_rechecked_before_planning() {
 }
 
 fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
-    Command::new("cargo")
-        .args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .output()
-        .unwrap()
+    cargo_fixture::cargo_output(dir, args)
 }
 
 #[test]

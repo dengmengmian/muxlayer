@@ -561,6 +561,8 @@ fn build_specta() -> tauri_specta::Builder<tauri::Wry> {
             commands::cleanup_pick_folder,
             commands::cleanup_reveal_in_finder,
             commands::cleanup_apps_refresh,
+            commands::cleanup_apps_refresh_light,
+            commands::cleanup_apps_enrich,
             commands::cleanup_apps_view,
             commands::cleanup_apps_associations,
             commands::cleanup_apps_plan_create,

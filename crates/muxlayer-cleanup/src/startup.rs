@@ -400,14 +400,16 @@ fn probe_codesign(home: &Path, path: &Path) -> (Option<bool>, Option<String>, Op
             std::ffi::OsString::from("C"),
         ),
     ];
-    let out = crate::proc::run_command(
-        std::ffi::OsStr::new("/usr/bin/codesign"),
-        &args,
-        None,
-        &env,
-        std::time::Duration::from_millis(3000),
-        128 * 1024,
-    );
+    let out = crate::proc::with_reason("codesign_startup", || {
+        crate::proc::run_command(
+            std::ffi::OsStr::new("/usr/bin/codesign"),
+            &args,
+            None,
+            &env,
+            std::time::Duration::from_millis(3000),
+            128 * 1024,
+        )
+    });
     if out.spawn_error.is_some() {
         return (None, None, None);
     }

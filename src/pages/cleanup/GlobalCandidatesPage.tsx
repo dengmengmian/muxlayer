@@ -52,7 +52,7 @@ export function GlobalCandidatesPage() {
         ? await globalSelectionSet(ids)
         : await globalCandidatesView();
       setView(next);
-      if (ids) setSelected(new Set(next.selectedIds));
+      setSelected(new Set(next.selectedIds));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

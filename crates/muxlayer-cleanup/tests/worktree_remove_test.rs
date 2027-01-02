@@ -11,6 +11,10 @@ use muxlayer_cleanup::types::{PlanState, ScanSnapshot};
 use muxlayer_cleanup::worktree_remove::MANAGED_QUERY_SENTINEL;
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn base(tmp: &TempDir) -> PathBuf {
     fs::canonicalize(tmp.path()).unwrap()
 }
@@ -106,14 +110,7 @@ fn scan_root(root: &Path, active: &Path) -> ScanSnapshot {
 }
 
 fn cargo_build(dir: &Path) {
-    let out = Command::new("cargo")
-        .arg("build")
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .output()
-        .unwrap();
+    let out = cargo_fixture::cargo_output(dir, &["build"]);
     assert!(
         out.status.success(),
         "cargo build failed: {}",

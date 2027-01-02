@@ -24,11 +24,19 @@ struct Fixture {
 }
 
 fn can_run_cargo_metadata() -> bool {
-    std::process::Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    // Reuse the production sanitized environment (pinned active toolchain,
+    // offline, no inherited CARGO_* overrides) so tests do not depend on a
+    // user's rustc-wrapper / target-dir configuration.
+    let env = muxlayer_cleanup::rustmod::sanitized_env();
+    let program = muxlayer_cleanup::rustmod::resolve_cargo_program(&env)
+        .unwrap_or_else(|_| "cargo".into());
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(["metadata", "--no-deps", "--format-version", "1"]);
+    cmd.env_clear();
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 fn setup(project_count: usize) -> Fixture {
@@ -179,7 +187,18 @@ fn single_project_change_reanalyzes_only_that_dependency_closure() {
         vec![9u8; 8192],
     )
     .unwrap();
-    let info = unified::refresh_index_explicit(&manager, Some(fx.scope_json.clone())).unwrap();
+    // FSEvents delivery is asynchronous (0.1s stream latency); poll the
+    // explicit sync with a bounded wait instead of racing the event queue.
+    let mut info_opt = None;
+    for _ in 0..40 {
+        let info = unified::refresh_index_explicit(&manager, Some(fx.scope_json.clone())).unwrap();
+        if info.changed {
+            info_opt = Some(info);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let info = info_opt.expect("explicit refresh must observe the written changes");
     assert_eq!(info.mode.as_deref(), Some("incremental"));
     assert!(
         !info.changes.truncated,

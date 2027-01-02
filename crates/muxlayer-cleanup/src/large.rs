@@ -364,6 +364,57 @@ fn classify_large(
     }
 }
 
+/// Build one large-file entry from index metadata using the exact same
+/// classification/protection rules as `scan_large_from_snapshot`. Used by the
+/// object-level incremental update path.
+#[allow(clippy::too_many_arguments)]
+pub fn large_file_from_object_metadata(
+    path: &str,
+    name: &str,
+    logical_bytes: u64,
+    allocated_bytes: u64,
+    mtime_ms: i64,
+    dev: u64,
+    ino: u64,
+    ino_hi: u64,
+    nlink: u64,
+    in_repo: bool,
+    root: &str,
+    home: Option<&Path>,
+    policy: &ProtectionPolicy,
+    dataless: bool,
+) -> LargeFile {
+    let p = Path::new(path);
+    let class = classify_large(p, name, home, in_repo, policy, dataless);
+    let dir = p
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = ext_lower(name);
+    let ftype = type_key(&ext);
+    LargeFile {
+        id: fnv1a_hex(&["large", path]),
+        path: path.to_string(),
+        name: name.to_string(),
+        dir,
+        root: root.to_string(),
+        size_bytes: allocated_bytes,
+        logical_bytes,
+        mtime_ms,
+        file_type: ftype.to_string(),
+        extension: ext,
+        selectable: !class.protected && !dataless,
+        protected: class.protected || dataless,
+        protected_reasons: class.protected_reasons,
+        warning_tags: class.warning_tags,
+        dev,
+        ino,
+        ino_hi,
+        nlink,
+        blocks: allocated_bytes / 512,
+    }
+}
+
 /// Scan configured roots for large regular files (metadata only). Caller
 /// passes a policy; user-excluded paths are skipped, user-protected paths are
 /// listed as protected (non-selectable) so users understand why.

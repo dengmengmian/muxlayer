@@ -111,6 +111,12 @@ pub struct ScanCounters {
     pub snapshot_reuse_reason: Option<String>,
     pub full_rescan_count: u32,
     pub incremental_refresh_count: u32,
+    /// Object-level incremental accounting: objects updated/reused without
+    /// rebuilding the full result.
+    #[serde(default)]
+    pub objects_updated: u64,
+    #[serde(default)]
+    pub objects_reused: u64,
     pub ipc_bytes: u64,
     pub elapsed_ms: i64,
     pub phases: Vec<PhaseTiming>,

@@ -58,6 +58,14 @@ export interface AppInfo {
   uninstallable: boolean;
   batchEligible: boolean;
   sameBundleCopies: string[];
+  evidenceState:
+    | "discovered"
+    | "ownership_verified"
+    | "running"
+    | "shared"
+    | "conflicting"
+    | "unknown"
+    | "stale";
 }
 
 export interface AppsView {

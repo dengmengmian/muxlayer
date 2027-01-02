@@ -728,3 +728,81 @@ fn heuristic_word_does_not_match_generic_or_short_names() {
             .collect::<Vec<_>>()
     );
 }
+
+
+#[test]
+fn evidence_states_lightweight_enriched_and_conflicting() {
+    let (lab, apps, policy) = build_fixture();
+    let light = find_app(&apps, "com.test.alpha");
+    assert_eq!(
+        light.evidence_state,
+        muxlayer_cleanup::app::ApplicationEvidenceState::Discovered
+    );
+    assert_eq!(light.signed, None);
+    // Re-discover with tools enabled: synthetic unsigned bundles produce a
+    // definite negative signature result, never a fabricated "verified" state.
+    let discovery = discover_apps(&DiscoverInput {
+        home: &lab.home,
+        extra_dirs: &[],
+        running: &[],
+        running_known: true,
+        self_path: None,
+        policy: &policy,
+        probe_tools: true,
+        pkg_receipts: &[],
+        caskroom_dirs: &[],
+        include_system: true,
+        apps_dir: Some(&lab.apps),
+        system_dir: Some(&lab.sysapps),
+    });
+    let alpha = discovery
+        .apps
+        .iter()
+        .find(|a| a.bundle_id.as_deref() == Some("com.test.alpha"))
+        .expect("alpha");
+    assert_eq!(alpha.signed, Some(false));
+    assert_eq!(
+        alpha.evidence_state,
+        muxlayer_cleanup::app::ApplicationEvidenceState::Unknown
+    );
+    // Duplicate bundle IDs are flagged conflicting and never auto-batched.
+    let dup = discovery
+        .apps
+        .iter()
+        .find(|a| a.bundle_id.as_deref() == Some("com.test.delta"))
+        .expect("dup");
+    assert_eq!(
+        dup.evidence_state,
+        muxlayer_cleanup::app::ApplicationEvidenceState::Conflicting
+    );
+    // A running app reports Running even before enrichment.
+    let running = vec![RunningApp {
+        bundle_id: Some("com.test.alpha".to_string()),
+        path: None,
+    }];
+    let discovery_running = discover_apps(&DiscoverInput {
+        home: &lab.home,
+        extra_dirs: &[],
+        running: &running,
+        running_known: true,
+        self_path: None,
+        policy: &policy,
+        probe_tools: false,
+        pkg_receipts: &[],
+        caskroom_dirs: &[],
+        include_system: true,
+        apps_dir: Some(&lab.apps),
+        system_dir: Some(&lab.sysapps),
+    });
+    let running_alpha = discovery_running
+        .apps
+        .iter()
+        .find(|a| a.bundle_id.as_deref() == Some("com.test.alpha"))
+        .unwrap();
+    assert_eq!(
+        running_alpha.evidence_state,
+        muxlayer_cleanup::app::ApplicationEvidenceState::Running
+    );
+}
+
+

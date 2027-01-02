@@ -483,14 +483,26 @@ fn execute_command_asset(
     };
     let env_vec = command_env(env, &overrides);
     let args_os: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let out = run_command_cancellable(
-        std::ffi::OsStr::new(program),
-        &args_os,
-        Some(env.home.as_path()),
-        &env_vec,
-        Duration::from_millis(COMMAND_TIMEOUT_MS),
-        1024 * 1024,
-        Some(cancel),
+    let project_id = candidate
+        .project_id
+        .clone()
+        .or_else(|| Some(crate::proc::anonymous_id("asset", &candidate.id)));
+    let out = crate::proc::with_process_fields(
+        "cleanup_command",
+        project_id,
+        None,
+        Some(format!("asset.{}", candidate.kind)),
+        || {
+            run_command_cancellable(
+                std::ffi::OsStr::new(program),
+                &args_os,
+                Some(env.home.as_path()),
+                &env_vec,
+                Duration::from_millis(COMMAND_TIMEOUT_MS),
+                1024 * 1024,
+                Some(cancel),
+            )
+        },
     );
     if out.cancelled {
         let after_summary = summarize_dir_fast(Path::new(cache_path));

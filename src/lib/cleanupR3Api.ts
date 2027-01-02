@@ -92,6 +92,9 @@ export const cleanupR3Api = {
   overview: () => callJson<OverviewView>("cleanup_overview"),
   // Apps
   appsRefresh: () => callJson<AppsView>("cleanup_apps_refresh"),
+  appsRefreshLight: () => callJson<AppsView>("cleanup_apps_refresh_light"),
+  appsEnrich: (appIds: string[]) =>
+    callJson<AppsView>("cleanup_apps_enrich", { appIds }),
   appsView: () => callJson<AppsView>("cleanup_apps_view"),
   appsAssociations: (appId: string) =>
     callJson<AssociationView>("cleanup_apps_associations", { appId }),

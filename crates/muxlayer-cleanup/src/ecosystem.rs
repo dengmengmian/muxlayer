@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -76,15 +77,24 @@ fn run_probe(
     cancel: &dyn Fn() -> bool,
 ) -> Option<String> {
     let cmd_args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let out = run_command_cancellable(
-        OsStr::new(program),
-        &cmd_args,
-        cwd,
-        env,
-        Duration::from_millis(PROBE_TIMEOUT_MS),
-        64 * 1024,
-        Some(cancel),
-    );
+    let base = std::path::Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| program.to_ascii_lowercase());
+    let sub = args.first().copied().unwrap_or("");
+    let reason = format!("ecosystem_probe:{base}:{sub}");
+    let repository_id = cwd.map(|c| crate::proc::anonymous_id("repo", &c.to_string_lossy()));
+    let out = crate::proc::with_process_fields(&reason, None, repository_id, None, || {
+        run_command_cancellable(
+            OsStr::new(program),
+            &cmd_args,
+            cwd,
+            env,
+            Duration::from_millis(PROBE_TIMEOUT_MS),
+            64 * 1024,
+            Some(cancel),
+        )
+    });
     if out.ok() {
         Some(out.stdout_lossy().trim().to_string())
     } else {
@@ -859,6 +869,77 @@ pub(crate) fn node_modules_git_state(
 /// `git ls-files` per repository instead of one subprocess per project.
 /// Results are keyed by the exact project directory. Any repository-level
 /// error marks all its projects Unknown (conservative protection).
+fn file_stat_signature(path: &Path) -> String {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                format!(
+                    "{}:{}:{}.{}:{}.{}",
+                    m.ino(),
+                    m.len(),
+                    m.mtime(),
+                    m.mtime_nsec(),
+                    m.ctime(),
+                    m.ctime_nsec()
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                format!("{}:{:?}", m.len(), m.modified().ok())
+            }
+        }
+        Err(_) => "missing".to_string(),
+    }
+}
+
+fn git_dir_for(repo_root: &Path) -> PathBuf {
+    let dotgit = repo_root.join(".git");
+    if dotgit.is_file() {
+        if let Ok(text) = fs::read_to_string(&dotgit) {
+            if let Some(rest) = text.trim().strip_prefix("gitdir:") {
+                let raw = PathBuf::from(rest.trim());
+                return if raw.is_absolute() {
+                    raw
+                } else {
+                    repo_root.join(raw)
+                };
+            }
+        }
+    }
+    dotgit
+}
+
+/// Signature of every repository-local input that can change `git ls-files`
+/// output (index, config, HEAD, sparse-checkout file).
+fn git_index_signature(repo_root: &Path) -> String {
+    let git_dir = git_dir_for(repo_root);
+    [
+        format!("dir={}", git_dir.to_string_lossy()),
+        format!("index={}", file_stat_signature(&git_dir.join("index"))),
+        format!("config={}", file_stat_signature(&git_dir.join("config"))),
+        format!("head={}", file_stat_signature(&git_dir.join("HEAD"))),
+        format!(
+            "sparse={}",
+            file_stat_signature(&git_dir.join("info/sparse-checkout"))
+        ),
+        format!(
+            "exclude={}",
+            file_stat_signature(&git_dir.join("info/exclude"))
+        ),
+    ]
+    .join("|")
+}
+
+fn git_ls_files_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<String, Vec<String>>> {
+    static CACHE: OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+    > = OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 pub(crate) fn node_modules_git_states_for_projects(
     project_dirs: &[PathBuf],
     cancel: Option<&dyn Fn() -> bool>,
@@ -921,24 +1002,57 @@ pub(crate) fn node_modules_git_states_for_projects(
             args.push(pathspec);
         }
         let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-        let out_cmd = crate::worktree::run_git_command(
-            &arg_refs,
-            Some(&repo_root),
-            crate::worktree::GIT_TIMEOUT_MS_PUB,
-            cancel,
+        let cache_key = format!(
+            "{}|{}|{}",
+            repo_root.to_string_lossy(),
+            git_index_signature(&repo_root),
+            args.join("\u{1f}")
         );
-        if !out_cmd.ok() {
-            for (p, _) in projects {
-                out.insert(p, NodeModulesGitState::Unknown);
+        let cached = git_ls_files_cache()
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&cache_key).cloned());
+        let tracked: Vec<String> = match cached {
+            Some(hit) => hit,
+            None => {
+                let out_cmd = crate::proc::with_process_fields(
+                    "git_ls_files",
+                    None,
+                    Some(crate::proc::anonymous_id(
+                        "repo",
+                        &repo_root.to_string_lossy(),
+                    )),
+                    None,
+                    || {
+                        crate::worktree::run_git_command(
+                            &arg_refs,
+                            Some(&repo_root),
+                            crate::worktree::GIT_TIMEOUT_MS_PUB,
+                            cancel,
+                        )
+                    },
+                );
+                if !out_cmd.ok() {
+                    for (p, _) in projects {
+                        out.insert(p, NodeModulesGitState::Unknown);
+                    }
+                    continue;
+                }
+                let parsed: Vec<String> = out_cmd
+                    .stdout
+                    .split(|b| *b == 0)
+                    .filter(|part| !part.is_empty())
+                    .map(|part| String::from_utf8_lossy(part).to_string())
+                    .collect();
+                if let Ok(mut cache) = git_ls_files_cache().lock() {
+                    if cache.len() >= 1024 && !cache.contains_key(&cache_key) {
+                        cache.clear();
+                    }
+                    cache.insert(cache_key, parsed.clone());
+                }
+                parsed
             }
-            continue;
-        }
-        let tracked: Vec<String> = out_cmd
-            .stdout
-            .split(|b| *b == 0)
-            .filter(|part| !part.is_empty())
-            .map(|part| String::from_utf8_lossy(part).to_string())
-            .collect();
+        };
         for (project_dir, rel) in projects {
             let prefix = if rel.is_empty() {
                 "node_modules/".to_string()
@@ -2469,4 +2583,96 @@ pub fn revalidate_asset_tree(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("/usr/bin/git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn git_ls_files_events(repo: &Path) -> usize {
+        let repo_id = crate::proc::anonymous_id("repo", &repo.to_string_lossy());
+        crate::proc::process_records_snapshot()
+            .into_iter()
+            .filter(|r| r.reason == "git_ls_files" && r.repository_id.as_deref() == Some(&repo_id))
+            .count()
+    }
+
+    #[test]
+    fn node_modules_git_tracking_cache_reuses_until_index_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join("pkg/node_modules/dep")).unwrap();
+        fs::write(repo.join("pkg/package.json"), "{}").unwrap();
+        fs::write(repo.join("pkg/node_modules/dep/index.js"), "x").unwrap();
+        fs::write(repo.join("README.md"), "a").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.email", "t@example.invalid"]);
+        git(&repo, &["config", "user.name", "T"]);
+        git(&repo, &["add", "README.md", "pkg/package.json"]);
+        git(&repo, &["commit", "-q", "-m", "init"]);
+
+        let projects = vec![repo.join("pkg")];
+        let first = node_modules_git_states_for_projects(&projects, None);
+        assert_eq!(
+            first.get(&projects[0]),
+            Some(&NodeModulesGitState::Untracked)
+        );
+        let before = git_ls_files_events(&repo);
+        assert_eq!(before, 1, "first call must run git ls-files once");
+
+        let second = node_modules_git_states_for_projects(&projects, None);
+        assert_eq!(
+            second.get(&projects[0]),
+            Some(&NodeModulesGitState::Untracked)
+        );
+        assert_eq!(
+            git_ls_files_events(&repo),
+            before,
+            "unchanged repository index must reuse cached git ls-files"
+        );
+
+        // Source-only working-tree edits do not change the index.
+        fs::write(repo.join("pkg/src.js"), "changed").unwrap();
+        let third = node_modules_git_states_for_projects(&projects, None);
+        assert_eq!(
+            third.get(&projects[0]),
+            Some(&NodeModulesGitState::Untracked)
+        );
+        assert_eq!(git_ls_files_events(&repo), before);
+
+        // Staging a new tracked file changes the index and must re-run.
+        git(&repo, &["add", "pkg/src.js"]);
+        let fourth = node_modules_git_states_for_projects(&projects, None);
+        assert_eq!(
+            fourth.get(&projects[0]),
+            Some(&NodeModulesGitState::Untracked)
+        );
+        assert_eq!(git_ls_files_events(&repo), before + 1);
+
+        // Tracking node_modules itself flips the result on the next index change.
+        git(&repo, &["add", "pkg/node_modules/dep/index.js"]);
+        let fifth = node_modules_git_states_for_projects(&projects, None);
+        assert_eq!(
+            fifth.get(&projects[0]),
+            Some(&NodeModulesGitState::Tracked)
+        );
+    }
 }

@@ -1498,12 +1498,14 @@ pub fn scan_with_source(
             let workers = options.scan_concurrency.clamp(1, 4).min(indices.len());
             let next_index = AtomicUsize::new(0);
             let (tx, rx) = mpsc::channel::<(usize, RustBase)>();
+            let base_ctx = crate::proc::capture_context();
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     let tx = tx.clone();
                     let targets_ref = &rust_targets;
                     let indices_ref = indices;
                     let next_ref = &next_index;
+                    let worker_ctx = base_ctx.clone();
                     scope.spawn(move || loop {
                         if cancel() {
                             break;
@@ -1516,7 +1518,11 @@ pub fn scan_with_source(
                         let (dir, manifest) = &targets_ref[i];
                         let base = crate::access::with_consumer(
                             crate::access::ScanConsumer::Developer,
-                            || probe_project_cancellable(dir, manifest, Some(cancel)),
+                            || {
+                                crate::proc::with_process_context(worker_ctx.clone(), || {
+                                    probe_project_cancellable(dir, manifest, Some(cancel))
+                                })
+                            },
                         );
                         if tx.send((i, base)).is_err() {
                             break;
@@ -1728,6 +1734,7 @@ pub fn scan_with_source(
     }
     if source.is_none() {
         let (tx, rx) = mpsc::channel::<(usize, ProjectSize)>();
+        let size_ctx = crate::proc::capture_context();
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 let tx = tx.clone();
@@ -1735,6 +1742,7 @@ pub fn scan_with_source(
                 let policy_ref = &policy;
                 let next_ref = &next_index;
                 let entries_ref = &size_entries;
+                let worker_ctx = size_ctx.clone();
                 scope.spawn(move || loop {
                     if cancel() {
                         break;
@@ -1745,13 +1753,17 @@ pub fn scan_with_source(
                     }
                     let result = crate::access::with_consumer(
                         crate::access::ScanConsumer::Developer,
-                        || size_project(
-                            &seeds_ref[idx],
-                            policy_ref,
-                            cancel,
-                            entries_ref,
-                            inner_workers,
-                        ),
+                        || {
+                            crate::proc::with_process_context(worker_ctx.clone(), || {
+                                size_project(
+                                    &seeds_ref[idx],
+                                    policy_ref,
+                                    cancel,
+                                    entries_ref,
+                                    inner_workers,
+                                )
+                            })
+                        },
                     );
                     if tx.send((idx, result)).is_err() {
                         break;
@@ -1954,11 +1966,13 @@ pub fn scan_with_source(
         let workers = options.scan_concurrency.clamp(1, 4).min(seeds.len());
         let next_index = AtomicUsize::new(0);
         let (tx, rx) = mpsc::channel::<AnalyzedProject>();
+        let analyze_ctx = crate::proc::capture_context();
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 let tx = tx.clone();
                 let refs_ref = &refs;
                 let next_ref = &next_index;
+                let worker_ctx = analyze_ctx.clone();
                 scope.spawn(move || loop {
                     if cancel() {
                         break;
@@ -1969,7 +1983,11 @@ pub fn scan_with_source(
                     }
                     let result = crate::access::with_consumer(
                         crate::access::ScanConsumer::Developer,
-                        || analyze_one(idx, refs_ref, cancel),
+                        || {
+                            crate::proc::with_process_context(worker_ctx.clone(), || {
+                                analyze_one(idx, refs_ref, cancel)
+                            })
+                        },
                     );
                     if tx.send(result).is_err() {
                         break;

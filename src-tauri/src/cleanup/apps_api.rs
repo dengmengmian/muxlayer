@@ -10,9 +10,14 @@ use serde::{Deserialize, Serialize};
 use crate::errors::AppError;
 
 use muxlayer_cleanup::app::{
-    collect_group_claims, discover_apps, scan_associations, scan_leftovers, AppInfo,
-    AssociationScan, DiscoverInput, LeftoverScan,
+    collect_group_claims, discover_apps, evidence_state_for, probe_app_groups,
+    probe_app_signature, scan_associations, scan_leftovers, AppInfo,
+    ApplicationEvidenceState, AssociationScan, DiscoverInput, EntitlementsProbe,
+    LeftoverScan,
 };
+
+use muxlayer_cleanup::access::{ConsumerGuard, ScanConsumer};
+use muxlayer_cleanup::proc::{ProcessContext, ProcessContextGuard};
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
@@ -171,10 +176,27 @@ pub fn refresh_apps_for_scan(manager: &Arc<CleanupManager>) -> Result<AppsView, 
     refresh_apps_with_metadata(manager, false)
 }
 
+/// Public lightweight refresh for UI entry: discovers the installed bundle set
+/// without spawning `codesign` / `mdls` per application and without reading
+/// bundle evidence trees. Visible rows are enriched on demand.
+pub fn refresh_apps_light(manager: &Arc<CleanupManager>) -> Result<AppsView, AppError> {
+    refresh_apps_with_metadata(manager, false)
+}
+
 fn refresh_apps_with_metadata(
     manager: &Arc<CleanupManager>,
     enriched: bool,
 ) -> Result<AppsView, AppError> {
+    let _consumer = ConsumerGuard::enter(ScanConsumer::Application);
+    let _proc_guard = ProcessContextGuard::new(ProcessContext {
+        phase: if enriched {
+            "apps_refresh_enriched".to_string()
+        } else {
+            "apps_refresh_light".to_string()
+        },
+        reason: "app_discovery".to_string(),
+        ..Default::default()
+    });
     let shared = &manager.shared;
     let settings = shared.load_settings()?;
     let policy = shared.try_policy_now()?;
@@ -200,9 +222,11 @@ fn refresh_apps_with_metadata(
         apps_dir: None,
         system_dir: None,
     });
-    // Previous snapshot is read before refreshing optional Spotlight
-    // metadata so a refresh within the TTL can reuse last-used values instead
-    // of spawning `mdls` once per application on every scan.
+    // Previous snapshot supplies the enrichment cache. Lightweight discovery
+    // must not read bundle evidence trees or spawn per-app probes: it keeps
+    // the previous cache untouched (enrichment validates fingerprints) and
+    // returns immediately. Full enrichment validates fingerprints, reuses
+    // still-valid last-used values and only probes missing/changed apps.
     let previous = snapshot(shared).ok().flatten();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let reuse_last_used: HashMap<PathBuf, CachedLastUsed> = previous
@@ -210,7 +234,6 @@ fn refresh_apps_with_metadata(
         .filter(|p| now_ms.saturating_sub(p.scanned_at_ms) < 3_600_000)
         .map(|p| p.last_used_cache.clone())
         .unwrap_or_default();
-    // Optional last-used metadata (Spotlight mdls); failures stay unknown.
     let non_system: Vec<usize> = discovery
         .apps
         .iter()
@@ -218,70 +241,91 @@ fn refresh_apps_with_metadata(
         .filter(|(_, a)| !a.is_system)
         .map(|(i, _)| i)
         .collect();
-    let mut probe_indices: Vec<usize> = Vec::new();
     let mut next_last_used_cache: HashMap<PathBuf, CachedLastUsed> = HashMap::new();
-    for &idx in &non_system {
-        let path = PathBuf::from(&discovery.apps[idx].path);
-        let fingerprint = app_bundle_evidence(&discovery.apps[idx]);
-        if let Some(cached) = reuse_last_used.get(&path) {
-            if cached.fingerprint == fingerprint {
-                discovery.apps[idx].last_used_ms = cached.last_used_ms;
+    if enriched {
+        let mut probe_indices: Vec<usize> = Vec::new();
+        for &idx in &non_system {
+            let path = PathBuf::from(&discovery.apps[idx].path);
+            let fingerprint = app_bundle_evidence(&discovery.apps[idx]);
+            if let Some(cached) = reuse_last_used.get(&path) {
+                if cached.fingerprint == fingerprint {
+                    discovery.apps[idx].last_used_ms = cached.last_used_ms;
+                    next_last_used_cache.insert(
+                        path,
+                        CachedLastUsed {
+                            fingerprint,
+                            last_used_ms: cached.last_used_ms,
+                        },
+                    );
+                    continue;
+                }
+            }
+            probe_indices.push(idx);
+        }
+        if !probe_indices.is_empty() {
+            let paths: Vec<PathBuf> = probe_indices
+                .iter()
+                .map(|i| PathBuf::from(&discovery.apps[*i].path))
+                .collect();
+            let times: Vec<Option<i64>> = std::thread::scope(|scope| {
+                let workers = 4usize.min(paths.len());
+                let chunk = paths.len().div_ceil(workers);
+                let mut handles = Vec::new();
+                let worker_ctx = muxlayer_cleanup::proc::capture_context();
+                for part in paths.chunks(chunk) {
+                    let worker_ctx = worker_ctx.clone();
+                    handles.push(scope.spawn(move || {
+                        muxlayer_cleanup::proc::with_process_context(worker_ctx, || {
+                            part.iter()
+                                .map(|p| platform::mdls_last_used(p))
+                                .collect::<Vec<_>>()
+                        })
+                    }));
+                }
+                let mut out = Vec::with_capacity(paths.len());
+                for h in handles {
+                    if let Ok(v) = h.join() {
+                        out.extend(v);
+                    }
+                }
+                out
+            });
+            for (idx, t) in probe_indices.iter().zip(times) {
+                discovery.apps[*idx].last_used_ms = t;
+            }
+        }
+        for &idx in &non_system {
+            let app = &discovery.apps[idx];
+            let path = PathBuf::from(&app.path);
+            if !next_last_used_cache.contains_key(&path) {
                 next_last_used_cache.insert(
                     path,
                     CachedLastUsed {
-                        fingerprint,
-                        last_used_ms: cached.last_used_ms,
+                        fingerprint: app_bundle_evidence(app),
+                        last_used_ms: app.last_used_ms,
                     },
                 );
-                continue;
             }
         }
-        if enriched {
-            probe_indices.push(idx);
+        for app in &mut discovery.apps {
+            app.evidence_state = evidence_state_for(app, true);
+        }
+    } else {
+        // Preserve the enrichment cache for a later on-demand validation; no
+        // bundle evidence walk or per-application subprocess is issued.
+        next_last_used_cache = previous
+            .as_ref()
+            .map(|p| p.last_used_cache.clone())
+            .unwrap_or_default();
+        for app in &mut discovery.apps {
+            app.evidence_state = evidence_state_for(app, false);
         }
     }
-    if !probe_indices.is_empty() {
-        let paths: Vec<PathBuf> = probe_indices
-            .iter()
-            .map(|i| PathBuf::from(&discovery.apps[*i].path))
-            .collect();
-        let times: Vec<Option<i64>> = std::thread::scope(|scope| {
-            let workers = 4usize.min(paths.len());
-            let chunk = paths.len().div_ceil(workers);
-            let mut handles = Vec::new();
-            for part in paths.chunks(chunk) {
-                handles.push(scope.spawn(move || {
-                    part.iter()
-                        .map(|p| platform::mdls_last_used(p))
-                        .collect::<Vec<_>>()
-                }));
-            }
-            let mut out = Vec::with_capacity(paths.len());
-            for h in handles {
-                if let Ok(v) = h.join() {
-                    out.extend(v);
-                }
-            }
-            out
-        });
-        for (idx, t) in probe_indices.iter().zip(times) {
-            discovery.apps[*idx].last_used_ms = t;
-        }
-    }
-    for &idx in &non_system {
-        let app = &discovery.apps[idx];
-        let path = PathBuf::from(&app.path);
-        if !next_last_used_cache.contains_key(&path) {
-            next_last_used_cache.insert(
-                path,
-                CachedLastUsed {
-                    fingerprint: app_bundle_evidence(app),
-                    last_used_ms: app.last_used_ms,
-                },
-            );
-        }
-    }
-    let (group_claims, claims_complete) = collect_group_claims(&shared.home, &discovery.apps);
+    let (group_claims, claims_complete) = if enriched {
+        collect_group_claims(&shared.home, &discovery.apps)
+    } else {
+        (HashMap::new(), false)
+    };
     let mut generation = shared.generation();
     if let Some(prev) = previous.as_ref() {
         let sig = |apps: &[AppInfo]| {
@@ -433,12 +477,154 @@ fn ensure_apps(shared: &CleanupShared) -> Result<AppsSnapshot, AppError> {
     Err(AppError::new("NOT_FOUND", "请先刷新应用列表"))
 }
 
+/// Enrich a bounded set of applications on demand (visible rows / detail
+/// view). Only the requested bundles are probed; results are cached against
+/// bundle evidence so unchanged apps are never re-probed. Never upgrades a
+/// bundle's trust beyond the facts actually observed.
+pub fn enrich_apps(
+    manager: &Arc<CleanupManager>,
+    app_ids: Vec<String>,
+) -> Result<AppsView, AppError> {
+    let _consumer = ConsumerGuard::enter(ScanConsumer::Application);
+    let _proc_guard = ProcessContextGuard::new(ProcessContext {
+        phase: "apps_enrich_visible".to_string(),
+        reason: "app_enrich_on_demand".to_string(),
+        ..Default::default()
+    });
+    let shared = &manager.shared;
+    let ids: Vec<String> = {
+        let mut v: Vec<String> = app_ids
+            .into_iter()
+            .filter(|s| !s.trim().is_empty())
+            .collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    if ids.is_empty() {
+        return apps_view(shared);
+    }
+    let Some(mut snap) = snapshot(shared)? else {
+        let _ = refresh_apps_light(manager)?;
+        return Err(AppError::new("NOT_FOUND", "请先刷新应用列表"));
+    };
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let mut changed = false;
+    for id in &ids {
+        let Some(idx) = snap.apps.iter().position(|a| a.id == *id) else {
+            continue;
+        };
+        if shared.is_stale(snap.generation) {
+            // Evidence from an old generation must not be silently promoted.
+            if snap.apps[idx].evidence_state != ApplicationEvidenceState::Stale {
+                snap.apps[idx].evidence_state = ApplicationEvidenceState::Stale;
+                changed = true;
+            }
+            continue;
+        }
+        let app_clone = snap.apps[idx].clone();
+        if app_clone.is_system {
+            continue;
+        }
+        let path = PathBuf::from(&app_clone.path);
+        let fingerprint = app_bundle_evidence(&app_clone);
+        let cached = snap.last_used_cache.get(&path).cloned();
+        let fresh_last_used = match cached.as_ref() {
+            Some(c) if c.fingerprint == fingerprint => c.last_used_ms,
+            _ => {
+                if now_ms.saturating_sub(snap.scanned_at_ms) < 3_600_000 {
+                    platform::mdls_last_used(&path)
+                } else {
+                    None
+                }
+            }
+        };
+        let sig = probe_app_signature(&shared.home, &path);
+        let app = &mut snap.apps[idx];
+        app.signed = sig.signed;
+        app.team_id = sig.team_id;
+        app.signer = sig.signer;
+        app.last_used_ms = fresh_last_used;
+        app.evidence_state = evidence_state_for(app, true);
+        snap.last_used_cache.insert(
+            path,
+            CachedLastUsed {
+                fingerprint,
+                last_used_ms: fresh_last_used,
+            },
+        );
+        changed = true;
+    }
+    if changed {
+        let all_enriched = snap
+            .apps
+            .iter()
+            .filter(|a| !a.is_system)
+            .all(|a| a.evidence_state != ApplicationEvidenceState::Discovered);
+        if all_enriched {
+            snap.enriched = true;
+        }
+        let mut slot = shared
+            .apps
+            .lock()
+            .map_err(|_| AppError::internal("应用缓存不可用"))?;
+        if slot.is_none() {
+            *slot = Some(AppsCache::default());
+        }
+        if let Some(cache) = slot.as_ref() {
+            *cache
+                .snapshot
+                .lock()
+                .map_err(|_| AppError::internal("应用缓存不可用"))? = Some(snap);
+        }
+    }
+    apps_view(shared)
+}
+
+/// Resolve application-group claims for an association scan without relying
+/// on whether the Apps page was opened or fully enriched earlier. If the
+/// target declares no App Groups we do not probe any other app; otherwise all
+/// installed apps' entitlements are collected in parallel. Unknown probe
+/// results keep `claims_complete=false` (group containers stay protected).
+fn association_group_claims(
+    shared: &CleanupShared,
+    snap: &AppsSnapshot,
+    app: &AppInfo,
+) -> (Vec<String>, HashMap<String, Vec<String>>, bool) {
+    let target = probe_app_groups(&shared.home, std::path::Path::new(&app.path));
+    match target {
+        EntitlementsProbe::Groups(groups) if groups.is_empty() => {
+            (Vec::new(), HashMap::new(), true)
+        }
+        EntitlementsProbe::NotSigned => (Vec::new(), HashMap::new(), true),
+        EntitlementsProbe::Unknown => (Vec::new(), HashMap::new(), false),
+        EntitlementsProbe::Groups(_) => {
+            let (claims, complete) = collect_group_claims(&shared.home, &snap.apps);
+            let own_groups: Vec<String> = match app.bundle_id.as_deref() {
+                Some(bid) => claims
+                    .iter()
+                    .filter(|(_, owners)| owners.iter().any(|o| o.eq_ignore_ascii_case(bid)))
+                    .map(|(g, _)| g.clone())
+                    .collect(),
+                None => Vec::new(),
+            };
+            (own_groups, claims, complete)
+        }
+    }
+}
+
 /// Scan association items for one application using the ownership evidence
 /// model. Running state is queried live (never cached).
 pub fn scan_app_associations(
     manager: &Arc<CleanupManager>,
     app_id: &str,
 ) -> Result<AssociationView, AppError> {
+    let _consumer = ConsumerGuard::enter(ScanConsumer::Application);
+    let _proc_guard = ProcessContextGuard::new(ProcessContext {
+        phase: "apps_association".to_string(),
+        reason: "app_association_scan".to_string(),
+        ..Default::default()
+    });
     let shared = &manager.shared;
     let snap = ensure_apps(shared)?;
     let app = snap
@@ -449,22 +635,15 @@ pub fn scan_app_associations(
         .clone();
     let (running, running_known) = platform::running_apps();
     let policy = shared.try_policy_now()?;
-    let own_groups: Vec<String> = match app.bundle_id.as_deref() {
-        Some(bid) => snap
-            .group_claims
-            .iter()
-            .filter(|(_, owners)| owners.iter().any(|o| o.eq_ignore_ascii_case(bid)))
-            .map(|(g, _)| g.clone())
-            .collect(),
-        None => Vec::new(),
-    };
+    let (own_groups, group_claims, claims_complete) =
+        association_group_claims(shared, &snap, &app);
     let scan = scan_associations(&muxlayer_cleanup::app::AssociationInput {
         app: &app,
         home: &shared.home,
         installed: &snap.apps,
         app_groups: &own_groups,
-        group_claims: &snap.group_claims,
-        claims_complete: snap.claims_complete,
+        group_claims: &group_claims,
+        claims_complete,
         running_known,
         running: &running,
         policy: &policy,
@@ -862,6 +1041,7 @@ mod tests {
             uninstallable: false,
             batch_eligible: false,
             same_bundle_copies: vec![],
+            evidence_state: ApplicationEvidenceState::Discovered,
         }
     }
 

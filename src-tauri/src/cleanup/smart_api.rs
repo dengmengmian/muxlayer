@@ -247,6 +247,15 @@ pub fn start_smart_scan_scoped(
     let manager_clone = manager.clone();
     let slot_scan_id = scan_id.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _proc_guard = muxlayer_cleanup::proc::ProcessContextGuard::new(
+            muxlayer_cleanup::proc::ProcessContext {
+                scan_id: Some(slot_scan_id.clone()),
+                job_id: Some(slot_scan_id.clone()),
+                phase: "smart_scan".to_string(),
+                reason: "smart_scan".to_string(),
+                ..Default::default()
+            },
+        );
         let shared = &manager_clone.shared;
         let cancel_fn = || cancel.load(Ordering::SeqCst);
         let update = |phase: &str| {

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { appErrorCode, appErrorText, cleanupR3Api } from "@/lib/cleanupR3Api";
+import { globalPlanCreate } from "@/lib/cleanupUnifiedApi";
 import { useCleanup } from "@/store/cleanup";
 import { preferRecommendedSelection } from "@/lib/cleanupPrefs";
 import type {
@@ -88,6 +89,7 @@ interface R3State {
 
   loadOverview(): Promise<void>;
   loadApps(force?: boolean): Promise<void>;
+  enrichApps(appIds: string[]): Promise<void>;
   openApp(appId: string): Promise<void>;
   scanAssociations(appId: string): Promise<void>;
   setAppMode(mode: AppMode): void;
@@ -217,27 +219,43 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
     const seq = ++appsSeq;
     set({ appsLoading: true, appsError: null });
     try {
-      const apps = force
-        ? await cleanupR3Api.appsRefresh()
-        : await cleanupR3Api.appsView();
+      // Show the lightweight list immediately; signature/Spotlight metadata
+      // is enriched on demand for visible rows (never block page entry on
+      // per-application codesign/mdls probes).
+      let apps = force ? null : await cleanupR3Api.appsView();
+      if (!apps || !apps.loaded) {
+        apps = await cleanupR3Api.appsRefreshLight();
+      } else if (force) {
+        apps = await cleanupR3Api.appsRefreshLight();
+      }
       if (seq !== appsSeq) return;
-      if (!force && apps.loaded && apps.enriched) {
-        // Fresh or stale: keep showing the list; stale has its own banner.
-        set({ apps, appsLoading: false });
-        return;
-      }
-      if (!force && (!apps.loaded || !apps.enriched)) {
-        // A scan may have populated a light snapshot without codesign/mdls
-        // metadata; enrich it when the Apps page opens.
-        const fresh = await cleanupR3Api.appsRefresh();
-        if (seq !== appsSeq) return;
-        set({ apps: fresh, appsLoading: false });
-        return;
-      }
       set({ apps, appsLoading: false });
     } catch (e) {
       if (seq !== appsSeq) return;
       set({ appsError: appErrorText(e), appsLoading: false });
+    }
+  },
+
+  async enrichApps(appIds) {
+    if (appIds.length === 0) return;
+    try {
+      const updated = await cleanupR3Api.appsEnrich(appIds);
+      const current = get().apps;
+      if (!current) {
+        set({ apps: updated });
+        return;
+      }
+      const byId = new Map(updated.apps.map((a) => [a.id, a]));
+      set({
+        apps: {
+          ...current,
+          apps: current.apps.map((a) => byId.get(a.id) ?? a),
+          enriched: current.enriched || updated.enriched,
+          stale: updated.stale,
+        },
+      });
+    } catch {
+      // Enrichment is best-effort UI metadata; failures stay "discovered".
     }
   },
 
@@ -550,7 +568,9 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
     if (ids.length === 0) return;
     set({ filePlanBusy: true, filePlanError: null });
     try {
-      const plan = await cleanupR3Api.smartPlanCreate(ids);
+      // Route the module entry through the unified global candidate plan so
+      // protection/keep-copy/dedup rules are enforced identically everywhere.
+      const plan = await globalPlanCreate(ids.map((id) => `smart:${id}`));
       set({ filePlanBusy: false });
       get().setFilePlan(plan);
     } catch (e) {

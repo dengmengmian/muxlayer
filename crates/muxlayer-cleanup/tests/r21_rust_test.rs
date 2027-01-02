@@ -14,6 +14,10 @@ use muxlayer_cleanup::scan::{scan, ScanOptions};
 use muxlayer_cleanup::types::{PlanState, ScanSnapshot, ScanState};
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -311,15 +315,7 @@ fn pinned_toolchain_config_change_invalidates_plan() {
     let root = fs::canonicalize(tmp.path()).unwrap();
     let proj = root.join("pinned");
     make_project(&proj, "pinned");
-    let out = Command::new("cargo")
-        .arg("build")
-        .current_dir(&proj)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1")
-        .output()
-        .unwrap();
+    let out = cargo_fixture::cargo_output(&proj, &["build"]);
     assert!(
         out.status.success(),
         "{}",
@@ -385,15 +381,7 @@ fn missing_pinned_toolchain_stays_read_only_without_installing() {
     let root = fs::canonicalize(tmp.path()).unwrap();
     let proj = root.join("missing-pin");
     make_project(&proj, "missing");
-    let out = Command::new("cargo")
-        .arg("build")
-        .current_dir(&proj)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1")
-        .output()
-        .unwrap();
+    let out = cargo_fixture::cargo_output(&proj, &["build"]);
     assert!(out.status.success());
     fs::write(
         proj.join("rust-toolchain.toml"),
@@ -491,15 +479,7 @@ fn legacy_rcgu_naming_and_missing_target_dir_behave_safely() {
     let root = fs::canonicalize(tmp.path()).unwrap();
     let proj = root.join("legacy");
     make_project(&proj, "asn1_rs_derive");
-    let out = Command::new("cargo")
-        .arg("build")
-        .current_dir(&proj)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1")
-        .output()
-        .unwrap();
+    let out = cargo_fixture::cargo_output(&proj, &["build"]);
     assert!(
         out.status.success(),
         "{}",

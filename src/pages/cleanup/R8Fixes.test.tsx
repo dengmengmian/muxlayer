@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { I18nProvider } from "@/lib/i18n";
 import { cleanupApi } from "@/lib/cleanupApi";
 import { cleanupR3Api } from "@/lib/cleanupR3Api";
+import * as unifiedApi from "@/lib/cleanupUnifiedApi";
 import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import { useCleanupDisk } from "@/store/cleanupDisk";
@@ -309,7 +310,7 @@ describe("R8 duplicates selection across pages (BUG-03)", () => {
         offset >= 20 ? page2 : page1
       );
     const planSpy = vi
-      .spyOn(cleanupR3Api, "dupesPlanCreate")
+      .spyOn(unifiedApi, "globalPlanCreate")
       .mockResolvedValue({
         id: "fp1",
         token: "t",
@@ -336,8 +337,8 @@ describe("R8 duplicates selection across pages (BUG-03)", () => {
     useCleanupDisk.getState().toggleDupesCopy("g2", "/d.txt", true);
     await useCleanupDisk.getState().createDupesPlan();
     expect(planSpy).toHaveBeenCalledWith([
-      { groupId: "g1", keepPath: "/a.txt", removePaths: ["/b.txt"] },
-      { groupId: "g2", keepPath: "/c.txt", removePaths: ["/d.txt"] },
+      "dupes:g1:1f794695f64adcc2",
+      "dupes:g2:ce6cdd84da5ed2c8",
     ]);
   });
 });

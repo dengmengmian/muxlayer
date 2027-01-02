@@ -1664,6 +1664,15 @@ impl CleanupManager {
         incremental: Option<DevIncrementalPlan>,
     ) {
         let started = Instant::now();
+        let _proc_guard = muxlayer_cleanup::proc::ProcessContextGuard::new(
+            muxlayer_cleanup::proc::ProcessContext {
+                scan_id: Some(scan_id.clone()),
+                job_id: Some(scan_id.clone()),
+                phase: "developer_scan".to_string(),
+                reason: "developer_scan".to_string(),
+                ..Default::default()
+            },
+        );
         let scan_protection_revision =
             super::unified::current_protection_revision(&self.shared).unwrap_or(0);
         let scan_configuration_revision =

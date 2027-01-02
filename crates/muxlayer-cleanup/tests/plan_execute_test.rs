@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -17,6 +17,10 @@ use muxlayer_cleanup::types::{
 };
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn base(tmp: &TempDir) -> PathBuf {
     fs::canonicalize(tmp.path()).unwrap()
 }
@@ -28,22 +32,8 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-fn cargo(dir: &Path, args: &[&str], slow_ms: Option<u64>) -> Command {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args).current_dir(dir);
-    cmd.env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1");
-    if let Some(ms) = slow_ms {
-        cmd.env("SLOW_BUILD_MS", ms.to_string());
-    }
-    cmd
-}
-
 fn build(dir: &Path) {
-    let out = cargo(dir, &["build"], None).output().unwrap();
+    let out = cargo_fixture::cargo_output(dir, &["build"]);
     assert!(
         out.status.success(),
         "cargo build failed in {}: {}",
@@ -53,7 +43,7 @@ fn build(dir: &Path) {
 }
 
 fn run_ok(dir: &Path, args: &[&str]) -> String {
-    let out = cargo(dir, args, None).output().unwrap();
+    let out = cargo_fixture::cargo_output(dir, args);
     assert!(
         out.status.success(),
         "cargo {:?} failed in {}: {}",
@@ -601,7 +591,10 @@ fn negative_controls_changed_content_missing_lock_protection_rename_expiry_and_b
         let main_rs = dirs[0].join("src/main.rs");
         let src = fs::read_to_string(&main_rs).unwrap();
         fs::write(&main_rs, format!("{src}\n// trigger slow rebuild\n")).unwrap();
-        let mut child = cargo(&dirs[0], &["build"], Some(1500))
+        let slow_env = cargo_fixture::CargoFixtureEnvironment::new();
+        let mut child = slow_env
+            .command(&dirs[0], &["build"])
+            .env("SLOW_BUILD_MS", "1500")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

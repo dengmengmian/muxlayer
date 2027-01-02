@@ -3,17 +3,277 @@
 //! No shell, explicit environment only, hard timeout, capped output capture
 //! (readers drain the pipes after the cap so a chatty child cannot deadlock).
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
 
 static COMMANDS_EXECUTED: AtomicU64 = AtomicU64::new(0);
+static PROCESS_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Structured context attached to external command records. Contains no raw
+/// user paths, command arguments or environment variables.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ProcessContext {
+    pub scan_id: Option<String>,
+    pub job_id: Option<String>,
+    pub phase: String,
+    pub reason: String,
+    pub project_id: Option<String>,
+    pub repository_id: Option<String>,
+    pub rule_id: Option<String>,
+    pub cache_status: Option<String>,
+}
+
+/// One observed external command start/end record. Only the program basename
+/// is stored (never argv/env/paths); callers supply anonymous stable ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ProcessRecord {
+    pub seq: u64,
+    pub scan_id: Option<String>,
+    pub job_id: Option<String>,
+    pub consumer: String,
+    pub phase: String,
+    pub program: String,
+    pub reason: String,
+    pub project_id: Option<String>,
+    pub repository_id: Option<String>,
+    pub rule_id: Option<String>,
+    pub cache_status: Option<String>,
+    pub start_time_ms: i64,
+    pub elapsed_ms: u64,
+    pub exit_status: Option<i32>,
+    pub cancelled: bool,
+    pub timed_out: bool,
+    pub spawn_error: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ProcessProgramSummary {
+    pub count: u64,
+    pub elapsed_ms: u64,
+    pub max_elapsed_ms: u64,
+    pub timed_out: u64,
+    pub cancelled: u64,
+    pub spawn_errors: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct ProcessSummary {
+    pub total: u64,
+    pub total_elapsed_ms: u64,
+    pub timed_out: u64,
+    pub cancelled: u64,
+    pub spawn_errors: u64,
+    pub programs: BTreeMap<String, ProcessProgramSummary>,
+    pub phases: BTreeMap<String, u64>,
+    pub reasons: BTreeMap<String, u64>,
+}
+
+thread_local! {
+    static PROCESS_CONTEXT: RefCell<ProcessContext> = RefCell::new(ProcessContext::default());
+}
+
+fn process_records() -> &'static Mutex<VecDeque<ProcessRecord>> {
+    static RECORDS: OnceLock<Mutex<VecDeque<ProcessRecord>>> = OnceLock::new();
+    RECORDS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+const MAX_PROCESS_RECORDS: usize = 4096;
+
+pub fn capture_context() -> ProcessContext {
+    PROCESS_CONTEXT.with(|c| c.borrow().clone())
+}
+
+pub fn set_process_context(ctx: ProcessContext) -> ProcessContext {
+    PROCESS_CONTEXT.with(|c| std::mem::replace(&mut *c.borrow_mut(), ctx))
+}
+
+pub fn clear_process_context() {
+    PROCESS_CONTEXT.with(|c| *c.borrow_mut() = ProcessContext::default());
+}
+
+/// Restores the previous thread-local process context on drop.
+pub struct ProcessContextGuard {
+    prev: ProcessContext,
+}
+
+impl ProcessContextGuard {
+    pub fn new(ctx: ProcessContext) -> Self {
+        let prev = set_process_context(ctx);
+        Self { prev }
+    }
+}
+
+impl Drop for ProcessContextGuard {
+    fn drop(&mut self) {
+        set_process_context(self.prev.clone());
+    }
+}
+
+pub fn with_process_context<R>(ctx: ProcessContext, f: impl FnOnce() -> R) -> R {
+    let prev = set_process_context(ctx);
+    let out = f();
+    set_process_context(prev);
+    out
+}
+
+/// Set individual context fields while executing `f` (restores previous).
+pub fn with_process_fields<R>(
+    reason: &str,
+    project_id: Option<String>,
+    repository_id: Option<String>,
+    rule_id: Option<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let mut ctx = capture_context();
+    if !reason.is_empty() {
+        ctx.reason = reason.to_string();
+    }
+    if project_id.is_some() {
+        ctx.project_id = project_id;
+    }
+    if repository_id.is_some() {
+        ctx.repository_id = repository_id;
+    }
+    if rule_id.is_some() {
+        ctx.rule_id = rule_id;
+    }
+    let prev = set_process_context(ctx);
+    let out = f();
+    set_process_context(prev);
+    out
+}
+
+pub fn with_reason<R>(reason: &str, f: impl FnOnce() -> R) -> R {
+    with_process_fields(reason, None, None, None, f)
+}
+
+/// Stable anonymous id for a project/repository path (never exposes the path).
+pub fn anonymous_id(prefix: &str, value: &str) -> String {
+    format!("{prefix}-{}", crate::util::fnv1a_hex(&[value]))
+}
+
+fn program_basename(program: &OsStr) -> String {
+    let text = program.to_string_lossy();
+    let lower = text.to_ascii_lowercase();
+    std::path::Path::new(&lower)
+        .file_name()
+        .map(|n| n.to_string_lossy().trim_end_matches(".exe").to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "other".to_string())
+}
+
+fn now_epoch_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn record_process_event(
+    program: &str,
+    start_wall_ms: i64,
+    elapsed_ms: u64,
+    exit_status: Option<i32>,
+    cancelled: bool,
+    timed_out: bool,
+    spawn_error: bool,
+) {
+    let ctx = capture_context();
+    let seq = PROCESS_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let record = ProcessRecord {
+        seq,
+        scan_id: ctx.scan_id,
+        job_id: ctx.job_id,
+        consumer: crate::access::current_consumer().key().to_string(),
+        phase: ctx.phase,
+        program: program.to_string(),
+        reason: ctx.reason,
+        project_id: ctx.project_id,
+        repository_id: ctx.repository_id,
+        rule_id: ctx.rule_id,
+        cache_status: ctx.cache_status,
+        start_time_ms: start_wall_ms,
+        elapsed_ms,
+        exit_status,
+        cancelled,
+        timed_out,
+        spawn_error,
+    };
+    if let Ok(mut q) = process_records().lock() {
+        if q.len() >= MAX_PROCESS_RECORDS {
+            q.pop_front();
+        }
+        q.push_back(record);
+    }
+}
+
+pub fn process_records_snapshot() -> Vec<ProcessRecord> {
+    process_records()
+        .lock()
+        .map(|q| q.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+pub fn reset_process_records() {
+    if let Ok(mut q) = process_records().lock() {
+        q.clear();
+    }
+}
+
+pub fn process_summary() -> ProcessSummary {
+    let mut out = ProcessSummary::default();
+    let Ok(q) = process_records().lock() else {
+        return out;
+    };
+    for r in q.iter() {
+        out.total += 1;
+        out.total_elapsed_ms = out.total_elapsed_ms.saturating_add(r.elapsed_ms);
+        if r.timed_out {
+            out.timed_out += 1;
+        }
+        if r.cancelled {
+            out.cancelled += 1;
+        }
+        if r.spawn_error {
+            out.spawn_errors += 1;
+        }
+        let entry = out.programs.entry(r.program.clone()).or_default();
+        entry.count += 1;
+        entry.elapsed_ms = entry.elapsed_ms.saturating_add(r.elapsed_ms);
+        entry.max_elapsed_ms = entry.max_elapsed_ms.max(r.elapsed_ms);
+        if r.timed_out {
+            entry.timed_out += 1;
+        }
+        if r.cancelled {
+            entry.cancelled += 1;
+        }
+        if r.spawn_error {
+            entry.spawn_errors += 1;
+        }
+        if !r.phase.is_empty() {
+            *out.phases.entry(r.phase.clone()).or_insert(0) += 1;
+        }
+        if !r.reason.is_empty() {
+            *out.reasons.entry(r.reason.clone()).or_insert(0) += 1;
+        }
+    }
+    out
+}
 
 /// Monotonic count of external commands spawned by this process (all cleanup
 /// probes and official commands go through `run_command_cancellable`).
@@ -170,10 +430,22 @@ pub fn run_command_cancellable(
         cmd.process_group(0);
     }
     COMMANDS_EXECUTED.fetch_add(1, Ordering::Relaxed);
+    let program_name = program_basename(program);
     crate::access::record_process(&program.to_string_lossy());
+    let start_wall_ms = now_epoch_ms();
+    let wall_start = Instant::now();
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
+            record_process_event(
+                &program_name,
+                start_wall_ms,
+                wall_start.elapsed().as_millis() as u64,
+                None,
+                false,
+                false,
+                true,
+            );
             return CmdOutput {
                 spawn_error: Some(e.to_string()),
                 ..Default::default()
@@ -219,6 +491,15 @@ pub fn run_command_cancellable(
             }
             Err(e) => {
                 kill_own_process_group(&mut child);
+                record_process_event(
+                    &program_name,
+                    start_wall_ms,
+                    wall_start.elapsed().as_millis() as u64,
+                    None,
+                    cancelled,
+                    timed_out,
+                    true,
+                );
                 return CmdOutput {
                     spawn_error: Some(e.to_string()),
                     timed_out,
@@ -239,6 +520,15 @@ pub fn run_command_cancellable(
             .as_ref()
             .map(|f| f.load(Ordering::Relaxed))
             .unwrap_or(false);
+    record_process_event(
+        &program_name,
+        start_wall_ms,
+        wall_start.elapsed().as_millis() as u64,
+        status,
+        cancelled,
+        timed_out,
+        false,
+    );
     CmdOutput {
         status,
         timed_out,

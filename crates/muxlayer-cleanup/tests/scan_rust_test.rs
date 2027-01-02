@@ -1,7 +1,6 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -11,6 +10,10 @@ use muxlayer_cleanup::types::{
     BuildState, ProjectKind, ProjectStatus, ProtectionRule, RowKind, RowStatus, ScanState,
 };
 use tempfile::TempDir;
+
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
 
 fn base(tmp: &TempDir) -> PathBuf {
     fs::canonicalize(tmp.path()).unwrap()
@@ -23,21 +26,8 @@ fn now_ms() -> i64 {
         .as_millis() as i64
 }
 
-fn cargo_cmd(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        // Isolate from user cargo config (sccache wrapper rejects incremental).
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1");
-    cmd
-}
-
 fn cargo_build(dir: &Path) {
-    let out = cargo_cmd(dir, &["build"]).output().unwrap();
+    let out = cargo_fixture::cargo_output(dir, &["build"]);
     assert!(
         out.status.success(),
         "cargo build failed in {}: {}",

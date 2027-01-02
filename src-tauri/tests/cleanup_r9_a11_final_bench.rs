@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Batch A.1.1 Final real production coordinator benchmarks.
 //!
 //! All tests are `#[ignore]` so regular regression runs stay fast; execute
@@ -180,6 +181,7 @@ fn status_json(run: &ScanRun, manager: &Arc<CleanupManager>) -> Value {
         "unique_file_objects": metrics.unique_file_objects,
         "index_errors": metrics.index_errors,
         "external_subprocesses": metrics.external_subprocess_count,
+        "process_summary": metrics.process_summary,
         "index_bytes": metrics.index_bytes,
         "filesystem_access": access_json,
         "coverage": s.coverage.iter().map(|c| json!({
