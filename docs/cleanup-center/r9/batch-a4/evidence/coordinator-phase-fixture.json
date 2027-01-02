@@ -1,0 +1,18 @@
+{
+  "run_kind": "headless Tauri integration benchmark, dataset_a_multi_ecosystem_fixture",
+  "build_profile": "debug",
+  "note": "Single local measurement on 2027-01-02; debug profile and shared machine, not a release acceptance run.",
+  "before_fix": {
+    "commit": "1dc6849bd0a1b15cc5aecaf56ff49b7404486322",
+    "phase_ms": {"warm_apps": 3119, "indexing": 815, "derive_disk": 0, "modules": 867},
+    "first_result_ms": 3929,
+    "index_elapsed_ms": 815
+  },
+  "after_fix": {
+    "commit": "c8e967c1d71b653ee52060244ba241ce4f86766e",
+    "phase_ms": {"indexing": 834, "derive_disk": 1, "modules": 2565},
+    "first_result_ms": 831,
+    "index_elapsed_ms": 834
+  },
+  "root_cause": "run_coordinator synchronously refreshed installed apps before index sync; the refresh spawned 141 codesign + 71 mdls processes (~2.6-3.1s fixed). The warm-up was removed and Smart module now uses a lightweight installed-app discovery without per-app codesign/Spotlight probes; the Apps page enriches metadata when opened."
+}
