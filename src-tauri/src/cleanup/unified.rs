@@ -2005,18 +2005,11 @@ fn run_coordinator(
     let shared = Arc::clone(&manager.shared);
     let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let cancelled = || cancel.load(Ordering::SeqCst);
-    // Installed-app discovery is a session-level cache used by Smart rules,
-    // not part of the cleanup filesystem scan. Warm it before resetting scan
-    // access counters so it cannot masquerade as scan-wide directory
-    // enumeration or subprocess cost.
-    {
-        let apps_ready = super::apps_api::apps_view(&shared)
-            .map(|v| v.loaded && !v.stale)
-            .unwrap_or(false);
-        if !apps_ready {
-            let _ = super::apps_api::refresh_apps(&manager);
-        }
-    }
+    // Installed-app discovery is NOT warmed synchronously here: it probes
+    // codesign/Spotlight metadata and added a fixed ~2.6-3.1s latency before
+    // any index work (and therefore before the first result) on every cold
+    // scan. The Smart module ensures its own app snapshot lazily inside its
+    // module window, concurrently with Developer/Large/Dupes.
     let commands_before = muxlayer_cleanup::proc::commands_executed();
     muxlayer_cleanup::access::reset();
     let mut metrics = ScanMetrics {

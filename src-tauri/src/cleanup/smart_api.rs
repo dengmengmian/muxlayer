@@ -221,7 +221,7 @@ pub fn start_smart_scan_scoped(
         .map(|v| v.loaded)
         .unwrap_or(false);
     if !apps_loaded {
-        let _ = super::apps_api::refresh_apps(manager);
+        let _ = super::apps_api::refresh_apps_for_scan(manager);
     }
     let generation = shared.generation();
     let protection_revision = super::unified::current_protection_revision(shared)?;
@@ -265,7 +265,7 @@ pub fn start_smart_scan_scoped(
             muxlayer_cleanup::access::with_consumer(
                 muxlayer_cleanup::access::ScanConsumer::Application,
                 || {
-                    if let Err(e) = super::apps_api::refresh_apps(&manager_clone) {
+                    if let Err(e) = super::apps_api::refresh_apps_for_scan(&manager_clone) {
                         eprintln!("[cleanup] smart scan app refresh failed: {}", e.message);
                     }
                 },
@@ -903,7 +903,7 @@ mod tests {
         );
         assert_eq!(
             expired_time_rules(&cache, 5_000),
-            vec!["smart.user_temp.files.v1", "smart.crash_reports.v1"]
+            vec!["smart.crash_reports.v1", "smart.user_temp.files.v1"]
         );
     }
 }

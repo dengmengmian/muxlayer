@@ -79,6 +79,12 @@ fn run_scan(
         }
         std::thread::sleep(Duration::from_millis(20));
     };
+    eprintln!(
+        "PHASE_MS {:?} first_result_ms={:?} index_elapsed_ms={}",
+        final_status.metrics.phase_ms,
+        final_status.metrics.first_result_ms,
+        final_status.metrics.index_elapsed_ms
+    );
     ScanRun {
         status: final_status,
         wall_ms: started.elapsed().as_millis() as u64,
