@@ -331,6 +331,12 @@ def main():
         ref = {}
         perm_denied = 0
         walk_errors = []
+        other_volume_skipped = 0
+        other_volume_samples = []
+        try:
+            root_dev = os.lstat(ref_root).st_dev
+        except OSError:
+            root_dev = None
 
         def _on_walk_error(err):
             nonlocal perm_denied
@@ -352,6 +358,13 @@ def main():
                 if stat.S_ISLNK(st.st_mode):
                     # Record the symlink as an entry but never descend into it.
                     ref[p] = (st.st_dev, st.st_ino, 0, 0, "symlink")
+                elif root_dev is not None and st.st_dev != root_dev:
+                    # Same volume-boundary rule as the index scope: do not
+                    # cross into mounted/other volumes and never follow
+                    # firmlinks into a second volume's tree.
+                    other_volume_skipped += 1
+                    if len(other_volume_samples) < 20:
+                        other_volume_samples.append(p)
                 else:
                     ref[p] = (st.st_dev, st.st_ino, 0, 0, "dir")
                     keep_dirs.append(d)
@@ -407,6 +420,8 @@ def main():
             "sameIdentityDifferentSize": len(same_id_diff_size),
             "sameIdentityDifferentSizeSamples": same_id_diff_size[:50],
             "permissionDenied": perm_denied,
+            "otherVolumeSkipped": other_volume_skipped,
+            "otherVolumeSkippedSamples": other_volume_samples,
             "referenceWalkPermissionErrors": len(walk_errors),
             "referenceWalkErrorSamples": walk_errors[:10],
             "changedDuringScan": "not_measured(reference walk runs after index build)",
