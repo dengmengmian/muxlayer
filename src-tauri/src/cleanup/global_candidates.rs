@@ -9,18 +9,20 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use muxlayer_cleanup::candidates::{
-    CandidateAccounting, CandidateKind, CandidateModule, CleanupCandidate, GlobalAccounting,
-    GlobalCandidateSet, PhysicalObjectId, ProtectionState, Recoverability, RiskLevel,
+    CandidateAccounting, CandidateKind, CandidateModule, CandidatePlanHint, CleanupCandidate,
+    GlobalAccounting, GlobalCandidateSet, PhysicalObjectId, ProtectionState, Recoverability,
+    RiskLevel,
 };
 use muxlayer_cleanup::dupes::{DupCopy, DupGroup};
 use muxlayer_cleanup::large::LargeFile;
 use muxlayer_cleanup::protection::ProtectionPolicy;
 use muxlayer_cleanup::rules::SmartItem;
-use muxlayer_cleanup::types::Candidate as DevCandidate;
+use muxlayer_cleanup::types::{Candidate as DevCandidate, ScanIdentity};
 use muxlayer_cleanup::util::fnv1a_hex;
 
 use crate::errors::AppError;
 
+use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
 use super::shared::CleanupShared;
 
@@ -97,6 +99,30 @@ pub fn candidate_from_smart(item: &SmartItem, policy: &ProtectionPolicy) -> Clea
         duplicate_group: None,
         keep_path: None,
         object,
+        plan: Some(CandidatePlanHint {
+            source: "smart".to_string(),
+            title: item.name.clone(),
+            rule_id: item.rule_id.clone(),
+            category: item.category.clone(),
+            tier: item.tier.clone(),
+            reason: item.reason.clone(),
+            evidence: item.evidence.clone(),
+            allow_system_paths: false,
+            app_bundle_id: if matches!(
+                item.guard.as_str(),
+                "app_not_running" | "browser_not_running"
+            ) {
+                item.app_bundle_id.clone()
+            } else {
+                None
+            },
+            app_must_be_stopped: matches!(
+                item.guard.as_str(),
+                "app_not_running" | "browser_not_running"
+            ) && item.app_bundle_id.is_some(),
+            scan_identity: item.scan_identity,
+            ..Default::default()
+        }),
         accounting: CandidateAccounting {
             logical_bytes: item.logical_bytes,
             allocated_bytes: allocated,
@@ -154,6 +180,25 @@ pub fn candidate_from_large(file: &LargeFile, policy: &ProtectionPolicy) -> Clea
             clone_refs: 1,
             sharing_unknown: !allocated_known,
             allocated_known,
+        }),
+        plan: Some(CandidatePlanHint {
+            source: "large_files".to_string(),
+            title: file.name.clone(),
+            rule_id: "large.file.v1".to_string(),
+            category: file.file_type.clone(),
+            tier: "E".to_string(),
+            reason: "cleanup.large.why.selected".to_string(),
+            evidence: "large_file_user_selection".to_string(),
+            scan_identity: Some(ScanIdentity {
+                dev: file.dev,
+                ino: file.ino,
+                ino_hi: file.ino_hi,
+                size: file.logical_bytes,
+                blocks: file.blocks,
+                mtime_ms: file.mtime_ms,
+                regular: true,
+            }),
+            ..Default::default()
         }),
         accounting: CandidateAccounting {
             logical_bytes: file.logical_bytes,
@@ -216,6 +261,34 @@ pub fn candidate_from_dupe_copy(
             sharing_unknown: false,
             allocated_known: true,
         }),
+        plan: Some(CandidatePlanHint {
+            source: "duplicates".to_string(),
+            title: copy.name.clone(),
+            rule_id: "duplicate.file.v1".to_string(),
+            category: "duplicates".to_string(),
+            tier: "E".to_string(),
+            reason: "cleanup.duplicates.why.copy".to_string(),
+            evidence: "full_sha256_content_match".to_string(),
+            scan_identity: Some(ScanIdentity {
+                dev: copy.identity.dev,
+                ino: copy.identity.ino,
+                ino_hi: copy.identity.ino_hi,
+                size: copy.identity.size,
+                blocks: copy.identity.blocks,
+                mtime_ms: copy.identity.mtime_ns.div_euclid(1_000_000),
+                regular: copy.identity.regular,
+            }),
+            group_id: Some(group.id.clone()),
+            keep_path: Some(keep_path.to_string()),
+            keep_identity: group
+                .copies
+                .iter()
+                .find(|c| c.path == keep_path)
+                .map(|c| c.identity.clone()),
+            sha256: Some(group.sha256.clone()),
+            copy_identity: Some(copy.identity.clone()),
+            ..Default::default()
+        }),
         accounting: CandidateAccounting {
             logical_bytes: copy.size_bytes,
             allocated_bytes: allocated,
@@ -253,6 +326,17 @@ pub fn candidate_from_dev(item: &DevCandidate, policy: &ProtectionPolicy) -> Cle
         duplicate_group: None,
         keep_path: None,
         object: None,
+        plan: Some(CandidatePlanHint {
+            source: "dev".to_string(),
+            title: item.unit_name.clone(),
+            rule_id: format!("dev.{}", item.profile_label),
+            category: "developer".to_string(),
+            tier: "E".to_string(),
+            reason: "cleanup.dev.why.selected".to_string(),
+            evidence: item.evidence_level.clone(),
+            dev_candidate: Some(item.clone()),
+            ..Default::default()
+        }),
         accounting: CandidateAccounting {
             logical_bytes: item.logical_bytes,
             allocated_bytes: allocated,
@@ -360,6 +444,99 @@ pub fn global_candidates_view(
         source_counts: collected.source_counts,
         loaded_sources: collected.loaded_sources,
     })
+}
+
+/// Build the authoritative unified cleanup plan from the current global
+/// candidate registry and a selected candidate-id set. Every item is mapped
+/// through its backend-only plan hint; developer artifacts are revalidated
+/// with the same Cargo-lock/git/toolchain checks as the developer pipeline
+/// (and revalidated again immediately before quarantine in `fileplans`).
+pub fn create_global_plan(
+    manager: &std::sync::Arc<CleanupManager>,
+    selected_ids: Vec<String>,
+) -> Result<FilePlanView, AppError> {
+    let shared = &manager.shared;
+    if selected_ids.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "请先选择要清理的项目"));
+    }
+    let collected = collect_real_candidates(shared, manager)?;
+    let set = GlobalCandidateSet::from_candidates(collected.raw);
+    let mut blocked: Vec<String> = Vec::new();
+    let retained = set.selected_candidates(&selected_ids, &mut blocked);
+    if !blocked.is_empty() {
+        return Err(AppError::new(
+            "PROTECTED",
+            format!("所选项目包含受保护或不可清理的内容：{}", blocked.join(", ")),
+        ));
+    }
+    if retained.is_empty() {
+        return Err(AppError::new("INVALID_INPUT", "所选候选不在当前全局候选集中"));
+    }
+    let mut specs: Vec<FilePlanItemSpec> = Vec::with_capacity(retained.len());
+    for cand in retained {
+        let hint = cand.plan.clone().ok_or_else(|| {
+            AppError::new(
+                "PLAN_REVALIDATION_FAILED",
+                format!("候选缺少计划来源信息：{}", cand.path),
+            )
+        })?;
+        if let Some(dev) = hint.dev_candidate.as_ref() {
+            manager
+                .validate_global_dev_candidate(dev)
+                .map_err(|(code, reason)| {
+                    AppError::new(code, format!("开发者资产校验失败：{reason}"))
+                })?;
+        }
+        specs.push(FilePlanItemSpec {
+            id: cand.candidate_id.clone(),
+            title: hint.title.clone(),
+            path: cand.path.clone(),
+            source: hint.source.clone(),
+            rule_id: hint.rule_id.clone(),
+            category: hint.category.clone(),
+            risk: match cand.risk {
+                RiskLevel::High => "high".to_string(),
+                RiskLevel::Medium => "medium".to_string(),
+                RiskLevel::Low => "low".to_string(),
+            },
+            tier: hint.tier.clone(),
+            reason: hint.reason.clone(),
+            evidence: hint.evidence.clone(),
+            mode: "quarantine".to_string(),
+            allow_system_paths: hint.allow_system_paths,
+            app_bundle_id: hint.app_bundle_id.clone(),
+            app_path: None,
+            app_must_be_stopped: hint.app_must_be_stopped,
+            group_id: hint.group_id.clone(),
+            group_keep: match (
+                hint.keep_path.as_ref(),
+                hint.keep_identity.as_ref(),
+                hint.sha256.as_ref(),
+            ) {
+                (Some(path), Some(identity), Some(sha)) => Some(
+                    muxlayer_cleanup::dupes::DupKeepRef {
+                        path: path.clone(),
+                        identity: identity.clone(),
+                        sha256: sha.clone(),
+                        size_bytes: identity.size,
+                    },
+                ),
+                _ => None,
+            },
+            sha256: hint.sha256.clone(),
+            copy_identity: hint.copy_identity.clone(),
+            scan_identity: hint.scan_identity,
+            entry: None,
+            dev_candidate: hint.dev_candidate.clone(),
+        });
+    }
+    let notes = vec![
+        "统一清理计划来自全局候选中心；受保护项、保留副本与父目录重叠在选择时已被合并或阻断"
+            .to_string(),
+        "所有项目移入 MuxLayer 隔离区（可恢复，不立即释放空间），执行前会重新校验身份与保护规则"
+            .to_string(),
+    ];
+    create_file_plan(shared, "global", "统一清理", specs, notes)
 }
 
 #[cfg(test)]

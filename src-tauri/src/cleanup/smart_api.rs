@@ -838,6 +838,7 @@ pub fn create_smart_plan(
             copy_identity: None,
             scan_identity: item.scan_identity,
             entry: None,
+            dev_candidate: None,
         });
     }
     let notes = vec![

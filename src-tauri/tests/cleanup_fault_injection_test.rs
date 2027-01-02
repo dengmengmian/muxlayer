@@ -69,6 +69,7 @@ fn normal_spec(path: &Path) -> FilePlanItemSpec {
         sha256: None,
         scan_identity: None, copy_identity: None,
         entry: None,
+        dev_candidate: None,
     }
 }
 

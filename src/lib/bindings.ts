@@ -3847,6 +3847,14 @@ async cleanupGlobalSelectionSet(selectedIdsJson: string) : Promise<Result<string
     else return { status: "error", error: e  as any };
 }
 },
+async cleanupGlobalPlanCreate(selectedIdsJson: string | null) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_global_plan_create", { selectedIdsJson }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cleanupIndexStatus() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_index_status") };

@@ -637,6 +637,7 @@ pub fn create_app_plan(
                 copy_identity: None,
                 scan_identity: None,
                 entry: None,
+                dev_candidate: None,
             });
         } else {
             let Some(item) = assoc.scan.items.iter().find(|i| i.id == *id) else {
@@ -688,6 +689,7 @@ pub fn create_app_plan(
                 copy_identity: None,
                 scan_identity: None,
                 entry: None,
+                dev_candidate: None,
             });
         }
     }
@@ -780,6 +782,7 @@ pub fn create_leftovers_plan(
             copy_identity: None,
             scan_identity: None,
             entry: None,
+            dev_candidate: None,
         });
     }
     let notes = vec![

@@ -15,6 +15,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::accounting::AccountingSummary;
+use crate::types::{Candidate as DevCandidate, FileIdentity, ScanIdentity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,6 +139,33 @@ impl CandidateAccounting {
     }
 }
 
+/// Backend-only provenance needed to turn a merged global candidate into a
+/// project-agnostic cleanup plan item. Never serialized to the frontend: it
+/// carries scan identities, duplicate keep-copy facts and (for developer
+/// artifacts) the revalidation snapshot used by the Cargo/git safety checks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CandidatePlanHint {
+    pub source: String,
+    pub title: String,
+    pub rule_id: String,
+    pub category: String,
+    pub tier: String,
+    pub reason: String,
+    pub evidence: String,
+    pub allow_system_paths: bool,
+    pub app_bundle_id: Option<String>,
+    pub app_must_be_stopped: bool,
+    pub scan_identity: Option<ScanIdentity>,
+    pub group_id: Option<String>,
+    pub keep_path: Option<String>,
+    pub keep_identity: Option<FileIdentity>,
+    pub sha256: Option<String>,
+    pub copy_identity: Option<FileIdentity>,
+    /// Present for developer artifacts; revalidated before planning and
+    /// again immediately before quarantine.
+    pub dev_candidate: Option<DevCandidate>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanupCandidate {
@@ -168,6 +196,8 @@ pub struct CleanupCandidate {
     /// Present for file candidates backed by a physical object identity.
     #[serde(default)]
     pub object: Option<PhysicalObjectId>,
+    #[serde(skip)]
+    pub plan: Option<CandidatePlanHint>,
     pub accounting: CandidateAccounting,
 }
 
@@ -293,6 +323,61 @@ impl GlobalCandidateSet {
 
     pub fn candidates(&self) -> &[CleanupCandidate] {
         &self.candidates
+    }
+
+    /// Resolve the final retained candidates for a selection using the same
+    /// protection/keep/overlap rules as `summarize_selection`. Candidate ids
+    /// from any module are mapped through aliases to the merged primary id;
+    /// blocked selections are reported instead of silently dropped so plan
+    /// creation can surface the reason.
+    pub fn selected_candidates(
+        &self,
+        selected: &[String],
+        blocked: &mut Vec<String>,
+    ) -> Vec<CleanupCandidate> {
+        let selected_set: BTreeSet<String> = selected
+            .iter()
+            .filter_map(|id| {
+                self.aliases
+                    .get(id)
+                    .cloned()
+                    .or_else(|| self.candidates.iter().any(|c| &c.candidate_id == id).then(|| id.clone()))
+            })
+            .collect();
+        let all_keeps: BTreeSet<PathBuf> = self
+            .candidates
+            .iter()
+            .filter_map(|c| c.keep_path.as_deref().map(normalize))
+            .collect();
+        let mut selected_candidates: Vec<CleanupCandidate> = Vec::new();
+        for cand in &self.candidates {
+            if !selected_set.contains(&cand.candidate_id) {
+                continue;
+            }
+            if let Some(reason) = self.blocked_reason(cand, &all_keeps) {
+                blocked.push(format!("{}:{reason}", cand.candidate_id));
+                continue;
+            }
+            selected_candidates.push(cand.clone());
+        }
+        selected_candidates.sort_by(|a, b| {
+            let ac = a.normalized_path().components().count();
+            let bc = b.normalized_path().components().count();
+            ac.cmp(&bc).then_with(|| a.path.cmp(&b.path))
+        });
+        let mut retained_dirs: Vec<PathBuf> = Vec::new();
+        let mut retained: Vec<CleanupCandidate> = Vec::new();
+        for cand in selected_candidates {
+            let p = cand.normalized_path();
+            if retained_dirs.iter().any(|dir| path_inside(&p, dir) || &p == dir) {
+                continue;
+            }
+            if cand.kind == CandidateKind::Dir {
+                retained_dirs.push(p);
+            }
+            retained.push(cand);
+        }
+        retained
     }
 
     /// Compute the global accounting for the current selected candidate ids.
@@ -643,6 +728,9 @@ fn merge_into(existing: &mut CleanupCandidate, incoming: CleanupCandidate) {
     if existing.keep_path.is_none() {
         existing.keep_path = incoming.keep_path;
     }
+    if existing.plan.is_none() {
+        existing.plan = incoming.plan;
+    }
     match (&existing.object, &incoming.object) {
         (None, Some(o)) => existing.object = Some(o.clone()),
         (Some(a), Some(b)) if a != b => {
@@ -708,6 +796,7 @@ mod tests {
             duplicate_group: None,
             keep_path: None,
             object,
+            plan: None,
             accounting: acct(allocated, allocated, 1),
         }
     }
@@ -728,6 +817,7 @@ mod tests {
             duplicate_group: None,
             keep_path: None,
             object: None,
+            plan: None,
             accounting: CandidateAccounting {
                 logical_bytes: allocated,
                 allocated_bytes: allocated,
