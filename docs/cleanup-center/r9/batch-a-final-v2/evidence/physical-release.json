@@ -1,0 +1,220 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "P01_P20_isolated_physical_release",
+  "command": "cargo test -p muxlayer-cleanup --test r9_physical_release_matrix_test -- --nocapture",
+  "exit_code": 0,
+  "result": "partial",
+  "metrics": {
+    "cases": [
+      {
+        "allocated_bytes": 0,
+        "capture_error_kind": "symlink_not_allowed",
+        "confidence": "observed",
+        "external_content_ok": true,
+        "id": "P12",
+        "logical_bytes": 0,
+        "symlinks": 1
+      },
+      {
+        "allocated_bytes": 0,
+        "confidence": "observed",
+        "id": "P04",
+        "logical_bytes": 16777216,
+        "purge_freed_bytes": 0,
+        "quarantined_bytes": 0,
+        "remaining_references": 0
+      },
+      {
+        "allocated_bytes": 1048576,
+        "confidence": "observed",
+        "hardlinks_deduped": 1,
+        "id": "P05",
+        "logical_bytes": 1048576,
+        "remaining_references": 1,
+        "selected_purge_freed_bytes": 0,
+        "shared_bytes": 1048576
+      },
+      {
+        "after_volume_available": 89099771904,
+        "allocated_bytes": 1048576,
+        "before_volume_available": 89097678848,
+        "captured_allocated": 1048576,
+        "confidence": "observed",
+        "id": "P01",
+        "logical_bytes": 1048576,
+        "purge_freed_bytes": 1048576,
+        "quarantined_bytes": 1048576,
+        "remaining_references": 0,
+        "restored_content_ok": true
+      },
+      {
+        "allocated_bytes": 1048576,
+        "confidence": "observed",
+        "estimated_reclaimable_bytes": 1048576,
+        "id": "P16",
+        "logical_bytes": 1048576,
+        "remaining_references": 0,
+        "selected_bytes": 1048576
+      },
+      {
+        "files_deleted": 1,
+        "id": "P08",
+        "purge_freed_bytes": 1048576,
+        "remaining_references": 0
+      },
+      {
+        "combined_allocated": 1310720,
+        "combined_attributed": 2359296,
+        "confidence": "observed",
+        "cross_scope_deduplicated": true,
+        "id": "P18",
+        "scope1_allocated": 1048576,
+        "scope2_allocated": 1048576,
+        "shared_bytes": 1048576
+      },
+      {
+        "confidence": "unknown",
+        "errors": 1,
+        "files": 0,
+        "id": "P19",
+        "inaccessible_reported": true
+      },
+      {
+        "allocated_bytes": 2097152,
+        "confidence": "observed",
+        "hardlinks_deduped": 1,
+        "id": "P06",
+        "logical_bytes": 2097152,
+        "purge_freed_bytes": 0,
+        "remaining_references": 1,
+        "shared_bytes": 2097152
+      },
+      {
+        "id": "P20",
+        "move_error_kind": "changed",
+        "replacement_untouched": true,
+        "verify_error_kind": "changed"
+      },
+      {
+        "allocated_bytes": 2097152,
+        "confidence": "observed",
+        "estimated_reclaimable_bytes": 0,
+        "external_content_ok": true,
+        "id": "P07",
+        "logical_bytes": 2097152,
+        "purge_freed_bytes": 0,
+        "remaining_references": 1,
+        "shared_bytes": 2097152
+      },
+      {
+        "allocated_bytes": 1310720,
+        "confidence": "observed",
+        "files_deleted": 2,
+        "id": "P02",
+        "logical_bytes": 1310720,
+        "purge_freed_bytes": 1310720,
+        "quarantine_path": "/private/tmp/muxlayer-r9-a-final-58533-7vhotg/quarantine/p02b/p02b/tree",
+        "remaining_references": 0
+      },
+      {
+        "allocated_bytes": 524288,
+        "id": "P13_P14_P15",
+        "logical_bytes": 524288,
+        "purge_freed_bytes": 524288,
+        "quarantined_bytes": 524288,
+        "remaining_references": 0,
+        "restored_content_ok": true
+      },
+      {
+        "allocated_bytes": 4194304,
+        "attributed_bytes": 8388608,
+        "clone_aliases": 1,
+        "confidence": "observed",
+        "id": "P09",
+        "logical_bytes": 8388608,
+        "purge_freed_bytes": 0,
+        "remaining_references": 1,
+        "shared_bytes": 4194304
+      },
+      {
+        "allocated_bytes": 0,
+        "confidence": "observed",
+        "files_deleted": 0,
+        "id": "P03",
+        "logical_bytes": 0,
+        "purge_freed_bytes": 0,
+        "remaining_references": 0
+      },
+      {
+        "allocated_bytes": 8388608,
+        "clone_aliases": 0,
+        "confidence": "estimated",
+        "external_content_ok": true,
+        "id": "P10",
+        "logical_bytes": 8388608,
+        "purge_freed_bytes": 0,
+        "remaining_references": 1,
+        "shared_bytes": 8388608
+      },
+      {
+        "confidence": "observed",
+        "id": "P11",
+        "note": "APFS may keep SHARES_ALL_BLOCKS/refcnt flags on last clone; conservative 0",
+        "purge_freed_bytes": 0,
+        "remaining_references": 0
+      }
+    ],
+    "present_ids": [
+      "P12",
+      "P04",
+      "P05",
+      "P01",
+      "P16",
+      "P08",
+      "P18",
+      "P19",
+      "P06",
+      "P20",
+      "P07",
+      "P02",
+      "P13_P14_P15",
+      "P09",
+      "P03",
+      "P10",
+      "P11"
+    ],
+    "P17": "model unit only (candidates.rs); no production plan/UI integration",
+    "P21_P30": "NOT_EXECUTED; model semantics partially covered by candidates.rs unit tests",
+    "not_executed": [
+      "P17(real)",
+      "P21",
+      "P22",
+      "P23",
+      "P24",
+      "P25",
+      "P26",
+      "P27",
+      "P28",
+      "P29",
+      "P30"
+    ]
+  },
+  "evidence": [
+    "physical-release.json"
+  ],
+  "limitations": [
+    "P21-P30 not executed end-to-end; global selection/plan UI not wired",
+    "APFS last-clone flags conservative freed=0"
+  ]
+}

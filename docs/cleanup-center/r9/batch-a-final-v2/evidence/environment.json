@@ -1,0 +1,18 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "os_build": "25G83",
+  "cpu": "Apple M3",
+  "logical_cores": "8",
+  "memory_bytes": 17179869184,
+  "filesystem_tmp": "/",
+  "disk_free": "/dev/disk3s5   460Gi   347Gi    76Gi    82%    3.8M  801M    0%   /System/Volumes/Data",
+  "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
+  "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
+  "node": "v24.13.0",
+  "screen_locked": true,
+  "desktop_gui_block": "screen locked; screencapture produced file but no interactive desktop; AX unavailable",
+  "windows_environment": "no Windows VM/MSVC SDK; cross targets installed",
+  "started_at": "2027-01-02T16:00:39+0800"
+}

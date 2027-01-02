@@ -1,0 +1,5023 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "real_internal_disk_coverage_reconciliation",
+  "command": "a3_coverage_report.py --db <db> --root <root> --reference-root <root>",
+  "exit_code": 0,
+  "result": "partial",
+  "metrics": {
+    "generatedAtMs": 1798878346432,
+    "runId": "",
+    "indexDb": "$R9_ISOLATED_ROOT/db/real-internal.sqlite",
+    "scopeFingerprint": "07d5c907b49bccb3",
+    "root": "/",
+    "volumeId": "dev:16777233",
+    "activeGeneration": 1,
+    "method": {
+      "coverage": "Per-directory direct allocation (index_directory_aggregates.direct_bytes) partitioned by path classification; direct file count from entries GROUP BY dir_id.",
+      "classification": "Path-component heuristics + marker directories (Cargo.toml/package.json/...); project ecosystems inherit to descendants unless a more specific rule matches.",
+      "topDirectories": "subtree totals from index_directory_aggregates; parent/child overlap possible in topDeep and topProjects (not a mutually exclusive ranking).",
+      "topFiles": "unique file objects ordered by allocated_bytes (hardlinks counted once)."
+    },
+    "dirs": 742273,
+    "directAllocatedTotalBytes": 420458483712,
+    "accounting": {
+      "logicalBytes": 458151216894,
+      "attributedBytes": 418452287488,
+      "allocatedBytes": 358583894016,
+      "sharedBytes": 35607683072,
+      "unknownBytes": 12533690368,
+      "eligibleBytes": 0,
+      "recommendedBytes": 0,
+      "estimatedReclaimableBytes": 333099954176,
+      "quarantinedBytes": 0,
+      "observedFreeSpaceDeltaBytes": null,
+      "confidence": "estimated",
+      "files": 3301987,
+      "dirs": 742590,
+      "symlinks": 139397,
+      "hardlinksDeduped": 190588,
+      "cloneAliases": 26812,
+      "symlinksBytes": 0
+    },
+    "coverage": [
+      {
+        "category": "Rust",
+        "dirs": 34768,
+        "files": 510705,
+        "allocatedBytes": 148124950528,
+        "sharedBytes": 271214637056,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Node",
+        "dirs": 82284,
+        "files": 663490,
+        "allocatedBytes": 15056531456,
+        "sharedBytes": 728965120,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Python",
+        "dirs": 9900,
+        "files": 29143,
+        "allocatedBytes": 507424768,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Swift",
+        "dirs": 30686,
+        "files": 138581,
+        "allocatedBytes": 6285930496,
+        "sharedBytes": 4686053376,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Go",
+        "dirs": 15045,
+        "files": 67243,
+        "allocatedBytes": 5011058688,
+        "sharedBytes": 19021824,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Java/Gradle",
+        "dirs": 2652,
+        "files": 8700,
+        "allocatedBytes": 260091904,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Android",
+        "dirs": 839,
+        "files": 734,
+        "allocatedBytes": 4042752,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Docker",
+        "dirs": 13701,
+        "files": 133051,
+        "allocatedBytes": 11370090496,
+        "sharedBytes": 207532032,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "AI 模型与工具",
+        "dirs": 14502,
+        "files": 79985,
+        "allocatedBytes": 12437864448,
+        "sharedBytes": 487424,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "浏览器",
+        "dirs": 24015,
+        "files": 49345,
+        "allocatedBytes": 5714223104,
+        "sharedBytes": 16598630400,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "国内常用应用",
+        "dirs": 38245,
+        "files": 423078,
+        "allocatedBytes": 40611979264,
+        "sharedBytes": 16415461376,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "开发工具",
+        "dirs": 105585,
+        "files": 247516,
+        "allocatedBytes": 6529228800,
+        "sharedBytes": 1408778240,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "系统数据",
+        "dirs": 189573,
+        "files": 380051,
+        "allocatedBytes": 48799313920,
+        "sharedBytes": 7291215872,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "应用数据",
+        "dirs": 57140,
+        "files": 297712,
+        "allocatedBytes": 51881009152,
+        "sharedBytes": 3880677376,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "用户文件",
+        "dirs": 3193,
+        "files": 17384,
+        "allocatedBytes": 3873611776,
+        "sharedBytes": 38043648,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "临时与日志",
+        "dirs": 71530,
+        "files": 77934,
+        "allocatedBytes": 34331541504,
+        "sharedBytes": 1086881792,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "未分类",
+        "dirs": 48615,
+        "files": 367923,
+        "allocatedBytes": 29659590656,
+        "sharedBytes": 504342691840,
+        "unknownBytes": 0,
+        "recognized": false,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      }
+    ],
+    "top100": {
+      "level1Directories": [
+        {
+          "id": 10,
+          "path": "/Users",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 279628423168,
+          "logicalBytes": 341390953950,
+          "files": 2516938,
+          "dirs": 364121,
+          "directBytes": 0
+        },
+        {
+          "id": 7,
+          "path": "/System",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 46877024256,
+          "logicalBytes": 53185351081,
+          "files": 304756,
+          "dirs": 172950,
+          "directBytes": 0
+        },
+        {
+          "id": 11,
+          "path": "/Applications",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 42279354368,
+          "logicalBytes": 50724818006,
+          "files": 316643,
+          "dirs": 55011,
+          "directBytes": 36864
+        },
+        {
+          "id": 8,
+          "path": "/private",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 36888702976,
+          "logicalBytes": 37015234971,
+          "files": 107997,
+          "dirs": 109464,
+          "directBytes": 0
+        },
+        {
+          "id": 12,
+          "path": "/opt",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 9053380608,
+          "logicalBytes": 8763293991,
+          "files": 125392,
+          "dirs": 13062,
+          "directBytes": 0
+        },
+        {
+          "id": 6,
+          "path": "/Library",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 4347678720,
+          "logicalBytes": 7611406276,
+          "files": 83061,
+          "dirs": 24017,
+          "directBytes": 0
+        },
+        {
+          "id": 2,
+          "path": "/usr",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 1376538624,
+          "logicalBytes": 2167959801,
+          "files": 37698,
+          "dirs": 3950,
+          "directBytes": 0
+        },
+        {
+          "id": 4,
+          "path": "/bin",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 4886528,
+          "logicalBytes": 11750912,
+          "files": 37,
+          "dirs": 0,
+          "directBytes": 4886528
+        },
+        {
+          "id": 5,
+          "path": "/sbin",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 2494464,
+          "logicalBytes": 9208112,
+          "files": 52,
+          "dirs": 0,
+          "directBytes": 2494464
+        },
+        {
+          "id": 3,
+          "path": "/.resolve",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        },
+        {
+          "id": 9,
+          "path": "/.vol",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        },
+        {
+          "id": 13,
+          "path": "/dev",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        },
+        {
+          "id": 14,
+          "path": "/Volumes",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        },
+        {
+          "id": 15,
+          "path": "/.nofollow",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        },
+        {
+          "id": 16,
+          "path": "/cores",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 0,
+          "directBytes": 0
+        }
+      ],
+      "deepDirectories": [
+        {
+          "id": 31,
+          "path": "$HOME",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 279396835328,
+          "logicalBytes": 341150867621,
+          "files": 2516601,
+          "dirs": 363880,
+          "directBytes": 2723840
+        },
+        {
+          "id": 541,
+          "path": "$HOME/Develop",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 165473644544,
+          "logicalBytes": 163453686902,
+          "files": 792643,
+          "dirs": 65695,
+          "directBytes": 134049792
+        },
+        {
+          "id": 2364,
+          "path": "$HOME/Develop/app",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 165334597632,
+          "logicalBytes": 163315602084,
+          "files": 792442,
+          "dirs": 65559,
+          "directBytes": 32768
+        },
+        {
+          "id": 11228,
+          "path": "$HOME/Develop/app/go",
+          "depth": 5,
+          "category": "unclassified",
+          "allocatedBytes": 123726184448,
+          "logicalBytes": 122403606051,
+          "files": 527252,
+          "dirs": 34043,
+          "directBytes": 12288
+        },
+        {
+          "id": 31623,
+          "path": "$HOME/Develop/app/go/src",
+          "depth": 6,
+          "category": "unclassified",
+          "allocatedBytes": 122889588736,
+          "logicalBytes": 121633762063,
+          "files": 502123,
+          "dirs": 28808,
+          "directBytes": 28672
+        },
+        {
+          "id": 76978,
+          "path": "$HOME/Develop/app/go/src/github.com",
+          "depth": 7,
+          "category": "unclassified",
+          "allocatedBytes": 115163418624,
+          "logicalBytes": 114223332076,
+          "files": 394096,
+          "dirs": 16132,
+          "directBytes": 12288
+        },
+        {
+          "id": 204753,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian",
+          "depth": 8,
+          "category": "unclassified",
+          "allocatedBytes": 114640916480,
+          "logicalBytes": 113831450269,
+          "files": 351092,
+          "dirs": 11303,
+          "directBytes": 16384
+        },
+        {
+          "id": 338030,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 110119518208,
+          "logicalBytes": 109574180266,
+          "files": 237801,
+          "dirs": 8668,
+          "directBytes": 544768
+        },
+        {
+          "id": 435957,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 103631859712,
+          "logicalBytes": 103272600704,
+          "files": 154897,
+          "dirs": 4869,
+          "directBytes": 262144
+        },
+        {
+          "id": 504580,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 103558569984,
+          "logicalBytes": 103200261059,
+          "files": 154480,
+          "dirs": 4812,
+          "directBytes": 12288
+        },
+        {
+          "id": 551826,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug",
+          "depth": 12,
+          "category": "rust",
+          "allocatedBytes": 94418534400,
+          "logicalBytes": 94106611152,
+          "files": 139661,
+          "dirs": 2689,
+          "directBytes": 308097024
+        },
+        {
+          "id": 598780,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps",
+          "depth": 13,
+          "category": "rust",
+          "allocatedBytes": 92209496064,
+          "logicalBytes": 91938024909,
+          "files": 127966,
+          "dirs": 18,
+          "directBytes": 91934892032
+        },
+        {
+          "id": 573,
+          "path": "$HOME/Library",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 74821054464,
+          "logicalBytes": 137776555677,
+          "files": 836655,
+          "dirs": 84029,
+          "directBytes": 172032
+        },
+        {
+          "id": 26,
+          "path": "/System/Library",
+          "depth": 2,
+          "category": "system",
+          "allocatedBytes": 45745971200,
+          "logicalBytes": 51258006944,
+          "files": 284899,
+          "dirs": 146122,
+          "directBytes": 0
+        },
+        {
+          "id": 2996,
+          "path": "$HOME/Library/Containers",
+          "depth": 4,
+          "category": "app_data",
+          "allocatedBytes": 37210611712,
+          "logicalBytes": 99262211179,
+          "files": 422630,
+          "dirs": 44653,
+          "directBytes": 0
+        },
+        {
+          "id": 781,
+          "path": "/System/Library/AssetsV2",
+          "depth": 3,
+          "category": "system",
+          "allocatedBytes": 34374963200,
+          "logicalBytes": 34405454775,
+          "files": 23094,
+          "dirs": 2995,
+          "directBytes": 8192
+        },
+        {
+          "id": 11248,
+          "path": "$HOME/Develop/app/CodeLeveler",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 32587161600,
+          "logicalBytes": 32407584287,
+          "files": 74440,
+          "dirs": 6024,
+          "directBytes": 536576
+        },
+        {
+          "id": 35,
+          "path": "/private/var",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 31973068800,
+          "logicalBytes": 32185073864,
+          "files": 87916,
+          "dirs": 101507,
+          "directBytes": 0
+        },
+        {
+          "id": 32023,
+          "path": "$HOME/Develop/app/CodeLeveler/target",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 30258274304,
+          "logicalBytes": 30142936706,
+          "files": 50567,
+          "dirs": 3169,
+          "directBytes": 8192
+        },
+        {
+          "id": 78303,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 30258266112,
+          "logicalBytes": 30142933499,
+          "files": 50565,
+          "dirs": 3167,
+          "directBytes": 486076416
+        },
+        {
+          "id": 12367,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime",
+          "depth": 4,
+          "category": "system",
+          "allocatedBytes": 26763993088,
+          "logicalBytes": 26763964221,
+          "files": 10,
+          "dirs": 6,
+          "directBytes": 4096
+        },
+        {
+          "id": 219,
+          "path": "/private/var/folders",
+          "depth": 3,
+          "category": "temp",
+          "allocatedBytes": 26752774144,
+          "logicalBytes": 26962334050,
+          "files": 82605,
+          "dirs": 100882,
+          "directBytes": 0
+        },
+        {
+          "id": 1577,
+          "path": "/private/var/folders/g0",
+          "depth": 4,
+          "category": "temp",
+          "allocatedBytes": 26752708608,
+          "logicalBytes": 26962278807,
+          "files": 82599,
+          "dirs": 100659,
+          "directBytes": 0
+        },
+        {
+          "id": 7565,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn",
+          "depth": 5,
+          "category": "temp",
+          "allocatedBytes": 26752708608,
+          "logicalBytes": 26962278807,
+          "files": 82599,
+          "dirs": 100658,
+          "directBytes": 0
+        },
+        {
+          "id": 2905,
+          "path": "$HOME/Library/Application Support",
+          "depth": 4,
+          "category": "app_data",
+          "allocatedBytes": 25616080896,
+          "logicalBytes": 24641658518,
+          "files": 318462,
+          "dirs": 23502,
+          "directBytes": 122880
+        },
+        {
+          "id": 19371,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac",
+          "depth": 5,
+          "category": "cn_app",
+          "allocatedBytes": 16962605056,
+          "logicalBytes": 16532082409,
+          "files": 149283,
+          "dirs": 16366,
+          "directBytes": 49152
+        },
+        {
+          "id": 43262,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data",
+          "depth": 6,
+          "category": "cn_app",
+          "allocatedBytes": 16962555904,
+          "logicalBytes": 16532035261,
+          "files": 149282,
+          "dirs": 16365,
+          "directBytes": 0
+        },
+        {
+          "id": 25165,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X",
+          "depth": 6,
+          "category": "temp",
+          "allocatedBytes": 16727117824,
+          "logicalBytes": 16696647275,
+          "files": 8596,
+          "dirs": 7021,
+          "directBytes": 0
+        },
+        {
+          "id": 207574,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 16211886080,
+          "logicalBytes": 16143416677,
+          "files": 35341,
+          "dirs": 638,
+          "directBytes": 0
+        },
+        {
+          "id": 50110,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone",
+          "depth": 7,
+          "category": "temp",
+          "allocatedBytes": 15778693120,
+          "logicalBytes": 15752304810,
+          "files": 6990,
+          "dirs": 6360,
+          "directBytes": 0
+        },
+        {
+          "id": 207576,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 13092855808,
+          "logicalBytes": 13082335744,
+          "files": 4852,
+          "dirs": 84,
+          "directBytes": 10069053440
+        },
+        {
+          "id": 19267,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat",
+          "depth": 5,
+          "category": "cn_app",
+          "allocatedBytes": 11338952704,
+          "logicalBytes": 11121518960,
+          "files": 94668,
+          "dirs": 5869,
+          "directBytes": 36864
+        },
+        {
+          "id": 43150,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data",
+          "depth": 6,
+          "category": "cn_app",
+          "allocatedBytes": 11338915840,
+          "logicalBytes": 11121482622,
+          "files": 94667,
+          "dirs": 5868,
+          "directBytes": 0
+        },
+        {
+          "id": 101559,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents",
+          "depth": 7,
+          "category": "cn_app",
+          "allocatedBytes": 11110334464,
+          "logicalBytes": 10899309310,
+          "files": 92785,
+          "dirs": 5810,
+          "directBytes": 0
+        },
+        {
+          "id": 102036,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents",
+          "depth": 7,
+          "category": "cn_app",
+          "allocatedBytes": 10749861888,
+          "logicalBytes": 10402440027,
+          "files": 139749,
+          "dirs": 8137,
+          "directBytes": 8470528
+        },
+        {
+          "id": 242855,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files",
+          "depth": 8,
+          "category": "cn_app",
+          "allocatedBytes": 9793486848,
+          "logicalBytes": 9590897248,
+          "files": 89720,
+          "dirs": 4734,
+          "directBytes": 0
+        },
+        {
+          "id": 399788,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2",
+          "depth": 9,
+          "category": "cn_app",
+          "allocatedBytes": 9793048576,
+          "logicalBytes": 9590469434,
+          "files": 89705,
+          "dirs": 4722,
+          "directBytes": 0
+        },
+        {
+          "id": 25162,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T",
+          "depth": 6,
+          "category": "temp",
+          "allocatedBytes": 9365557248,
+          "logicalBytes": 9609075457,
+          "files": 72749,
+          "dirs": 92683,
+          "directBytes": 7143424
+        },
+        {
+          "id": 21361,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/c0d3fd05106683ba0b3680d4d1afec65f098d700.asset",
+          "depth": 5,
+          "category": "system",
+          "allocatedBytes": 9128947712,
+          "logicalBytes": 9128938232,
+          "files": 3,
+          "dirs": 1,
+          "directBytes": 8192
+        },
+        {
+          "id": 44282,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/c0d3fd05106683ba0b3680d4d1afec65f098d700.asset/AssetData",
+          "depth": 6,
+          "category": "system",
+          "allocatedBytes": 9128939520,
+          "logicalBytes": 9128936960,
+          "files": 1,
+          "dirs": 0,
+          "directBytes": 9128939520
+        },
+        {
+          "id": 21362,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/fb8de9a3438213a1dda310a6ab5eac9ddf8db858.asset",
+          "depth": 5,
+          "category": "system",
+          "allocatedBytes": 8994729984,
+          "logicalBytes": 8994720508,
+          "files": 3,
+          "dirs": 1,
+          "directBytes": 8192
+        },
+        {
+          "id": 44291,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/fb8de9a3438213a1dda310a6ab5eac9ddf8db858.asset/AssetData",
+          "depth": 6,
+          "category": "system",
+          "allocatedBytes": 8994721792,
+          "logicalBytes": 8994719232,
+          "files": 1,
+          "dirs": 0,
+          "directBytes": 8994721792
+        },
+        {
+          "id": 38,
+          "path": "/opt/homebrew",
+          "depth": 2,
+          "category": "docker",
+          "allocatedBytes": 8911585280,
+          "logicalBytes": 8603112882,
+          "files": 125175,
+          "dirs": 12977,
+          "directBytes": 77824
+        },
+        {
+          "id": 21363,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/cc1f035290d244fca4f74d9d243fcd02d2876c27.asset",
+          "depth": 5,
+          "category": "system",
+          "allocatedBytes": 8640311296,
+          "logicalBytes": 8640301817,
+          "files": 3,
+          "dirs": 1,
+          "directBytes": 8192
+        },
+        {
+          "id": 44289,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/cc1f035290d244fca4f74d9d243fcd02d2876c27.asset/AssetData",
+          "depth": 6,
+          "category": "system",
+          "allocatedBytes": 8640303104,
+          "logicalBytes": 8640300544,
+          "files": 1,
+          "dirs": 0,
+          "directBytes": 8640303104
+        },
+        {
+          "id": 468979,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/msg",
+          "depth": 10,
+          "category": "cn_app",
+          "allocatedBytes": 7992307712,
+          "logicalBytes": 7837170891,
+          "files": 75671,
+          "dirs": 2305,
+          "directBytes": 0
+        },
+        {
+          "id": 1629,
+          "path": "/opt/homebrew/Cellar",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 7074541568,
+          "logicalBytes": 6794744410,
+          "files": 105341,
+          "dirs": 9865,
+          "directBytes": 0
+        },
+        {
+          "id": 243725,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles",
+          "depth": 8,
+          "category": "cn_app",
+          "allocatedBytes": 6760841216,
+          "logicalBytes": 6721782901,
+          "files": 9679,
+          "dirs": 7301,
+          "directBytes": 8192
+        },
+        {
+          "id": 551823,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release",
+          "depth": 12,
+          "category": "rust",
+          "allocatedBytes": 6391771136,
+          "logicalBytes": 6359473930,
+          "files": 10284,
+          "dirs": 1265,
+          "directBytes": 110665728
+        },
+        {
+          "id": 102033,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library",
+          "depth": 7,
+          "category": "cn_app",
+          "allocatedBytes": 6193143808,
+          "logicalBytes": 6110381190,
+          "files": 8997,
+          "dirs": 7791,
+          "directBytes": 0
+        },
+        {
+          "id": 243704,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support",
+          "depth": 8,
+          "category": "cn_app",
+          "allocatedBytes": 6108188672,
+          "logicalBytes": 6027937248,
+          "files": 7881,
+          "dirs": 7543,
+          "directBytes": 4096
+        },
+        {
+          "id": 435948,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 5918838784,
+          "logicalBytes": 5794269803,
+          "files": 60569,
+          "dirs": 627,
+          "directBytes": 8192
+        },
+        {
+          "id": 608,
+          "path": "$HOME/.rustup",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 5894713344,
+          "logicalBytes": 5320125526,
+          "files": 183545,
+          "dirs": 5362,
+          "directBytes": 4096
+        },
+        {
+          "id": 399912,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B",
+          "depth": 9,
+          "category": "cn_app",
+          "allocatedBytes": 5882273792,
+          "logicalBytes": 5848188557,
+          "files": 8034,
+          "dirs": 6561,
+          "directBytes": 45522944
+        },
+        {
+          "id": 2629,
+          "path": "$HOME/.rustup/toolchains",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 5819285504,
+          "logicalBytes": 5244943397,
+          "files": 183454,
+          "dirs": 5320,
+          "directBytes": 0
+        },
+        {
+          "id": 300,
+          "path": "/Applications/Xcode.app",
+          "depth": 2,
+          "category": "swift",
+          "allocatedBytes": 5303304192,
+          "logicalBytes": 12137265995,
+          "files": 123202,
+          "dirs": 26315,
+          "directBytes": 0
+        },
+        {
+          "id": 1987,
+          "path": "/Applications/Xcode.app/Contents",
+          "depth": 3,
+          "category": "swift",
+          "allocatedBytes": 5303304192,
+          "logicalBytes": 12137265995,
+          "files": 123202,
+          "dirs": 26314,
+          "directBytes": 28672
+        },
+        {
+          "id": 504522,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/debug",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 5265457152,
+          "logicalBytes": 5145840081,
+          "files": 58570,
+          "dirs": 441,
+          "directBytes": 12513280
+        },
+        {
+          "id": 399970,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork",
+          "depth": 9,
+          "category": "cn_app",
+          "allocatedBytes": 5207105536,
+          "logicalBytes": 5162839425,
+          "files": 1532,
+          "dirs": 148,
+          "directBytes": 0
+        },
+        {
+          "id": 551300,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/debug/deps",
+          "depth": 12,
+          "category": "rust",
+          "allocatedBytes": 5199863808,
+          "logicalBytes": 5086580132,
+          "files": 56870,
+          "dirs": 0,
+          "directBytes": 5199863808
+        },
+        {
+          "id": 17317,
+          "path": "$HOME/Library/Application Support/TDAppDesktop",
+          "depth": 5,
+          "category": "app_data",
+          "allocatedBytes": 5031940096,
+          "logicalBytes": 4594994820,
+          "files": 147405,
+          "dirs": 1254,
+          "directBytes": 118784
+        },
+        {
+          "id": 36,
+          "path": "/private/tmp",
+          "depth": 2,
+          "category": "temp",
+          "allocatedBytes": 4913934336,
+          "logicalBytes": 4826978800,
+          "files": 19835,
+          "dirs": 7921,
+          "directBytes": 10588160
+        },
+        {
+          "id": 17334,
+          "path": "$HOME/Library/Application Support/Doubao",
+          "depth": 5,
+          "category": "app_data",
+          "allocatedBytes": 4904292352,
+          "logicalBytes": 4840951869,
+          "files": 19349,
+          "dirs": 3838,
+          "directBytes": 229376
+        },
+        {
+          "id": 784,
+          "path": "/System/Library/PrivateFrameworks",
+          "depth": 3,
+          "category": "system",
+          "allocatedBytes": 3988885504,
+          "logicalBytes": 5831853487,
+          "files": 96562,
+          "dirs": 55274,
+          "directBytes": 4096
+        },
+        {
+          "id": 243724,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache",
+          "depth": 8,
+          "category": "cn_app",
+          "allocatedBytes": 3940401152,
+          "logicalBytes": 3635619139,
+          "files": 129225,
+          "dirs": 821,
+          "directBytes": 438272
+        },
+        {
+          "id": 528537,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/msg/attach",
+          "depth": 11,
+          "category": "cn_app",
+          "allocatedBytes": 3866611712,
+          "logicalBytes": 3719987714,
+          "files": 71603,
+          "dirs": 2286,
+          "directBytes": 0
+        },
+        {
+          "id": 2994,
+          "path": "$HOME/Library/Group Containers",
+          "depth": 4,
+          "category": "app_data",
+          "allocatedBytes": 3737804800,
+          "logicalBytes": 3635949454,
+          "files": 37556,
+          "dirs": 2895,
+          "directBytes": 0
+        },
+        {
+          "id": 11245,
+          "path": "$HOME/Develop/app/csdn",
+          "depth": 5,
+          "category": "unclassified",
+          "allocatedBytes": 3593244672,
+          "logicalBytes": 3458277271,
+          "files": 48363,
+          "dirs": 5197,
+          "directBytes": 53248
+        },
+        {
+          "id": 31856,
+          "path": "$HOME/Develop/app/csdn/DevOrder",
+          "depth": 6,
+          "category": "unclassified",
+          "allocatedBytes": 3593191424,
+          "logicalBytes": 3458228304,
+          "files": 48361,
+          "dirs": 5196,
+          "directBytes": 57344
+        },
+        {
+          "id": 12353,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri_Understanding",
+          "depth": 4,
+          "category": "system",
+          "allocatedBytes": 3512614912,
+          "logicalBytes": 3506033817,
+          "files": 1044,
+          "dirs": 284,
+          "directBytes": 0
+        },
+        {
+          "id": 21481,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri_Understanding/purpose_auto",
+          "depth": 5,
+          "category": "system",
+          "allocatedBytes": 3512614912,
+          "logicalBytes": 3506033817,
+          "files": 1044,
+          "dirs": 283,
+          "directBytes": 20480
+        },
+        {
+          "id": 469126,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data",
+          "depth": 10,
+          "category": "cn_app",
+          "allocatedBytes": 3421278208,
+          "logicalBytes": 3398522735,
+          "files": 1022,
+          "dirs": 96,
+          "directBytes": 0
+        },
+        {
+          "id": 528637,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893",
+          "depth": 11,
+          "category": "cn_app",
+          "allocatedBytes": 3380211712,
+          "logicalBytes": 3360955139,
+          "files": 334,
+          "dirs": 30,
+          "directBytes": 4096
+        },
+        {
+          "id": 8800,
+          "path": "/Applications/Xcode.app/Contents/Developer",
+          "depth": 4,
+          "category": "swift",
+          "allocatedBytes": 3292291072,
+          "logicalBytes": 8067874534,
+          "files": 112989,
+          "dirs": 22371,
+          "directBytes": 0
+        },
+        {
+          "id": 528536,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/msg/file",
+          "depth": 11,
+          "category": "cn_app",
+          "allocatedBytes": 3198525440,
+          "logicalBytes": 3197192902,
+          "files": 626,
+          "dirs": 7,
+          "directBytes": 16384
+        },
+        {
+          "id": 598768,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps",
+          "depth": 13,
+          "category": "rust",
+          "allocatedBytes": 3160956928,
+          "logicalBytes": 3156315401,
+          "files": 2190,
+          "dirs": 2,
+          "directBytes": 3053273088
+        },
+        {
+          "id": 338026,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 3039571968,
+          "logicalBytes": 2827921733,
+          "files": 94631,
+          "dirs": 583,
+          "directBytes": 126509056
+        },
+        {
+          "id": 554,
+          "path": "$HOME/.local",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 2927394816,
+          "logicalBytes": 2905868915,
+          "files": 8923,
+          "dirs": 1469,
+          "directBytes": 12288
+        },
+        {
+          "id": 216,
+          "path": "/private/var/db",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 2887581696,
+          "logicalBytes": 2903717425,
+          "files": 5128,
+          "dirs": 498,
+          "directBytes": 737280
+        },
+        {
+          "id": 598766,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental",
+          "depth": 13,
+          "category": "rust",
+          "allocatedBytes": 2819825664,
+          "logicalBytes": 2809508901,
+          "files": 3164,
+          "dirs": 40,
+          "directBytes": 0
+        },
+        {
+          "id": 19499,
+          "path": "$HOME/Library/Containers/com.kingsoft.wpsoffice.mac",
+          "depth": 5,
+          "category": "cn_app",
+          "allocatedBytes": 2787762176,
+          "logicalBytes": 2329500526,
+          "files": 141064,
+          "dirs": 3247,
+          "directBytes": 40960
+        },
+        {
+          "id": 43377,
+          "path": "$HOME/Library/Containers/com.kingsoft.wpsoffice.mac/Data",
+          "depth": 6,
+          "category": "cn_app",
+          "allocatedBytes": 2787721216,
+          "logicalBytes": 2329461157,
+          "files": 141063,
+          "dirs": 3246,
+          "directBytes": 4096
+        },
+        {
+          "id": 551824,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu",
+          "depth": 12,
+          "category": "rust",
+          "allocatedBytes": 2748252160,
+          "logicalBytes": 2734171191,
+          "files": 4533,
+          "dirs": 854,
+          "directBytes": 4096
+        },
+        {
+          "id": 598771,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug",
+          "depth": 13,
+          "category": "rust",
+          "allocatedBytes": 2748248064,
+          "logicalBytes": 2734171014,
+          "files": 4532,
+          "dirs": 852,
+          "directBytes": 163840
+        },
+        {
+          "id": 524,
+          "path": "$HOME/.cursor",
+          "depth": 3,
+          "category": "ai",
+          "allocatedBytes": 2746671104,
+          "logicalBytes": 2563014158,
+          "files": 65420,
+          "dirs": 9984,
+          "directBytes": 36864
+        },
+        {
+          "id": 2317,
+          "path": "$HOME/.cursor/extensions",
+          "depth": 4,
+          "category": "ai",
+          "allocatedBytes": 2729127936,
+          "logicalBytes": 2547261542,
+          "files": 64911,
+          "dirs": 9805,
+          "directBytes": 45056
+        },
+        {
+          "id": 102551,
+          "path": "$HOME/Library/Containers/com.kingsoft.wpsoffice.mac/Data/.kingsoft",
+          "depth": 7,
+          "category": "cn_app",
+          "allocatedBytes": 2694164480,
+          "logicalBytes": 2237832835,
+          "files": 140265,
+          "dirs": 3104,
+          "directBytes": 0
+        },
+        {
+          "id": 435856,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 2690543616,
+          "logicalBytes": 2489739173,
+          "files": 90027,
+          "dirs": 38,
+          "directBytes": 0
+        },
+        {
+          "id": 2354,
+          "path": "$HOME/.local/share",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 2651602944,
+          "logicalBytes": 2630168147,
+          "files": 8888,
+          "dirs": 1455,
+          "directBytes": 0
+        },
+        {
+          "id": 341,
+          "path": "/Applications/DataGrip.app",
+          "depth": 2,
+          "category": "app_data",
+          "allocatedBytes": 2616463360,
+          "logicalBytes": 2613144928,
+          "files": 1380,
+          "dirs": 547,
+          "directBytes": 0
+        },
+        {
+          "id": 2025,
+          "path": "/Applications/DataGrip.app/Contents",
+          "depth": 3,
+          "category": "app_data",
+          "allocatedBytes": 2616463360,
+          "logicalBytes": 2613144928,
+          "files": 1380,
+          "dirs": 546,
+          "directBytes": 12288
+        },
+        {
+          "id": 40238,
+          "path": "$HOME/Library/Application Support/TDAppDesktop/WebApp",
+          "depth": 6,
+          "category": "app_data",
+          "allocatedBytes": 2559717376,
+          "logicalBytes": 2521585949,
+          "files": 17837,
+          "dirs": 311,
+          "directBytes": 8192
+        },
+        {
+          "id": 93056,
+          "path": "$HOME/Library/Application Support/TDAppDesktop/WebApp/pwa_resources_realtime",
+          "depth": 7,
+          "category": "app_data",
+          "allocatedBytes": 2559635456,
+          "logicalBytes": 2521497368,
+          "files": 17830,
+          "dirs": 298,
+          "directBytes": 0
+        },
+        {
+          "id": 15508,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin",
+          "depth": 5,
+          "category": "unclassified",
+          "allocatedBytes": 2558926848,
+          "logicalBytes": 2340630890,
+          "files": 70006,
+          "dirs": 2446,
+          "directBytes": 0
+        },
+        {
+          "id": 504367,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 2539134976,
+          "logicalBytes": 2338383379,
+          "files": 90007,
+          "dirs": 32,
+          "directBytes": 7577600
+        },
+        {
+          "id": 236249,
+          "path": "$HOME/Library/Application Support/TDAppDesktop/WebApp/pwa_resources_realtime/docs.gtimg.com",
+          "depth": 8,
+          "category": "app_data",
+          "allocatedBytes": 2529890304,
+          "logicalBytes": 2491852037,
+          "files": 17707,
+          "dirs": 243,
+          "directBytes": 12288
+        },
+        {
+          "id": 578327,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/Backup",
+          "depth": 12,
+          "category": "cn_app",
+          "allocatedBytes": 2499694592,
+          "logicalBytes": 2493679312,
+          "files": 63,
+          "dirs": 9,
+          "directBytes": 0
+        },
+        {
+          "id": 469265,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/Publishsys",
+          "depth": 10,
+          "category": "cn_app",
+          "allocatedBytes": 2469408768,
+          "logicalBytes": 2468237472,
+          "files": 591,
+          "dirs": 106,
+          "directBytes": 0
+        },
+        {
+          "id": 528968,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/Publishsys/pkg",
+          "depth": 11,
+          "category": "cn_app",
+          "allocatedBytes": 2469408768,
+          "logicalBytes": 2468237472,
+          "files": 591,
+          "dirs": 105,
+          "directBytes": 0
+        },
+        {
+          "id": 76969,
+          "path": "$HOME/Develop/app/go/src/rsync-code",
+          "depth": 7,
+          "category": "go",
+          "allocatedBytes": 2456604672,
+          "logicalBytes": 2456085124,
+          "files": 201,
+          "dirs": 81,
+          "directBytes": 57344
+        }
+      ],
+      "files": [
+        {
+          "fileId": 246036,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/c0d3fd05106683ba0b3680d4d1afec65f098d700.asset/AssetData/044-89849-100.dmg",
+          "allocatedBytes": 9128939520,
+          "logicalBytes": 9128936960,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 246056,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/fb8de9a3438213a1dda310a6ab5eac9ddf8db858.asset/AssetData/044-77235-048.dmg",
+          "allocatedBytes": 8994721792,
+          "logicalBytes": 8994719232,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 246052,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_iOSSimulatorRuntime/cc1f035290d244fca4f74d9d243fcd02d2876c27.asset/AssetData/096-69246-684.dmg",
+          "allocatedBytes": 8640303104,
+          "logicalBytes": 8640300544,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 28871,
+          "path": "$HOME/Library/Eudb_en_free/牛津高阶英汉双解词典（第10版）V3.mdd",
+          "allocatedBytes": 2199433216,
+          "logicalBytes": 2199429485,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2853,
+          "path": "/private/var/vm/sleepimage",
+          "allocatedBytes": 2147483648,
+          "logicalBytes": 2147483648,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1273493,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git/objects/pack/pack-802179f1b38a43b60fa9e2f69cf62510328c9ab3.pack",
+          "allocatedBytes": 1923112960,
+          "logicalBytes": 1923112405,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2766275,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libagentgate_lib.a",
+          "allocatedBytes": 1527427072,
+          "logicalBytes": 1527426096,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 777695,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/.tmppyOj5E/appdata/cleanup/index.sqlite",
+          "allocatedBytes": 1272754176,
+          "logicalBytes": 1265582080,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2264847,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/msg/file/2026-09/素材整理及视频生成.zip",
+          "allocatedBytes": 1032425472,
+          "logicalBytes": 1032425314,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1288012,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/.data/mysql-it-run/data/binlog.000001",
+          "allocatedBytes": 1030971392,
+          "logicalBytes": 1030967632,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1503065,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/Messages1/InfoMFTS6.db",
+          "allocatedBytes": 839909376,
+          "logicalBytes": 839319552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1503074,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/Messages1/Info.db",
+          "allocatedBytes": 839909376,
+          "logicalBytes": 828506112,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 369641,
+          "path": "$HOME/Library/Application Support/Google/GoogleUpdater/crx_cache/8838b2a549a8f7dfebfe78e932be2eca8d55916f87536d215e3ce7c0b24d511b",
+          "allocatedBytes": 791842816,
+          "logicalBytes": 791840356,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 117949,
+          "path": "/private/tmp/muxlayer-r9-bench-keep/scale-5000000/index.sqlite",
+          "allocatedBytes": 784080896,
+          "logicalBytes": 784080896,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 437856,
+          "path": "/private/tmp/muxlayer-r9-a3-r9a3-20270102-133547/benchmarks/index-profile5m/scale-5000000/index.sqlite",
+          "allocatedBytes": 783425536,
+          "logicalBytes": 783425536,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1024685,
+          "path": "$HOME/Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw",
+          "allocatedBytes": 756514816,
+          "logicalBytes": 63999836160,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 543750,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/api.log",
+          "allocatedBytes": 742465536,
+          "logicalBytes": 742462277,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2271283,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/Data/message.db",
+          "allocatedBytes": 722681856,
+          "logicalBytes": 715927552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 3034338,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/Backup/1797998751/Data/message.db",
+          "allocatedBytes": 713334784,
+          "logicalBytes": 708775936,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 3034394,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/Backup/1798603573/Data/message.db",
+          "allocatedBytes": 712314880,
+          "logicalBytes": 712237056,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 3034369,
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/Backup/1797393929/Data/message.db",
+          "allocatedBytes": 708034560,
+          "logicalBytes": 706658304,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 694803,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri_Understanding/purpose_auto/b1798f76d3c0240d9c110f664748c9d4144a889e.asset/AssetData/Restore/UC_SIRI_ASR_ASSISTANT_EN_US_EN_US_MAC_H15G_Cryptex.dmg",
+          "allocatedBytes": 688390144,
+          "logicalBytes": 679477248,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 694788,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri_Understanding/purpose_auto/89de4bfa72f102d0830f82d694c942abc317ca04.asset/AssetData/Restore/UC_SIRI_ASR_ASSISTANT_ZH_CN_ZH_CN_MAC_H15G_Cryptex.dmg",
+          "allocatedBytes": 608174080,
+          "logicalBytes": 608174080,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 135950,
+          "path": "/Applications/Docker.app/Contents/Resources/linuxkit/boot.img",
+          "allocatedBytes": 600440832,
+          "logicalBytes": 600440832,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 372296,
+          "path": "$HOME/Library/Application Support/Doubao/update/update_download/1161c8953d092793515087bf3c081daa-683b2ecae4265ec234fda2abe2c6cca5-15th-package",
+          "allocatedBytes": 576937984,
+          "logicalBytes": 576937038,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 486510,
+          "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 544735232,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2644766,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.1a3fCZ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645073,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.AlWGsB/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645076,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.3UEp4W/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645078,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.Byu2JJ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645082,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.cpzzUh/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645084,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.zVjzKg/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645086,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.AxV0U6/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645088,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.JIFCeQ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645089,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.a2pHEE/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645094,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.SmK0jS/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.113/Google Chrome Framework",
+          "allocatedBytes": 540680192,
+          "logicalBytes": 540400928,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 486496,
+          "path": "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2644765,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.1a3fCZ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2644770,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.Byu2JJ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2644772,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.AlWGsB/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645072,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.3UEp4W/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645079,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.zVjzKg/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645080,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.cpzzUh/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645085,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.a2pHEE/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645090,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.AxV0U6/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645091,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.SmK0jS/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2645092,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.google.Chrome.code_sign_clone/code_sign_clone.JIFCeQ/Google Chrome.app.bundle/Contents/Frameworks/Google Chrome Framework.framework/Versions/159.0.8154.108/Google Chrome Framework",
+          "allocatedBytes": 540102656,
+          "logicalBytes": 539975200,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1584217,
+          "path": "/Applications/Microsoft Teams.app/Contents/Helpers/Microsoft Teams WebView.app/Contents/Frameworks/Microsoft Edge Framework.framework/Versions/144.0.3719.115/Microsoft Edge Framework",
+          "allocatedBytes": 531791872,
+          "logicalBytes": 531790576,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 841441,
+          "path": "$HOME/Develop/app/other/codex/.git/objects/pack/pack-3be8e670c0f513ede89fb238880cf8a1ce659630.pack",
+          "allocatedBytes": 529891328,
+          "logicalBytes": 529888170,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 543737,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/worker-consumer.log",
+          "allocatedBytes": 509267968,
+          "logicalBytes": 509266779,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 694782,
+          "path": "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_Siri_Understanding/purpose_auto/4da54f00ca9e8a43e2f6127cdc97823f95f95266.asset/AssetData/Restore/UC_SIRI_ASR_ASSISTANT_EN_IN_EN_IN_MAC_H15G_Cryptex.dmg",
+          "allocatedBytes": 499122176,
+          "logicalBytes": 499122176,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2759562,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libagentgate_lib.rlib",
+          "allocatedBytes": 487514112,
+          "logicalBytes": 487513336,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2469519,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps/libagentgate_lib.a",
+          "allocatedBytes": 486727680,
+          "logicalBytes": 486726480,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 256813,
+          "path": "$R9_ISOLATED_ROOT/db/real-home.sqlite",
+          "allocatedBytes": 469827584,
+          "logicalBytes": 463814656,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 55228,
+          "path": "/Applications/ChatGPT.app/Contents/Resources/webview.asar",
+          "allocatedBytes": 447303680,
+          "logicalBytes": 430526714,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1581628,
+          "path": "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/Resources/WeChatAppEx Framework.framework/Versions/C/WeChatAppEx Framework",
+          "allocatedBytes": 436752384,
+          "logicalBytes": 436749520,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54242,
+          "path": "/Applications/Firefox Developer Edition.app/Contents/MacOS/XUL",
+          "allocatedBytes": 425910272,
+          "logicalBytes": 425909648,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1492046,
+          "path": "$HOME/Library/Application Support/dev.warp.Warp-Stable/autoupdate/7kDiz2o/Warp(v0.2026.12.16.08.18.stable_00).app/Contents/MacOS/stable",
+          "allocatedBytes": 423911424,
+          "logicalBytes": 423909904,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 3187346,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5yamovu-0k54lou-dxwni0wrnjufjdaxvcnjxts19/dep-graph.bin",
+          "allocatedBytes": 415936512,
+          "logicalBytes": 415933254,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 3187356,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5pw418s-0pf6ssh-dxwni0wrnjufjdaxvcnjxts19/dep-graph.bin",
+          "allocatedBytes": 415870976,
+          "logicalBytes": 415867677,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 527363,
+          "path": "$HOME/.local/share/claude/ClaudeCode.app/Contents/MacOS/claude",
+          "allocatedBytes": 412401664,
+          "logicalBytes": 412399232,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 50081,
+          "path": "/Applications/Warp.app/Contents/MacOS/stable",
+          "allocatedBytes": 410447872,
+          "logicalBytes": 410444704,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 130356,
+          "path": "/opt/homebrew/Cellar/leveler/1.0.24/bin/leveler",
+          "allocatedBytes": 374923264,
+          "logicalBytes": 374923224,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 572153,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332",
+          "allocatedBytes": 374923264,
+          "logicalBytes": 374923224,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 132955,
+          "path": "/Applications/CodeLeveler.app/Contents/Resources/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 257909,
+          "path": "/private/tmp/desktop6774.qM2oUZ/out/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 306782,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 574952,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 707095,
+          "path": "/private/tmp/desktop6774.qM2oUZ/previous.app/Contents/Resources/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 780149,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/tmp.16KXvkjhv9/package/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 780172,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/tmp.16KXvkjhv9/local/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2347136,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/tmp.16KXvkjhv9/local/CodeLeveler-darwin-arm64/CodeLeveler.app/Contents/Resources/runtime/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 483231,
+          "path": "/Applications/Visual Studio Code.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 368807936,
+          "logicalBytes": 368807088,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 489429,
+          "path": "/Applications/Obsidian.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 363700224,
+          "logicalBytes": 363697488,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1861550,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/db_storage/message/message_0.db",
+          "allocatedBytes": 363356160,
+          "logicalBytes": 361373696,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 6230,
+          "path": "$HOME/.codex/thread_history_1.sqlite",
+          "allocatedBytes": 360136704,
+          "logicalBytes": 352555008,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1978213,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM/Contents/Resources/DWARF/leveler-40f515a391836332",
+          "allocatedBytes": 359104512,
+          "logicalBytes": 359104442,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1978221,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM/Contents/Resources/DWARF/leveler-f0204e831e5e16a4",
+          "allocatedBytes": 356761600,
+          "logicalBytes": 356760353,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 198527,
+          "path": "$HOME/.local/share/claude/versions/2.1.358",
+          "allocatedBytes": 339746816,
+          "logicalBytes": 339743312,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 198526,
+          "path": "$HOME/.local/share/claude/versions/2.1.357",
+          "allocatedBytes": 339730432,
+          "logicalBytes": 339726896,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 198524,
+          "path": "$HOME/.local/share/claude/versions/2.1.354",
+          "allocatedBytes": 339632128,
+          "logicalBytes": 339628400,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54095,
+          "path": "/Applications/TencentDocs.app/Contents/Resources/app.asar",
+          "allocatedBytes": 337911808,
+          "logicalBytes": 337911030,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 105327,
+          "path": "$HOME/Library/Application Support/com.mengmian.agentgate/agentgate.db",
+          "allocatedBytes": 335740928,
+          "logicalBytes": 334749696,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 490083,
+          "path": "/Applications/Outline Manager.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 318627840,
+          "logicalBytes": 318624672,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 198528,
+          "path": "$HOME/.local/share/claude/versions/2.1.345",
+          "allocatedBytes": 317747200,
+          "logicalBytes": 317745840,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54875,
+          "path": "/Applications/WeChat.app/Contents/Resources/wechat.dylib",
+          "allocatedBytes": 314445824,
+          "logicalBytes": 314443456,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 519890,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/tmp.16KXvkjhv9/local/CodeLeveler-1.0.31-macOS-arm64.zip",
+          "allocatedBytes": 311009280,
+          "logicalBytes": 311008596,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 573527,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_app-827c9a07e21686fb",
+          "allocatedBytes": 310358016,
+          "logicalBytes": 310357632,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 198525,
+          "path": "$HOME/.local/share/claude/versions/2.1.339",
+          "allocatedBytes": 307273728,
+          "logicalBytes": 307272432,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 489399,
+          "path": "/Applications/Upscayl.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 306208768,
+          "logicalBytes": 306207552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1978225,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_app-827c9a07e21686fb.dSYM/Contents/Resources/DWARF/leveler_app-827c9a07e21686fb",
+          "allocatedBytes": 302804992,
+          "logicalBytes": 302802619,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 738502,
+          "path": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+          "allocatedBytes": 302755840,
+          "logicalBytes": 302755088,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 489820,
+          "path": "/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/159.0.8154.113/Codex Framework",
+          "allocatedBytes": 300466176,
+          "logicalBytes": 283691072,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1861564,
+          "path": "$HOME/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/Dmm0728_52f2/db_storage/message/biz_message_0.db",
+          "allocatedBytes": 293675008,
+          "logicalBytes": 288374784,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 489797,
+          "path": "/Applications/每日英语听力.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 287461376,
+          "logicalBytes": 287458464,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 56032,
+          "path": "/Applications/DataGrip.app/Contents/lib/app.jar",
+          "allocatedBytes": 287154176,
+          "logicalBytes": 287151955,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 573628,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/bot_work_foundation-d585a488deea52dc",
+          "allocatedBytes": 285327360,
+          "logicalBytes": 285324520,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 484133,
+          "path": "/Applications/ego lite.app/Contents/Frameworks/ego Framework.framework/Versions/0.6.6.28/ego Framework",
+          "allocatedBytes": 282746880,
+          "logicalBytes": 282744688,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 2644301,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/X/com.citrolabs.ego.lite.code_sign_clone/code_sign_clone.ca87VL/ego lite.app.bundle/Contents/Frameworks/ego Framework.framework/Versions/0.6.6.28/ego Framework",
+          "allocatedBytes": 282746880,
+          "logicalBytes": 282744688,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 1978214,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/bot_work_foundation-d585a488deea52dc.dSYM/Contents/Resources/DWARF/bot_work_foundation-d585a488deea52dc",
+          "allocatedBytes": 281092096,
+          "logicalBytes": 281091816,
+          "nlink": 1,
+          "nlinkKnown": true
+        }
+      ],
+      "unclassifiedExclusive": [
+        {
+          "id": 10,
+          "path": "/Users",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 22106497024,
+          "unclassifiedFiles": 329230,
+          "directBytes": 0
+        },
+        {
+          "id": 8,
+          "path": "/private",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 5168185344,
+          "unclassifiedFiles": 5474,
+          "directBytes": 0
+        },
+        {
+          "id": 2,
+          "path": "/usr",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1134645248,
+          "unclassifiedFiles": 24053,
+          "directBytes": 0
+        },
+        {
+          "id": 6,
+          "path": "/Library",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1113612288,
+          "unclassifiedFiles": 8959,
+          "directBytes": 0
+        },
+        {
+          "id": 12,
+          "path": "/opt",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 129232896,
+          "unclassifiedFiles": 113,
+          "directBytes": 0
+        },
+        {
+          "id": 4,
+          "path": "/bin",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 4886528,
+          "unclassifiedFiles": 37,
+          "directBytes": 4886528
+        },
+        {
+          "id": 5,
+          "path": "/sbin",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 2494464,
+          "unclassifiedFiles": 52,
+          "directBytes": 2494464
+        },
+        {
+          "id": 11,
+          "path": "/Applications",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 36864,
+          "unclassifiedFiles": 3,
+          "directBytes": 36864
+        },
+        {
+          "id": 7,
+          "path": "/System",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 0,
+          "unclassifiedFiles": 1,
+          "directBytes": 0
+        }
+      ],
+      "unclassifiedRawDirectories": [
+        {
+          "id": 10,
+          "path": "/Users",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 22106497024,
+          "unclassifiedFiles": 329230,
+          "directBytes": 0
+        },
+        {
+          "id": 31,
+          "path": "$HOME",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 22104989696,
+          "unclassifiedFiles": 329019,
+          "directBytes": 2723840
+        },
+        {
+          "id": 608,
+          "path": "$HOME/.rustup",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 5693440000,
+          "unclassifiedFiles": 178224,
+          "directBytes": 4096
+        },
+        {
+          "id": 2629,
+          "path": "$HOME/.rustup/toolchains",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 5693423616,
+          "unclassifiedFiles": 178220,
+          "directBytes": 0
+        },
+        {
+          "id": 573,
+          "path": "$HOME/Library",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 5519953920,
+          "unclassifiedFiles": 26553,
+          "directBytes": 172032
+        },
+        {
+          "id": 8,
+          "path": "/private",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 5168185344,
+          "unclassifiedFiles": 5474,
+          "directBytes": 0
+        },
+        {
+          "id": 35,
+          "path": "/private/var",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 5166485504,
+          "unclassifiedFiles": 5228,
+          "directBytes": 0
+        },
+        {
+          "id": 216,
+          "path": "/private/var/db",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 2841976832,
+          "unclassifiedFiles": 5070,
+          "directBytes": 737280
+        },
+        {
+          "id": 541,
+          "path": "$HOME/Develop",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 2561536000,
+          "unclassifiedFiles": 14573,
+          "directBytes": 134049792
+        },
+        {
+          "id": 15508,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 2462019584,
+          "unclassifiedFiles": 65903,
+          "directBytes": 0
+        },
+        {
+          "id": 2364,
+          "path": "$HOME/Develop/app",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 2423054336,
+          "unclassifiedFiles": 14402,
+          "directBytes": 32768
+        },
+        {
+          "id": 2963,
+          "path": "$HOME/Library/Eudb_en_free",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 2266419200,
+          "unclassifiedFiles": 12,
+          "directBytes": 2266419200
+        },
+        {
+          "id": 209,
+          "path": "/private/var/vm",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 2147483648,
+          "unclassifiedFiles": 1,
+          "directBytes": 2147483648
+        },
+        {
+          "id": 11228,
+          "path": "$HOME/Develop/app/go",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 1978920960,
+          "unclassifiedFiles": 9615,
+          "directBytes": 12288
+        },
+        {
+          "id": 15507,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 1834852352,
+          "unclassifiedFiles": 46904,
+          "directBytes": 0
+        },
+        {
+          "id": 31623,
+          "path": "$HOME/Develop/app/go/src",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 1662820352,
+          "unclassifiedFiles": 9593,
+          "directBytes": 28672
+        },
+        {
+          "id": 1885,
+          "path": "/private/var/db/diagnostics",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 1577402368,
+          "unclassifiedFiles": 1162,
+          "directBytes": 13025280
+        },
+        {
+          "id": 37621,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/lib",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 1459949568,
+          "unclassifiedFiles": 578,
+          "directBytes": 234352640
+        },
+        {
+          "id": 15506,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 1396551680,
+          "unclassifiedFiles": 65413,
+          "directBytes": 0
+        },
+        {
+          "id": 520,
+          "path": "$HOME/.atomcode",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 1369538560,
+          "unclassifiedFiles": 13175,
+          "directBytes": 360448
+        },
+        {
+          "id": 87834,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 1225596928,
+          "unclassifiedFiles": 572,
+          "directBytes": 1396736
+        },
+        {
+          "id": 2,
+          "path": "/usr",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1134645248,
+          "unclassifiedFiles": 24053,
+          "directBytes": 0
+        },
+        {
+          "id": 6,
+          "path": "/Library",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1113612288,
+          "unclassifiedFiles": 8959,
+          "directBytes": 0
+        },
+        {
+          "id": 560,
+          "path": "$HOME/.leveler",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 1087262720,
+          "unclassifiedFiles": 5887,
+          "directBytes": 1589248
+        },
+        {
+          "id": 2561,
+          "path": "$HOME/.leveler/state",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 1067495424,
+          "unclassifiedFiles": 4272,
+          "directBytes": 13946880
+        },
+        {
+          "id": 15428,
+          "path": "$HOME/.leveler/state/projects",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 1049169920,
+          "unclassifiedFiles": 4259,
+          "directBytes": 0
+        },
+        {
+          "id": 37626,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/lib",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 1031450624,
+          "unclassifiedFiles": 192,
+          "directBytes": 196378624
+        },
+        {
+          "id": 535,
+          "path": "$HOME/.grok",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 988065792,
+          "unclassifiedFiles": 6662,
+          "directBytes": 278528
+        },
+        {
+          "id": 37613,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/share",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 936992768,
+          "unclassifiedFiles": 65312,
+          "directBytes": 0
+        },
+        {
+          "id": 37622,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/share",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 936992768,
+          "unclassifiedFiles": 65312,
+          "directBytes": 0
+        },
+        {
+          "id": 87822,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/share/doc",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 936484864,
+          "unclassifiedFiles": 65272,
+          "directBytes": 0
+        },
+        {
+          "id": 87836,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/share/doc",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 936484864,
+          "unclassifiedFiles": 65272,
+          "directBytes": 0
+        },
+        {
+          "id": 226491,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/share/doc/rust",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 936333312,
+          "unclassifiedFiles": 65262,
+          "directBytes": 16904192
+        },
+        {
+          "id": 226512,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/share/doc/rust",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 936333312,
+          "unclassifiedFiles": 65262,
+          "directBytes": 16904192
+        },
+        {
+          "id": 2589,
+          "path": "$HOME/.grok/sessions",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 928980992,
+          "unclassifiedFiles": 4280,
+          "directBytes": 9043968
+        },
+        {
+          "id": 388241,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/share/doc/rust/html",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 919306240,
+          "unclassifiedFiles": 65247,
+          "directBytes": 2240512
+        },
+        {
+          "id": 388251,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/share/doc/rust/html",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 919306240,
+          "unclassifiedFiles": 65247,
+          "directBytes": 2240512
+        },
+        {
+          "id": 76978,
+          "path": "$HOME/Develop/app/go/src/github.com",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 896466944,
+          "unclassifiedFiles": 4193,
+          "directBytes": 12288
+        },
+        {
+          "id": 204753,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 896442368,
+          "unclassifiedFiles": 4191,
+          "directBytes": 16384
+        },
+        {
+          "id": 338027,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 896159744,
+          "unclassifiedFiles": 4144,
+          "directBytes": 77824
+        },
+        {
+          "id": 435883,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 893202432,
+          "unclassifiedFiles": 3598,
+          "directBytes": 67842048
+        },
+        {
+          "id": 8025,
+          "path": "/private/var/db/diagnostics/Special",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 841564160,
+          "unclassifiedFiles": 1001,
+          "directBytes": 841564160
+        },
+        {
+          "id": 87839,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/lib/rustlib",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 835072000,
+          "unclassifiedFiles": 188,
+          "directBytes": 1155072
+        },
+        {
+          "id": 2518,
+          "path": "$HOME/.atomcode/datalog",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 797769728,
+          "unclassifiedFiles": 2351,
+          "directBytes": 0
+        },
+        {
+          "id": 504430,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 776544256,
+          "unclassifiedFiles": 3580,
+          "directBytes": 8192
+        },
+        {
+          "id": 76976,
+          "path": "$HOME/Develop/app/go/src/ops",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 766312448,
+          "unclassifiedFiles": 5396,
+          "directBytes": 24576
+        },
+        {
+          "id": 37627,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/share",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 738938880,
+          "unclassifiedFiles": 46700,
+          "directBytes": 0
+        },
+        {
+          "id": 87842,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/share/doc",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 738422784,
+          "unclassifiedFiles": 46661,
+          "directBytes": 0
+        },
+        {
+          "id": 226518,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/share/doc/rust",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 738271232,
+          "unclassifiedFiles": 46651,
+          "directBytes": 12738560
+        },
+        {
+          "id": 388254,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/share/doc/rust/html",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 725409792,
+          "unclassifiedFiles": 46636,
+          "directBytes": 5644288
+        },
+        {
+          "id": 204801,
+          "path": "$HOME/Develop/app/go/src/ops/perf",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 718352384,
+          "unclassifiedFiles": 309,
+          "directBytes": 4096
+        },
+        {
+          "id": 338217,
+          "path": "$HOME/Develop/app/go/src/ops/perf/.run",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 718245888,
+          "unclassifiedFiles": 292,
+          "directBytes": 718245888
+        },
+        {
+          "id": 571,
+          "path": "$HOME/.lingma",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 698085376,
+          "unclassifiedFiles": 109,
+          "directBytes": 0
+        },
+        {
+          "id": 1897,
+          "path": "/private/var/db/uuidtext",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 645681152,
+          "unclassifiedFiles": 2237,
+          "directBytes": 0
+        },
+        {
+          "id": 2934,
+          "path": "$HOME/Library/Python",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 565985280,
+          "unclassifiedFiles": 12405,
+          "directBytes": 0
+        },
+        {
+          "id": 16866,
+          "path": "$HOME/Library/Python/3.9",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 565985280,
+          "unclassifiedFiles": 12405,
+          "directBytes": 0
+        },
+        {
+          "id": 39118,
+          "path": "$HOME/Library/Python/3.9/lib",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 565788672,
+          "unclassifiedFiles": 12368,
+          "directBytes": 0
+        },
+        {
+          "id": 91218,
+          "path": "$HOME/Library/Python/3.9/lib/python",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 565788672,
+          "unclassifiedFiles": 12368,
+          "directBytes": 0
+        },
+        {
+          "id": 232931,
+          "path": "$HOME/Library/Python/3.9/lib/python/site-packages",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 565788672,
+          "unclassifiedFiles": 12368,
+          "directBytes": 806912
+        },
+        {
+          "id": 566,
+          "path": "$HOME/.pub-cache",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 561819648,
+          "unclassifiedFiles": 23206,
+          "directBytes": 4096
+        },
+        {
+          "id": 2873,
+          "path": "$HOME/.pub-cache/hosted",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 560771072,
+          "unclassifiedFiles": 22950,
+          "directBytes": 0
+        },
+        {
+          "id": 11936,
+          "path": "$HOME/.pub-cache/hosted/pub.dev",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 560771072,
+          "unclassifiedFiles": 22950,
+          "directBytes": 0
+        },
+        {
+          "id": 554,
+          "path": "$HOME/.local",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 546406400,
+          "unclassifiedFiles": 5597,
+          "directBytes": 12288
+        },
+        {
+          "id": 8028,
+          "path": "/private/var/db/diagnostics/Persist",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 528867328,
+          "unclassifiedFiles": 51,
+          "directBytes": 528867328
+        },
+        {
+          "id": 522,
+          "path": "$HOME/.config",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 512958464,
+          "unclassifiedFiles": 606,
+          "directBytes": 12288
+        },
+        {
+          "id": 2980,
+          "path": "$HOME/Library/Biome",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 480518144,
+          "unclassifiedFiles": 617,
+          "directBytes": 4096
+        },
+        {
+          "id": 593,
+          "path": "$HOME/.workbuddy",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 463372288,
+          "unclassifiedFiles": 17701,
+          "directBytes": 897024
+        },
+        {
+          "id": 2286,
+          "path": "$HOME/.config/com.vortex.helper",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 447385600,
+          "unclassifiedFiles": 14,
+          "directBytes": 447254528
+        },
+        {
+          "id": 457247,
+          "path": "$HOME/.rustup/toolchains/stable-aarch64-apple-darwin/share/doc/rust/html/core",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 444903424,
+          "unclassifiedFiles": 54691,
+          "directBytes": 24686592
+        },
+        {
+          "id": 457271,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/share/doc/rust/html/core",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 444903424,
+          "unclassifiedFiles": 54691,
+          "directBytes": 24686592
+        },
+        {
+          "id": 3007,
+          "path": "$HOME/Library/Metadata",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 431411200,
+          "unclassifiedFiles": 1248,
+          "directBytes": 0
+        },
+        {
+          "id": 17210,
+          "path": "$HOME/Library/Metadata/CoreSpotlight",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 431312896,
+          "unclassifiedFiles": 1225,
+          "directBytes": 1916928
+        },
+        {
+          "id": 551017,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build",
+          "depth": 12,
+          "unclassifiedAllocatedBytes": 409448448,
+          "unclassifiedFiles": 2211,
+          "directBytes": 0
+        },
+        {
+          "id": 2527,
+          "path": "$HOME/.atomcode/sessions",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 402014208,
+          "unclassifiedFiles": 3042,
+          "directBytes": 0
+        },
+        {
+          "id": 15470,
+          "path": "$HOME/.grok/sessions/%2FUsers%2F<user>%2FDevelop%2Fapp%2Fcodeleveler",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 400326656,
+          "unclassifiedFiles": 820,
+          "directBytes": 1622016
+        },
+        {
+          "id": 37612,
+          "path": "$HOME/.rustup/toolchains/1.98.0-aarch64-apple-darwin/lib",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 394481664,
+          "unclassifiedFiles": 88,
+          "directBytes": 234352640
+        },
+        {
+          "id": 106,
+          "path": "/Library/Developer",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 358055936,
+          "unclassifiedFiles": 3579,
+          "directBytes": 0
+        },
+        {
+          "id": 551015,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex",
+          "depth": 12,
+          "unclassifiedAllocatedBytes": 352784384,
+          "unclassifiedFiles": 1358,
+          "directBytes": 241389568
+        },
+        {
+          "id": 2437,
+          "path": "$HOME/.lingma/model",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 348053504,
+          "unclassifiedFiles": 4,
+          "directBytes": 4096
+        },
+        {
+          "id": 12139,
+          "path": "$HOME/.lingma/model/0.1.0",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 342605824,
+          "unclassifiedFiles": 2,
+          "directBytes": 342605824
+        },
+        {
+          "id": 457218,
+          "path": "$HOME/.rustup/toolchains/1.90.0-aarch64-apple-darwin/share/doc/rust/html/core",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 339390464,
+          "unclassifiedFiles": 39229,
+          "directBytes": 20111360
+        },
+        {
+          "id": 591,
+          "path": "$HOME/.envgate",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 324329472,
+          "unclassifiedFiles": 5107,
+          "directBytes": 4096
+        },
+        {
+          "id": 2601,
+          "path": "$HOME/.envgate/runtimes",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 324325376,
+          "unclassifiedFiles": 5104,
+          "directBytes": 0
+        },
+        {
+          "id": 15495,
+          "path": "$HOME/.envgate/runtimes/node",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 324325376,
+          "unclassifiedFiles": 5104,
+          "directBytes": 0
+        },
+        {
+          "id": 8795,
+          "path": "/private/var/db/uuidtext/dsc",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 318853120,
+          "unclassifiedFiles": 2,
+          "directBytes": 318853120
+        },
+        {
+          "id": 31621,
+          "path": "$HOME/Develop/app/go/bin",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 316088320,
+          "unclassifiedFiles": 21,
+          "directBytes": 316088320
+        },
+        {
+          "id": 16997,
+          "path": "$HOME/Library/Biome/streams",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 308391936,
+          "unclassifiedFiles": 437,
+          "directBytes": 0
+        },
+        {
+          "id": 39505,
+          "path": "$HOME/Library/Biome/streams/restricted",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 308391936,
+          "unclassifiedFiles": 437,
+          "directBytes": 0
+        },
+        {
+          "id": 21,
+          "path": "/usr/local",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 303902720,
+          "unclassifiedFiles": 5897,
+          "directBytes": 0
+        },
+        {
+          "id": 648,
+          "path": "$HOME/.cmuxterm",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 301690880,
+          "unclassifiedFiles": 630,
+          "directBytes": 299192320
+        },
+        {
+          "id": 36216,
+          "path": "$HOME/.leveler/state/projects/-Users-<user>-Develop-app-csdn-DevOrder-420a516e0c1a16fc",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 293711872,
+          "unclassifiedFiles": 1233,
+          "directBytes": 144375808
+        },
+        {
+          "id": 2937,
+          "path": "$HOME/Library/Mail",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 291409920,
+          "unclassifiedFiles": 6849,
+          "directBytes": 4096
+        },
+        {
+          "id": 16938,
+          "path": "$HOME/Library/Mail/V10",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 291405824,
+          "unclassifiedFiles": 6848,
+          "directBytes": 0
+        },
+        {
+          "id": 15265,
+          "path": "$HOME/.atomcode/datalog/gitcode-assist-service-ec209ecd",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 280801280,
+          "unclassifiedFiles": 662,
+          "directBytes": 280801280
+        },
+        {
+          "id": 23,
+          "path": "/usr/share",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 280375296,
+          "unclassifiedFiles": 15732,
+          "directBytes": 4096
+        },
+        {
+          "id": 2352,
+          "path": "$HOME/.local/bin",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 275705856,
+          "unclassifiedFiles": 8,
+          "directBytes": 275705856
+        },
+        {
+          "id": 2960,
+          "path": "$HOME/Library/DuetExpertCenter",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 273674240,
+          "unclassifiedFiles": 210,
+          "directBytes": 18976768
+        },
+        {
+          "id": 598078,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex",
+          "depth": 13,
+          "unclassifiedAllocatedBytes": 273326080,
+          "unclassifiedFiles": 2095,
+          "directBytes": 0
+        },
+        {
+          "id": 2354,
+          "path": "$HOME/.local/share",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 270655488,
+          "unclassifiedFiles": 5572,
+          "directBytes": 0
+        },
+        {
+          "id": 2438,
+          "path": "$HOME/.lingma/index",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 270442496,
+          "unclassifiedFiles": 97,
+          "directBytes": 0
+        }
+      ],
+      "projects": [
+        {
+          "id": 338030,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 110119518208,
+          "logicalBytes": 109574180266,
+          "files": 237801,
+          "dirs": 8668,
+          "directBytes": 544768,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 435957,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 103631859712,
+          "logicalBytes": 103272600704,
+          "files": 154897,
+          "dirs": 4869,
+          "directBytes": 262144,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11248,
+          "path": "$HOME/Develop/app/CodeLeveler",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 32587161600,
+          "logicalBytes": 32407584287,
+          "files": 74440,
+          "dirs": 6024,
+          "directBytes": 536576,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 38,
+          "path": "/opt/homebrew",
+          "depth": 2,
+          "category": "docker",
+          "allocatedBytes": 8911585280,
+          "logicalBytes": 8603112882,
+          "files": 125175,
+          "dirs": 12977,
+          "directBytes": 77824,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 338026,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 3039571968,
+          "logicalBytes": 2827921733,
+          "files": 94631,
+          "dirs": 583,
+          "directBytes": 126509056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 76969,
+          "path": "$HOME/Develop/app/go/src/rsync-code",
+          "depth": 7,
+          "category": "go",
+          "allocatedBytes": 2456604672,
+          "logicalBytes": 2456085124,
+          "files": 201,
+          "dirs": 81,
+          "directBytes": 57344,
+          "ecosystem": "go"
+        },
+        {
+          "id": 76981,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay",
+          "depth": 7,
+          "category": "docker",
+          "allocatedBytes": 1714319360,
+          "logicalBytes": 1613119109,
+          "files": 33093,
+          "dirs": 4002,
+          "directBytes": 60686336,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 77967,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 916676608,
+          "logicalBytes": 843263611,
+          "files": 25584,
+          "dirs": 2182,
+          "directBytes": 507904,
+          "ecosystem": "node"
+        },
+        {
+          "id": 76973,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service",
+          "depth": 7,
+          "category": "docker",
+          "allocatedBytes": 861175808,
+          "logicalBytes": 792956291,
+          "files": 23871,
+          "dirs": 2019,
+          "directBytes": 4198400,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 77781,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService",
+          "depth": 7,
+          "category": "swift",
+          "allocatedBytes": 770158592,
+          "logicalBytes": 773241089,
+          "files": 14340,
+          "dirs": 3545,
+          "directBytes": 12288,
+          "ecosystem": "swift"
+        },
+        {
+          "id": 31809,
+          "path": "$HOME/Develop/app/other/codex",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 690335744,
+          "logicalBytes": 671432814,
+          "files": 6727,
+          "dirs": 1023,
+          "directBytes": 1953792,
+          "ecosystem": "node"
+        },
+        {
+          "id": 26257,
+          "path": "/Applications/Visual Studio Code.app/Contents/Resources/app",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 638779392,
+          "logicalBytes": 621544494,
+          "files": 6138,
+          "dirs": 1225,
+          "directBytes": 3923968,
+          "ecosystem": "node"
+        },
+        {
+          "id": 207514,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 630554624,
+          "logicalBytes": 593826066,
+          "files": 13319,
+          "dirs": 1849,
+          "directBytes": 266240,
+          "ecosystem": "node"
+        },
+        {
+          "id": 338025,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit",
+          "depth": 9,
+          "category": "go",
+          "allocatedBytes": 583667712,
+          "logicalBytes": 544056473,
+          "files": 14252,
+          "dirs": 1370,
+          "directBytes": 6070272,
+          "ecosystem": "go"
+        },
+        {
+          "id": 355485,
+          "path": "$HOME/.nvm/versions/node/v24.13.0/lib/node_modules/openclaw",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 495513600,
+          "logicalBytes": 386172442,
+          "files": 37276,
+          "dirs": 4200,
+          "directBytes": 278528,
+          "ecosystem": "node"
+        },
+        {
+          "id": 338050,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin",
+          "depth": 9,
+          "category": "docker",
+          "allocatedBytes": 478400512,
+          "logicalBytes": 349177184,
+          "files": 42533,
+          "dirs": 4597,
+          "directBytes": 311296,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 504270,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin/web/admin",
+          "depth": 11,
+          "category": "node",
+          "allocatedBytes": 458993664,
+          "logicalBytes": 332279266,
+          "files": 41682,
+          "dirs": 4317,
+          "directBytes": 335872,
+          "ecosystem": "node"
+        },
+        {
+          "id": 204791,
+          "path": "$HOME/Develop/app/go/src/ops/frontend",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 454184960,
+          "logicalBytes": 409930080,
+          "files": 15639,
+          "dirs": 1361,
+          "directBytes": 348160,
+          "ecosystem": "node"
+        },
+        {
+          "id": 204794,
+          "path": "$HOME/Develop/app/go/src/ops/admin",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 441028608,
+          "logicalBytes": 387499565,
+          "files": 18395,
+          "dirs": 2457,
+          "directBytes": 335872,
+          "ecosystem": "node"
+        },
+        {
+          "id": 76974,
+          "path": "$HOME/Develop/app/go/src/gitcode-npc",
+          "depth": 7,
+          "category": "docker",
+          "allocatedBytes": 431964160,
+          "logicalBytes": 427720671,
+          "files": 1429,
+          "dirs": 451,
+          "directBytes": 91172864,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 11240,
+          "path": "$HOME/Develop/app/MeshVia",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 425029632,
+          "logicalBytes": 338054210,
+          "files": 24680,
+          "dirs": 1858,
+          "directBytes": 131072,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 77971,
+          "path": "$HOME/Develop/app/csdn/DevOrder/backend",
+          "depth": 7,
+          "category": "go",
+          "allocatedBytes": 390086656,
+          "logicalBytes": 387263848,
+          "files": 1285,
+          "dirs": 181,
+          "directBytes": 106496,
+          "ecosystem": "go"
+        },
+        {
+          "id": 11237,
+          "path": "$HOME/Develop/app/AI-Media",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 382554112,
+          "logicalBytes": 379878171,
+          "files": 949,
+          "dirs": 367,
+          "directBytes": 45056,
+          "ecosystem": "go"
+        },
+        {
+          "id": 31815,
+          "path": "$HOME/Develop/app/other/deepseek-harness",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 364335104,
+          "logicalBytes": 319612368,
+          "files": 17017,
+          "dirs": 2939,
+          "directBytes": 2670592,
+          "ecosystem": "node"
+        },
+        {
+          "id": 15897,
+          "path": "$HOME/.vscode/extensions/openai.chatgpt-26.616.51431-darwin-arm64",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 361213952,
+          "logicalBytes": 357743621,
+          "files": 1459,
+          "dirs": 12,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 16616,
+          "path": "$HOME/Documents/ChatGPT/CodeLeveler 2",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 324669440,
+          "logicalBytes": 477234763,
+          "files": 4248,
+          "dirs": 968,
+          "directBytes": 36864,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 442891,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/electron",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 323330048,
+          "logicalBytes": 322423750,
+          "files": 269,
+          "dirs": 311,
+          "directBytes": 1191936,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11335,
+          "path": "$HOME/.cursor/extensions/highagency.pencildev-0.6.44-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 321761280,
+          "logicalBytes": 269110336,
+          "files": 18583,
+          "dirs": 2679,
+          "directBytes": 24576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 206536,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/.next-dev",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 319619072,
+          "logicalBytes": 318150267,
+          "files": 604,
+          "dirs": 96,
+          "directBytes": 1863680,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11161,
+          "path": "$HOME/.trae/extensions/oracle.oracle-java-25.0.1-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 318763008,
+          "logicalBytes": 312747635,
+          "files": 2349,
+          "dirs": 239,
+          "directBytes": 786432,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11305,
+          "path": "$HOME/.cursor/extensions/oracle.oracle-java-25.0.1-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 318763008,
+          "logicalBytes": 312747635,
+          "files": 2349,
+          "dirs": 239,
+          "directBytes": 786432,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11275,
+          "path": "$HOME/.cursor/extensions/highagency.pencildev-0.6.41-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 318382080,
+          "logicalBytes": 265843355,
+          "files": 18546,
+          "dirs": 2673,
+          "directBytes": 24576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11318,
+          "path": "$HOME/.cursor/extensions/oracle.oracle-java-25.1.0-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 318238720,
+          "logicalBytes": 312208557,
+          "files": 2355,
+          "dirs": 239,
+          "directBytes": 774144,
+          "ecosystem": "node"
+        },
+        {
+          "id": 204852,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/web-next",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 317300736,
+          "logicalBytes": 222513229,
+          "files": 30485,
+          "dirs": 3536,
+          "directBytes": 167936,
+          "ecosystem": "node"
+        },
+        {
+          "id": 344459,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/next-build-conflict-20261012",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 314691584,
+          "logicalBytes": 314088245,
+          "files": 277,
+          "dirs": 104,
+          "directBytes": 1183744,
+          "ecosystem": "node"
+        },
+        {
+          "id": 558,
+          "path": "$HOME/soft-works",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 313307136,
+          "logicalBytes": 291927473,
+          "files": 7407,
+          "dirs": 1308,
+          "directBytes": 536576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 15937,
+          "path": "$HOME/.vscode/extensions/openai.chatgpt-26.601.21317-darwin-arm64",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 307671040,
+          "logicalBytes": 304551298,
+          "files": 1323,
+          "dirs": 12,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 90238,
+          "path": "$HOME/Documents/ChatGPT/CodeLeveler 2/apps/leveler-desktop",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 302886912,
+          "logicalBytes": 402659876,
+          "files": 2901,
+          "dirs": 688,
+          "directBytes": 8192,
+          "ecosystem": "node"
+        },
+        {
+          "id": 394687,
+          "path": "$HOME/Documents/ChatGPT/CodeLeveler 2/apps/leveler-desktop/node_modules/electron",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 302034944,
+          "logicalBytes": 322423750,
+          "files": 269,
+          "dirs": 311,
+          "directBytes": 0,
+          "ecosystem": "node"
+        },
+        {
+          "id": 446221,
+          "path": "$HOME/.nvm/versions/node/v24.13.0/lib/node_modules/@deepseek-ai/dsh",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 295006208,
+          "logicalBytes": 211143422,
+          "files": 29594,
+          "dirs": 3149,
+          "directBytes": 24576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 76967,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 292503552,
+          "logicalBytes": 281452014,
+          "files": 4165,
+          "dirs": 719,
+          "directBytes": 4878336,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11244,
+          "path": "$HOME/Develop/app/atomcode",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 271286272,
+          "logicalBytes": 260930947,
+          "files": 3923,
+          "dirs": 643,
+          "directBytes": 557056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 338423,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/web/admin",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 262508544,
+          "logicalBytes": 219556465,
+          "files": 14651,
+          "dirs": 1555,
+          "directBytes": 155648,
+          "ecosystem": "node"
+        },
+        {
+          "id": 31819,
+          "path": "$HOME/Develop/app/other/cc-switch",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 259706880,
+          "logicalBytes": 186254684,
+          "files": 22941,
+          "dirs": 393,
+          "directBytes": 864256,
+          "ecosystem": "node"
+        },
+        {
+          "id": 77966,
+          "path": "$HOME/Develop/app/csdn/DevOrder/admin-web",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 256413696,
+          "logicalBytes": 209232243,
+          "files": 17029,
+          "dirs": 1965,
+          "directBytes": 155648,
+          "ecosystem": "node"
+        },
+        {
+          "id": 276342,
+          "path": "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/node_modules/@tencent/tencent-docs-ai-engine",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 241938432,
+          "logicalBytes": 241890859,
+          "files": 21,
+          "dirs": 6,
+          "directBytes": 12288,
+          "ecosystem": "node"
+        },
+        {
+          "id": 16591,
+          "path": "$HOME/.pi/agent/npm",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 232017920,
+          "logicalBytes": 183212611,
+          "files": 17185,
+          "dirs": 1396,
+          "directBytes": 172032,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11238,
+          "path": "$HOME/Develop/app/CodeLeveler-bot-system-r0",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 227684352,
+          "logicalBytes": 217324515,
+          "files": 4740,
+          "dirs": 563,
+          "directBytes": 528384,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11229,
+          "path": "$HOME/Develop/app/CodeLeveler-mindspace-ui-v1-2-design",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 220635136,
+          "logicalBytes": 210599601,
+          "files": 4599,
+          "dirs": 527,
+          "directBytes": 528384,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11565,
+          "path": "$HOME/soft-works/node_modules/app-builder-bin",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 216866816,
+          "logicalBytes": 216846001,
+          "files": 16,
+          "dirs": 12,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 521060,
+          "path": "$HOME/.workbuddy/binaries/node/versions/22.22.2-6/lib/node_modules/@tencent/slidep",
+          "depth": 11,
+          "category": "node",
+          "allocatedBytes": 215494656,
+          "logicalBytes": 179256012,
+          "files": 12380,
+          "dirs": 909,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 504292,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit/web/admin",
+          "depth": 11,
+          "category": "node",
+          "allocatedBytes": 215429120,
+          "logicalBytes": 187604611,
+          "files": 10457,
+          "dirs": 761,
+          "directBytes": 143360,
+          "ecosystem": "node"
+        },
+        {
+          "id": 77956,
+          "path": "$HOME/Develop/app/MeshVia/apps/client",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 215015424,
+          "logicalBytes": 197883690,
+          "files": 5759,
+          "dirs": 883,
+          "directBytes": 110592,
+          "ecosystem": "node"
+        },
+        {
+          "id": 31821,
+          "path": "$HOME/Develop/app/other/grok-build",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 210833408,
+          "logicalBytes": 200265989,
+          "files": 4529,
+          "dirs": 631,
+          "directBytes": 1204224,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 355489,
+          "path": "$HOME/.nvm/versions/node/v24.13.0/lib/node_modules/oh-my-claude-sisyphus",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 204070912,
+          "logicalBytes": 182068435,
+          "files": 7946,
+          "dirs": 922,
+          "directBytes": 258048,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11230,
+          "path": "$HOME/Develop/app/DevSpace",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 200417280,
+          "logicalBytes": 197956708,
+          "files": 890,
+          "dirs": 333,
+          "directBytes": 45056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11295,
+          "path": "$HOME/.cursor/extensions/redhat.java-1.54.0-darwin-arm64",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 184987648,
+          "logicalBytes": 183799956,
+          "files": 572,
+          "dirs": 116,
+          "directBytes": 397312,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11157,
+          "path": "$HOME/.trae/extensions/redhat.java-1.53.0-darwin-arm64",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 184856576,
+          "logicalBytes": 183660538,
+          "files": 572,
+          "dirs": 116,
+          "directBytes": 393216,
+          "ecosystem": "node"
+        },
+        {
+          "id": 31920,
+          "path": "$HOME/Develop/app/ios/hihat",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 180236288,
+          "logicalBytes": 179047948,
+          "files": 444,
+          "dirs": 48,
+          "directBytes": 4694016,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11290,
+          "path": "$HOME/.cursor/extensions/vadimcn.vscode-lldb-1.11.5",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 175812608,
+          "logicalBytes": 173549953,
+          "files": 994,
+          "dirs": 108,
+          "directBytes": 221184,
+          "ecosystem": "node"
+        },
+        {
+          "id": 437336,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/next",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 161619968,
+          "logicalBytes": 141220235,
+          "files": 7333,
+          "dirs": 637,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 76618,
+          "path": "$HOME/.local/share/cursor-agent/versions/2026.01.23-916f423",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 161525760,
+          "logicalBytes": 160821169,
+          "files": 349,
+          "dirs": 0,
+          "directBytes": 161525760,
+          "ecosystem": "node"
+        },
+        {
+          "id": 437508,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/next",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 161280000,
+          "logicalBytes": 141023718,
+          "files": 7278,
+          "dirs": 634,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 343246,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/next",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 160350208,
+          "logicalBytes": 139960293,
+          "files": 7325,
+          "dirs": 635,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 493,
+          "path": "/usr/local/go/src",
+          "depth": 4,
+          "category": "go",
+          "allocatedBytes": 157974528,
+          "logicalBytes": 127562029,
+          "files": 11478,
+          "dirs": 1323,
+          "directBytes": 94208,
+          "ecosystem": "go"
+        },
+        {
+          "id": 446209,
+          "path": "$HOME/.nvm/versions/node/v24.13.0/lib/node_modules/@earendil-works/pi-coding-agent",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 156635136,
+          "logicalBytes": 112260158,
+          "files": 15134,
+          "dirs": 1445,
+          "directBytes": 663552,
+          "ecosystem": "node"
+        },
+        {
+          "id": 417007,
+          "path": "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/libreoffice-kit-darwin-arm64",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 154849280,
+          "logicalBytes": 153161133,
+          "files": 737,
+          "dirs": 97,
+          "directBytes": 126976,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11166,
+          "path": "$HOME/.trae/extensions/vadimcn.vscode-lldb-1.12.1",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 145997824,
+          "logicalBytes": 143736072,
+          "files": 994,
+          "dirs": 109,
+          "directBytes": 266240,
+          "ecosystem": "node"
+        },
+        {
+          "id": 131670,
+          "path": "/Applications/Visual Studio Code.app/Contents/Resources/app/extensions/copilot",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 137682944,
+          "logicalBytes": 137465296,
+          "files": 103,
+          "dirs": 39,
+          "directBytes": 8318976,
+          "ecosystem": "node"
+        },
+        {
+          "id": 76619,
+          "path": "$HOME/.local/share/cursor-agent/versions/2025.08.08-562252e",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 132636672,
+          "logicalBytes": 132627750,
+          "files": 6,
+          "dirs": 1,
+          "directBytes": 130732032,
+          "ecosystem": "node"
+        },
+        {
+          "id": 441620,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/@next/swc-darwin-arm64",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 506139,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/@next/swc-darwin-arm64",
+          "depth": 11,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 506469,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/@next/swc-darwin-arm64",
+          "depth": 11,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 396118,
+          "path": "$HOME/Library/Application Support/Zed/languages/eslint/vscode-eslint-3.0.24/vscode-eslint",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 125911040,
+          "logicalBytes": 99701463,
+          "files": 9497,
+          "dirs": 1203,
+          "directBytes": 430080,
+          "ecosystem": "node"
+        },
+        {
+          "id": 235506,
+          "path": "$HOME/Library/Application Support/Zed/external_agents/claude-code-acp/0.16.2",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 123260928,
+          "logicalBytes": 112591278,
+          "files": 3786,
+          "dirs": 594,
+          "directBytes": 57344,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11235,
+          "path": "$HOME/Develop/app/clv-final",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 120549376,
+          "logicalBytes": 116287049,
+          "files": 1903,
+          "dirs": 354,
+          "directBytes": 385024,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 85642,
+          "path": "$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-0.61.3",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 115970048,
+          "logicalBytes": 114341351,
+          "files": 722,
+          "dirs": 701,
+          "directBytes": 102400,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 85330,
+          "path": "$HOME/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/windows-0.62.2",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 115773440,
+          "logicalBytes": 114212926,
+          "files": 702,
+          "dirs": 681,
+          "directBytes": 102400,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 15931,
+          "path": "$HOME/.vscode/extensions/ms-python.vscode-pylance-2026.2.1",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 114634752,
+          "logicalBytes": 92636807,
+          "files": 7633,
+          "dirs": 1213,
+          "directBytes": 6766592,
+          "ecosystem": "node"
+        },
+        {
+          "id": 436224,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe/node_modules/.vite/deps-root-owned-backup",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 110211072,
+          "logicalBytes": 108307268,
+          "files": 784,
+          "dirs": 0,
+          "directBytes": 110211072,
+          "ecosystem": "node"
+        },
+        {
+          "id": 436225,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe/node_modules/.vite/deps",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 108863488,
+          "logicalBytes": 107026033,
+          "files": 762,
+          "dirs": 0,
+          "directBytes": 108863488,
+          "ecosystem": "node"
+        },
+        {
+          "id": 40024,
+          "path": "$HOME/Library/Application Support/Zed/prettier",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 106995712,
+          "logicalBytes": 104763580,
+          "files": 843,
+          "dirs": 87,
+          "directBytes": 24576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 552263,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/scripts/cleanup-engine-audit/bench-muxlayer",
+          "depth": 12,
+          "category": "rust",
+          "allocatedBytes": 106758144,
+          "logicalBytes": 105733245,
+          "files": 324,
+          "dirs": 81,
+          "directBytes": 12288,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 125575,
+          "path": "/Library/sangfor/SDP/aTrust.app/Contents/Resources/app",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 106016768,
+          "logicalBytes": 91311300,
+          "files": 5201,
+          "dirs": 349,
+          "directBytes": 172032,
+          "ecosystem": "node"
+        },
+        {
+          "id": 446222,
+          "path": "$HOME/.nvm/versions/node/v24.13.0/lib/node_modules/@google/gemini-cli",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 105345024,
+          "logicalBytes": 103137169,
+          "files": 829,
+          "dirs": 101,
+          "directBytes": 32768,
+          "ecosystem": "node"
+        },
+        {
+          "id": 26534,
+          "path": "/Applications/CodeLeveler.app/Contents/Resources/app",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 98291712,
+          "logicalBytes": 90531646,
+          "files": 2930,
+          "dirs": 197,
+          "directBytes": 16384,
+          "ecosystem": "node"
+        },
+        {
+          "id": 593643,
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/tmp.16KXvkjhv9/local/CodeLeveler-darwin-arm64/CodeLeveler.app/Contents/Resources/app",
+          "depth": 13,
+          "category": "node",
+          "allocatedBytes": 98279424,
+          "logicalBytes": 90501861,
+          "files": 2929,
+          "dirs": 197,
+          "directBytes": 16384,
+          "ecosystem": "node"
+        },
+        {
+          "id": 273012,
+          "path": "/private/tmp/desktop6774.qM2oUZ/previous.app/Contents/Resources/app",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 98254848,
+          "logicalBytes": 90501861,
+          "files": 2929,
+          "dirs": 197,
+          "directBytes": 16384,
+          "ecosystem": "node"
+        },
+        {
+          "id": 92659,
+          "path": "$HOME/Library/Application Support/Zed/languages/json-language-server",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 95764480,
+          "logicalBytes": 79251940,
+          "files": 4803,
+          "dirs": 381,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 92665,
+          "path": "$HOME/Library/Application Support/Zed/languages/vscode-css-language-server",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 95719424,
+          "logicalBytes": 79246705,
+          "files": 4789,
+          "dirs": 383,
+          "directBytes": 20480,
+          "ecosystem": "node"
+        },
+        {
+          "id": 41649,
+          "path": "$HOME/.codex/worktrees/p1d-43820b4/MeshVia",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 94146560,
+          "logicalBytes": 84496361,
+          "files": 3585,
+          "dirs": 646,
+          "directBytes": 135168,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 76977,
+          "path": "$HOME/Develop/app/go/src/MaFlexi",
+          "depth": 7,
+          "category": "go",
+          "allocatedBytes": 93089792,
+          "logicalBytes": 90862313,
+          "files": 806,
+          "dirs": 264,
+          "directBytes": 54726656,
+          "ecosystem": "go"
+        },
+        {
+          "id": 277088,
+          "path": "/Applications/Visual Studio Code.app/Contents/Resources/app/node_modules/@github/copilot",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 92286976,
+          "logicalBytes": 92133226,
+          "files": 69,
+          "dirs": 16,
+          "directBytes": 36126720,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11170,
+          "path": "$HOME/.trae/extensions/vmware.vscode-spring-boot-2.1.1-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 91664384,
+          "logicalBytes": 91195683,
+          "files": 208,
+          "dirs": 8,
+          "directBytes": 208896,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11315,
+          "path": "$HOME/.cursor/extensions/vmware.vscode-spring-boot-2.1.1-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 91664384,
+          "logicalBytes": 91195683,
+          "files": 208,
+          "dirs": 8,
+          "directBytes": 208896,
+          "ecosystem": "node"
+        },
+        {
+          "id": 577083,
+          "path": "$HOME/Library/Application Support/Codex/artifact-sessions/runtime-generations/generation-drnVl0/runtime/node_modules/@oai/artifact-tool",
+          "depth": 12,
+          "category": "node",
+          "allocatedBytes": 91615232,
+          "logicalBytes": 90803265,
+          "files": 328,
+          "dirs": 40,
+          "directBytes": 311296,
+          "ecosystem": "node"
+        },
+        {
+          "id": 459415,
+          "path": "$HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/@oai/artifact-tool",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 91611136,
+          "logicalBytes": 90803265,
+          "files": 328,
+          "dirs": 40,
+          "directBytes": 311296,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11287,
+          "path": "$HOME/.cursor/extensions/vmware.vscode-spring-boot-2.1.2-universal",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 91607040,
+          "logicalBytes": 91141040,
+          "files": 208,
+          "dirs": 8,
+          "directBytes": 208896,
+          "ecosystem": "node"
+        },
+        {
+          "id": 235470,
+          "path": "$HOME/Library/Application Support/Zed/prettier/node_modules/node-sql-parser",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 91254784,
+          "logicalBytes": 90918083,
+          "files": 133,
+          "dirs": 4,
+          "directBytes": 20393984,
+          "ecosystem": "node"
+        },
+        {
+          "id": 15884,
+          "path": "$HOME/.vscode/extensions/ms-python.vscode-pylance-2025.10.2",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 90796032,
+          "logicalBytes": 69459798,
+          "files": 7362,
+          "dirs": 1142,
+          "directBytes": 2322432,
+          "ecosystem": "node"
+        }
+      ],
+      "projectCount": 19793,
+      "projectEcosystems": {
+        "android": 118,
+        "docker": 197,
+        "go": 474,
+        "java": 211,
+        "node": 16160,
+        "python": 153,
+        "rust": 2425,
+        "swift": 55
+      }
+    },
+    "limitations": [
+      "Index-only report: cleanup eligibility/protection and duplicate content groups are not computed here (see module results / global candidate view).",
+      "Deep directory and project rankings include parent/child overlap; unclassifiedExclusive is mutually exclusive.",
+      "Direct allocation partition uses naive per-entry allocation (hardlinks/clones may be counted at each path); authoritative deduplicated accounting is in accounting."
+    ],
+    "referenceReconciliation": {
+      "referenceRoot": "/",
+      "referenceEntries": 4375271,
+      "indexEntries": 4374244,
+      "samePathSameObject": 4374048,
+      "referenceOnly": 1180,
+      "referenceOnlySamples": [
+        "/System/Library/AssetsV2/analytics/com.apple.mobileassetd.CacheDelete.Attempt_32FD8800-BEDF-4B92-957D-DC3C13BE45DB.MADAnalytics",
+        "$HOME/.agentgate/agent-service/agent-service.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-12260.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-1278.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-12812.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-14545.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-14593.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-15244.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-15863.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-16561.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-19561.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-21194.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-21407.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-22329.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-23388.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-2365.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-24101.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-24871.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-25315.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-27536.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-28164.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-2971.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-29812.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-31855.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-34950.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-38539.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-38671.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-38944.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-39157.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-39672.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-40150.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-4050.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-41162.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-41195.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-41596.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-43312.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-45561.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-45989.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-46397.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-47935.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-4868.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-49736.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-50471.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-51482.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-51783.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-56089.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-57740.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-60300.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-60655.sock",
+        "$HOME/.atomcode/run/atomcode-askpass-6080.sock"
+      ],
+      "muxlayerOnly": 153,
+      "muxlayerOnlySamples": [
+        "/Library/Caches/com.apple.amsengagementd.classicdatavault",
+        "/Library/Caches/com.apple.aned",
+        "/Library/Caches/com.apple.aneuserd",
+        "/System/Volumes/BaseSystem",
+        "/System/Volumes/Data",
+        "/System/Volumes/Data/.DocumentRevisions-V100",
+        "/System/Volumes/Data/.PreviousSystemInformation",
+        "/System/Volumes/Data/.PreviousSystemInformation/PreviousSystemFiles.plist",
+        "/System/Volumes/Data/.PreviousSystemInformation/PreviousSystemLogs.cpgz",
+        "/System/Volumes/Data/.PreviousSystemInformation/PreviousTemplateVersion.plist",
+        "/System/Volumes/Data/.Spotlight-V100",
+        "/System/Volumes/Data/.TemporaryItems",
+        "/System/Volumes/Data/.com.apple.templatemigration.boot-install",
+        "/System/Volumes/Data/.com.apple.templatemigration.boot-install/7D80A4F1-D740-431F-89EA-BBF2F02079D1",
+        "/System/Volumes/Data/.com.apple.templatemigration.boot-install/7D80A4F1-D740-431F-89EA-BBF2F02079D1/RosettaUpdateAuto.pkg",
+        "/System/Volumes/Data/.fseventsd",
+        "/System/Volumes/Data/Applications",
+        "/System/Volumes/Data/Applications/.DS_Store",
+        "/System/Volumes/Data/Applications/.localized",
+        "/System/Volumes/Data/Applications/Safari.app",
+        "/System/Volumes/Data/Applications/aTrust.app",
+        "/System/Volumes/Data/Applications/豆包浏览器.app",
+        "/System/Volumes/Data/Library",
+        "/System/Volumes/Data/Library/.localized",
+        "/System/Volumes/Data/MobileSoftwareUpdate",
+        "/System/Volumes/Data/MobileSoftwareUpdate/restore.log",
+        "/System/Volumes/Data/System",
+        "/System/Volumes/Data/System/Library",
+        "/System/Volumes/Data/System/Library/Assets",
+        "/System/Volumes/Data/System/Library/AssetsV2",
+        "/System/Volumes/Data/System/Library/AssetsV2/.MAAMigrated.plist",
+        "/System/Volumes/Data/System/Library/AssetsV2/.MARepoRepair",
+        "/System/Volumes/Data/System/Library/AssetsV2/EarlyBootTaskInfo.plist",
+        "/System/Volumes/Data/System/Library/Caches",
+        "/System/Volumes/Data/System/Library/Caches/C2844BD6-A2F9-4A9A-A754-E52F32EA2AD9.plist",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.Components2.SystemCache.Components",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.IntlDataCache.le",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.IntlDataCache.le.kbdx",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.SystemMigrationUserSizeCache",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.apfsd.stats.plist",
+        "/System/Volumes/Data/System/Library/Caches/com.apple.factorydata",
+        "/System/Volumes/Data/System/Library/CoreServices",
+        "/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle",
+        "/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents",
+        "/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library",
+        "/System/Volumes/Data/System/Library/CoreServices/CoreTypes.bundle/Contents/Library/_.bundle",
+        "/System/Volumes/Data/System/Library/PreinstalledAssets",
+        "/System/Volumes/Data/System/Library/PreinstalledAssetsV2",
+        "/System/Volumes/Data/System/Library/Speech",
+        "/System/Volumes/Data/Users"
+      ],
+      "samePathDifferentIdentityOrKind": 43,
+      "samePathDifferentIdentitySamples": [
+        {
+          "path": "/private/var/db/locationd/clients.plist",
+          "referenceIno": 457917609,
+          "indexIdLo": 457914426
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/executor-plugins/codex-app-tools/.mcp.json",
+          "referenceIno": 457932251,
+          "indexIdLo": 457916937
+        },
+        {
+          "path": "$HOME/.claude/agentgate-cc-notify.json",
+          "referenceIno": 457921164,
+          "indexIdLo": 457917174
+        },
+        {
+          "path": "$HOME/Library/Application Support/Citro Labs/ego lite/Default/Preferences",
+          "referenceIno": 457919933,
+          "indexIdLo": 457916520
+        },
+        {
+          "path": "$HOME/Library/Caches/Doubao/Default/Cache/Cache_Data/index-dir/the-real-index",
+          "referenceIno": 457920418,
+          "indexIdLo": 457453853
+        },
+        {
+          "path": "$HOME/Library/Caches/statsig-cache/client-br04gwIKFntB05BUONtNnF3NhWQsvmSI8R97Pigr7A5/failed-log-requests",
+          "referenceIno": 457919914,
+          "indexIdLo": 457916338
+        },
+        {
+          "path": "$HOME/Library/Group Containers/88L2Q4487U.WeComAgent/wecomagent-shared.json",
+          "referenceIno": 457918972,
+          "indexIdLo": 456756185
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-2-recurring/leveler/state/schedules.db-wal",
+          "referenceIno": 457920623,
+          "indexIdLo": 457917094
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/sdk_storage/log/ttnet/node_race_results",
+          "referenceIno": 457921490,
+          "indexIdLo": 457916931
+        },
+        {
+          "path": "$HOME/Library/Application Support/cmux/session-com.cmuxterm.app.json",
+          "referenceIno": 457921636,
+          "indexIdLo": 457917123
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/setting.json",
+          "referenceIno": 457918973,
+          "indexIdLo": 457914288
+        },
+        {
+          "path": "$HOME/Library/Application Support/efanapp/CoreData/.efan.dat",
+          "referenceIno": 457921710,
+          "indexIdLo": 457916873
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/executor-plugins/codex-app-tools/scripts/launch_codex_app_tools_mcp.cmd",
+          "referenceIno": 457932252,
+          "indexIdLo": 457916938
+        },
+        {
+          "path": "$HOME/.cmuxterm/claude-hook-sessions.json",
+          "referenceIno": 457921170,
+          "indexIdLo": 457917179
+        },
+        {
+          "path": "$HOME/Library/Preferences/com.apple.dataaccess.babysitter.plist",
+          "referenceIno": 457918130,
+          "indexIdLo": 457916397
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/scripts/cleanup-engine-audit/__pycache__/a3_coverage_report.cpython-314.pyc",
+          "referenceIno": 457920749,
+          "indexIdLo": 457916240
+        },
+        {
+          "path": "/Library/Preferences/com.apple.apsd.plist",
+          "referenceIno": 457917270,
+          "indexIdLo": 457806135
+        },
+        {
+          "path": "$HOME/Library/Group Containers/88L2Q4487U.WeComAgent/AgentVersions/wecomagent-versions.json",
+          "referenceIno": 457919020,
+          "indexIdLo": 456756188
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/ahanet/node_race_results",
+          "referenceIno": 457921479,
+          "indexIdLo": 457916930
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/executor-plugins/codex-app-tools/server.mjs",
+          "referenceIno": 457932254,
+          "indexIdLo": 457916940
+        },
+        {
+          "path": "$HOME/Library/Group Containers/group.com.baidu.BaiduNetdisk-Mac/Library/Preferences/group.com.baidu.BaiduNetdisk-Mac.plist",
+          "referenceIno": 457932413,
+          "indexIdLo": 457917172
+        },
+        {
+          "path": "$HOME/Library/Preferences/com.apple.spotlightknowledge.plist",
+          "referenceIno": 457917271,
+          "indexIdLo": 457426660
+        },
+        {
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/xcrun_db",
+          "referenceIno": 457921129,
+          "indexIdLo": 457914417
+        },
+        {
+          "path": "$HOME/.claude.json",
+          "referenceIno": 457918749,
+          "indexIdLo": 457813964
+        },
+        {
+          "path": "$HOME/Library/Preferences/com.apple.icloud.searchpartyuseragent.plist",
+          "referenceIno": 457917871,
+          "indexIdLo": 457811907
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/executor-plugins/codex-app-tools/scripts/launch_codex_app_tools_mcp",
+          "referenceIno": 457932253,
+          "indexIdLo": 457916939
+        },
+        {
+          "path": "/private/var/db/DuetActivityScheduler/activityDayDurations.data",
+          "referenceIno": 457917251,
+          "indexIdLo": 457916184
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Data/1688853744331893/MacConfig/com.tencent.NewMacRTX.plist",
+          "referenceIno": 457919023,
+          "indexIdLo": 457914281
+        },
+        {
+          "path": "$HOME/Library/Application Support/efanapp/CoreData/.7e5bda96-2fee-490e-a773-21dbcca3ff06",
+          "referenceIno": 457917589,
+          "indexIdLo": 457915896
+        },
+        {
+          "path": "$HOME/Library/Group Containers/88L2Q4487U.WeComAgent/Profiles/D4C56325B28DFAB771EDBE498645B40B/wecom-agent/safe-site/sitecustomize.pyc",
+          "referenceIno": 457919634,
+          "indexIdLo": 456756803
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/refs/heads/cleanup-engine-r9",
+          "referenceIno": 457920769,
+          "indexIdLo": 457916260
+        },
+        {
+          "path": "/private/tmp/meshvia-https-final/chrome-direct/Local State",
+          "referenceIno": 457921345,
+          "indexIdLo": 457798075
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Preferences/com.tencent.WeWorkMac.plist",
+          "referenceIno": 457932313,
+          "indexIdLo": 457917188
+        },
+        {
+          "path": "$HOME/.wecom-dayuan/1688853744331893/default/config.json",
+          "referenceIno": 457919635,
+          "indexIdLo": 456756804
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/index",
+          "referenceIno": 457920755,
+          "indexIdLo": 457916264
+        },
+        {
+          "path": "$R9_ISOLATED_ROOT/db/real-internal.sqlite-shm",
+          "referenceIno": 457917516,
+          "indexIdLo": 457917186
+        },
+        {
+          "path": "$HOME/.wecom-dayuan/1688853744331893/configs/agent_resources/.resource-pool-meta.json",
+          "referenceIno": 457918952,
+          "indexIdLo": 457154658
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Network/httpdns.conf",
+          "referenceIno": 457918377,
+          "indexIdLo": 457915367
+        },
+        {
+          "path": "$HOME/Library/Application Support/efanapp/CoreData/.f83b0cc1-07f9-45ac-b516-2f0350992a0f",
+          "referenceIno": 457921501,
+          "indexIdLo": 457917114
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/Profiles/D4C56325B28DFAB771EDBE498645B40B/io_data.json",
+          "referenceIno": 457919018,
+          "indexIdLo": 457914291
+        },
+        {
+          "path": "$R9_ISOLATED_ROOT/db/real-internal.sqlite-wal",
+          "referenceIno": 457917515,
+          "indexIdLo": 457917185
+        },
+        {
+          "path": "$HOME/Library/Preferences/com.apple.xpc.activity2.plist",
+          "referenceIno": 457920243,
+          "indexIdLo": 457916603
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/executor-plugins/codex-app-tools/.codex-plugin/plugin.json",
+          "referenceIno": 457932255,
+          "indexIdLo": 457916941
+        }
+      ],
+      "sameIdentityDifferentSize": 106,
+      "sameIdentityDifferentSizeSamples": [
+        {
+          "path": "/private/tmp/lvl-show-41187-7-new-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "$HOME/Library/Caches/com.apple.CloudTelemetry/XPCService/com.apple.cloudd/throttles/cloudtelemetry-config.plist",
+          "referenceSize": 347,
+          "indexSize": 346
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/sdk_storage/log/xlog/larksdk-0-2027-1-2.alaudalog",
+          "referenceSize": 1554367,
+          "indexSize": 1514799
+        },
+        {
+          "path": "/private/var/log/system.log",
+          "referenceSize": 7957,
+          "indexSize": 7833
+        },
+        {
+          "path": "/private/tmp/lvl-sched-44556-2-full-access/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273136,
+          "indexSize": 2271006
+        },
+        {
+          "path": "$HOME/.cmuxterm/events.jsonl",
+          "referenceSize": 3839635,
+          "indexSize": 3795472
+        },
+        {
+          "path": "/private/var/db/systemstats/66225668-5B53-47D4-8EB1-0A4C8F31FC31.coalitions_memory.XXXXXX.stats",
+          "referenceSize": 40968,
+          "indexSize": 30310
+        },
+        {
+          "path": "/Users/Shared/UURemote/501/com.netease.uuremote.server/Logs/Streamer/streamer_log_controlled_20261231_064844_46453.slog",
+          "referenceSize": 2635156,
+          "indexSize": 2632822
+        },
+        {
+          "path": "$HOME/Library/Application Support/Codex/Default/Local Storage/leveldb/022883.log",
+          "referenceSize": 23353,
+          "indexSize": 21230
+        },
+        {
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/lvl-state-41381-8-schedule/leveler/state/schedules.db",
+          "referenceSize": 2088960,
+          "indexSize": 2084864
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/logs/refs/heads/cleanup-engine-r9",
+          "referenceSize": 9008,
+          "indexSize": 8572
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/sdk_storage/log/xlog/ttnet-0-2027-1-2.alaudalog",
+          "referenceSize": 324725,
+          "indexSize": 315874
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Log/H5Mail/default/WeMail_Plugin_20270102_00-00-08_525(5.0.16.4066)_encode.log",
+          "referenceSize": 2139370,
+          "indexSize": 2117168
+        },
+        {
+          "path": "$HOME/Library/Caches/com.apple.cache_delete/CacheDeleteDaemonRecentInfo_v2",
+          "referenceSize": 11858,
+          "indexSize": 12215
+        },
+        {
+          "path": "/private/tmp/lvl-show-41187-2-updated-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Documents/cefcache/wew_1688853744331893/WebStorage/QuotaManager-journal",
+          "referenceSize": 8720,
+          "indexSize": 12824
+        },
+        {
+          "path": "/private/var/folders/g0/y83xmxsj4dg0h7m0srkrcwfh0000gn/T/lvl-state-76774-8-schedule/leveler/state/schedules.db",
+          "referenceSize": 2068480,
+          "indexSize": 2064384
+        },
+        {
+          "path": "$HOME/Library/Containers/com.apple.Safari/Data/Library/WebKit/WebsiteData/ResourceLoadStatistics/observations.db-wal",
+          "referenceSize": 3419632,
+          "indexSize": 3415512
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/sdk_storage/log/netmain-0-2027-1-2.alaudalog",
+          "referenceSize": 10851942,
+          "indexSize": 10232524
+        },
+        {
+          "path": "/private/tmp/lvl-show-41187-5-cancelled-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/tmp/lvl-sched-41955-1-conflict/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/var/db/powerlog/Library/PerfPowerTelemetry/BackgroundProcessing/CurrentBackgroundProcessingDB.BGSQL-wal",
+          "referenceSize": 3436112,
+          "indexSize": 2851072
+        },
+        {
+          "path": "$HOME/.leveler/state/projects/-Users-<user>-Develop-app-go-src-atomgit-recon-pay-7e6e52a416d5e46a/daemon-trace.log",
+          "referenceSize": 867053,
+          "indexSize": 846971
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-2-recurring/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273136,
+          "indexSize": 2271006
+        },
+        {
+          "path": "/private/tmp/lvl-sched-44556-5-once-update/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273349,
+          "indexSize": 2271219
+        },
+        {
+          "path": "/private/var/db/diagnostics/Persist/0000000000002673.tracev3",
+          "referenceSize": 10441008,
+          "indexSize": 5561288
+        },
+        {
+          "path": "/private/tmp/lvl-sched-44556-1-conflict/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/var/log/asl/2027.01.02.G80.asl",
+          "referenceSize": 27999,
+          "indexSize": 27487
+        },
+        {
+          "path": "/private/var/db/diagnostics/logdata.statistics.0.jsonl",
+          "referenceSize": 5097003,
+          "indexSize": 5091847
+        },
+        {
+          "path": "/private/var/log/wifi.log",
+          "referenceSize": 626441,
+          "indexSize": 619457
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/COMMIT_EDITMSG",
+          "referenceSize": 74,
+          "indexSize": 67
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-5-completed-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/var/log/install.log",
+          "referenceSize": 8426275,
+          "indexSize": 8425975
+        },
+        {
+          "path": "$HOME/Library/Logs/warp.log",
+          "referenceSize": 23677990,
+          "indexSize": 23663223
+        },
+        {
+          "path": "/private/tmp/lvl-show-41187-8-recurring/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/tmp/lvl-sched-41955-3-full-access/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "/private/tmp/lvl-show-41187-4-completed-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273136,
+          "indexSize": 2271006
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/Default/Local Storage/leveldb/002359.log",
+          "referenceSize": 29375,
+          "indexSize": 28127
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/logs/HEAD",
+          "referenceSize": 40367,
+          "indexSize": 39931
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-7-updated-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273136,
+          "indexSize": 2271006
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-8-cancelled-once/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2273349,
+          "indexSize": 2271219
+        },
+        {
+          "path": "$HOME/Library/IdentityServices/ids-firewall-identityservicesd.db-wal",
+          "referenceSize": 0,
+          "indexSize": 4152
+        },
+        {
+          "path": "$HOME/Library/Application Support/Doubao/sdk_storage/log/saman_2027.0102.0.log",
+          "referenceSize": 45707757,
+          "indexSize": 44331866
+        },
+        {
+          "path": "$HOME/Library/Application Support/cmux/agent-journal-com.cmuxterm.app.sqlite3-wal",
+          "referenceSize": 374952,
+          "indexSize": 4062352
+        },
+        {
+          "path": "$HOME/Library/Group Containers/88L2Q4487U.WeComAgent/Profiles/D4C56325B28DFAB771EDBE498645B40B/wecom-agent/mcp-search/index-postings-v1.db-wal",
+          "referenceSize": 24752,
+          "indexSize": 12392
+        },
+        {
+          "path": "/private/var/db/powerlog/Library/BatteryLife/CurrentPowerlog.PLSQL-wal",
+          "referenceSize": 650992,
+          "indexSize": 350232
+        },
+        {
+          "path": "$HOME/Library/Containers/com.tencent.WeWorkMac/Data/Library/Application Support/WXWork/Log/H5Mail/wedoc/WeMail_Plugin_20270102_16-02-02_267(5.0.16.4066)_encode.log",
+          "referenceSize": 3686408,
+          "indexSize": 2074591
+        },
+        {
+          "path": "/private/tmp/lvl-show-44456-3-rescheduled/leveler/logs/schedule/dispatch.log",
+          "referenceSize": 2272923,
+          "indexSize": 2270793
+        },
+        {
+          "path": "$R9_ISOLATED_ROOT/raw/index-real-internal.json",
+          "referenceSize": 907,
+          "indexSize": 0
+        },
+        {
+          "path": "$HOME/Library/Group Containers/88L2Q4487U.WeComAgent/Profiles/D4C56325B28DFAB771EDBE498645B40B/wecom-agent/log/agent.2027-01-02-16.log",
+          "referenceSize": 144572,
+          "indexSize": 59789
+        }
+      ],
+      "permissionDenied": 288,
+      "otherVolumeSkipped": 1,
+      "otherVolumeSkippedSamples": [
+        "/dev"
+      ],
+      "systemVolumesFirmlinkSkipped": [
+        "/System/Volumes"
+      ],
+      "referenceWalkPermissionErrors": 50,
+      "referenceWalkErrorSamples": [
+        "/usr/sbin/authserver",
+        "/Library/Application Support/Apple/Screen Sharing/Keys",
+        "/Library/Application Support/Apple/ParentalControls/Users",
+        "/Library/Application Support/Apple/AssetCache/Data",
+        "/Library/Application Support/Apple/Remote Desktop/Task Server",
+        "/Library/Application Support/Apple/Remote Desktop/Client",
+        "/Library/Application Support/ApplePushService",
+        "/Library/Application Support/clash-verge-service",
+        "/Library/Application Support/MeshVia",
+        "/Library/OSAnalytics/Preferences/Library"
+      ],
+      "changedDuringScan": "not_measured(reference walk runs after index build)",
+      "unexplained": 1482
+    },
+    "elapsedMs": 132142
+  },
+  "evidence": [
+    "coverage-internal.json"
+  ],
+  "limitations": [
+    "reference walk runs after index build; residual diff includes transient sockets/log/cache writes; not all differences proven zero-churn"
+  ]
+}

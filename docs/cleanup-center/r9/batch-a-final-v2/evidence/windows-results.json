@@ -1,0 +1,35 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "windows_cross_compile_and_native_status",
+  "command": "cargo check --target x86_64-pc-windows-msvc --offline (cleanup/index/tauri)",
+  "exit_code": 0,
+  "result": "partial",
+  "metrics": {
+    "WINDOWS_CLEANUP_BUILD": "PASS (cargo check msvc exit 0)",
+    "WINDOWS_INDEX_BUILD": "FAIL/BLOCKED (libsqlite3-sys cc: stdlib.h not found; no MSVC SDK)",
+    "WINDOWS_TAURI_BUILD": "BLOCKED (offline missing vswhom v0.1.0 + no MSVC SDK)",
+    "WINDOWS_NATIVE_RUNTIME": "BLOCKED (no Windows VM/MSVC)",
+    "logs": {
+      "cleanup_msvc": "king muxlayer-cleanup v0.1.0 ($HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/crates/muxlayer-cleanup)\nwarning: fields `fs_type` and `flags` are never read\n  --> crates/muxlayer-cleanup/src/disk.rs:96:9\n   |\n93 | pub(crate) struct MountRow {\n   |                   -------- fields in this struct\n...\n96 |     pub fs_type: String,\n   |         ^^^^^^^\n97 |     pub flags: String,\n   |         ^^^^^\n   |\n   = note: `MountRow` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis\n   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default\n\nwarning: function `is_network_fs` is never used\n   --> crates/muxlayer-cleanup/src/disk.rs:170:4\n    |\n170 | fn is_network_fs(fs_type: &str) -> bool {\n    |    ^^^^^^^^^^^^^\n\nwarning: field `disable_dataless` is never read\n   --> crates/muxlayer-cleanup/src/inventory.rs:289:5\n    |\n283 | struct Hooks<'a, F: ?Sized, C: ?Sized> {\n    |        ----- field in this struct\n...\n289 |     disable_dataless: bool,\n    |     ^^^^^^^^^^^^^^^^\n\nwarning: `muxlayer-cleanup` (lib) generated 3 warnings\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.58s\n",
+      "index_msvc": "app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/include/mm_malloc.h:13:10: fatal error: 'stdlib.h' file not found\n  cargo:warning=   13 | #include <stdlib.h>\n  cargo:warning=      |          ^~~~~~~~~~\n  cargo:warning=1 error generated.\n\n  --- stderr\n\n\n  error occurred in cc-rs: command did not execute successfully (status code exit status: 1): \"cc\" \"-O0\" \"-ffunction-sections\" \"-fdata-sections\" \"-g\" \"-fno-omit-frame-pointer\" \"-mno-omit-leaf-frame-pointer\" \"-m64\" \"--target=x86_64-pc-windows-msvc\" \"-w\" \"-DSQLITE_CORE\" \"-DSQLITE_DEFAULT_FOREIGN_KEYS=1\" \"-DSQLITE_ENABLE_API_ARMOR\" \"-DSQLITE_ENABLE_COLUMN_METADATA\" \"-DSQLITE_ENABLE_DBSTAT_VTAB\" \"-DSQLITE_ENABLE_FTS3\" \"-DSQLITE_ENABLE_FTS3_PARENTHESIS\" \"-DSQLITE_ENABLE_FTS5\" \"-DSQLITE_ENABLE_JSON1\" \"-DSQLITE_ENABLE_LOAD_EXTENSION=1\" \"-DSQLITE_ENABLE_RTREE\" \"-DSQLITE_ENABLE_STAT4\" \"-DSQLITE_SOUNDEX\" \"-DSQLITE_THREADSAFE=1\" \"-DSQLITE_USE_URI\" \"-DHAVE_USLEEP=1\" \"-DHAVE_ISNAN\" \"-D_POSIX_THREAD_SAFE_FUNCTIONS\" \"-o\" \"$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/x86_64-pc-windows-msvc/debug/build/libsqlite3-sys-09d078fd237f430d/out/8017ddc1302f104c-sqlite3.o\" \"-c\" \"sqlite3/sqlite3.c\"\n\n\n",
+      "tauri_msvc": "error: failed to download `vswhom v0.1.0`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n"
+    }
+  },
+  "evidence": [
+    "windows-results.json"
+  ],
+  "limitations": [
+    "No Windows native environment; only cleanup cross-check passed"
+  ]
+}

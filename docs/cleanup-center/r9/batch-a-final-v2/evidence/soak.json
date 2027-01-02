@@ -1,0 +1,51 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "platform": "Darwin arm64",
+  "started_at": "2027-01-02T16:25:32+08:00",
+  "finished_at": "2027-01-02T16:55:36+08:00",
+  "command": "R9_SOAK_SECONDS=1800 cleanup_r9_a3_soak_test --ignored --exact thirty_minute_mixed_stability_soak --nocapture --test-threads=1",
+  "exit_code": 0,
+  "dataset": "30min_mixed_fixture_soak",
+  "fixture_version": "r9-a3-v2-final-1",
+  "result": "PASS",
+  "metrics": {
+    "burst_events": 10000,
+    "cancel_call_max_ms": 0,
+    "cancel_runs": 20,
+    "cancel_states": {
+      "cancelled": 20
+    },
+    "cancel_stop_max_ms": 7,
+    "children_max": 2,
+    "concurrent_sqlite_errors": 0,
+    "concurrent_sqlite_queries": 56193,
+    "config_changes": 20,
+    "elapsed_seconds": 1801,
+    "fd_max": 65,
+    "final_full_state": "completed",
+    "final_incremental_vs_full_object_parity": true,
+    "incremental_runs": 100,
+    "mixed_cycles": 2768,
+    "no_change_runs": 30,
+    "no_change_skipped": 29,
+    "rss_first_third_avg_kib": 33657,
+    "rss_kib_last": 38816,
+    "rss_kib_max": 48864,
+    "rss_kib_min": 25568,
+    "rss_last_third_avg_kib": 37576,
+    "rss_samples": 2798,
+    "scope_switches": 20,
+    "target_seconds": 1800,
+    "wal_max_bytes": 5467272,
+    "watchers": 2
+  },
+  "evidence": [
+    "soak.json"
+  ],
+  "limitations": [
+    "fixture-scale isolated TempDir only (300+ files, 10k burst); not real Desktop IPC/render; no-change skipped 29/30 because one cycle after config/change invalidation legitimately recomputed",
+    "RSS first/last third averages provided; no heap profile"
+  ]
+}

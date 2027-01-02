@@ -1,0 +1,49 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "desktop_environment_build_runtime",
+  "command": "tauri build --debug --bundles app --no-sign --ci isolated identifier; isolated HOME launch",
+  "exit_code": 0,
+  "result": "blocked",
+  "metrics": {
+    "session": "\"IOConsoleUsers\" = ({\"kCGSSessionOnConsoleKey\"=Yes,\"kSCSecuritySessionID\"=100002,\"kCGSSessionSystemSafeBoot\"=No,\"kCGSessionLoginDoneKey\"=Yes,\"kCGSSessionIDKey\"=257,\"kCGSSessionUserNameKey\"=\"<user>\",\"kCGSSessionGroupIDKey\"=20,\"CGSSessionUniqueSessionUUID\"=\"8313E1A6-EA14-4C7E-AFF9-D2AA97A31580\",\"CGSSessionScreenLockedTime\"=1798873878,\"kCGSessionLongUserNameKey\"=\"<user>\",\"CGSSessionScreenIsLocked\"=Yes,\"kCGSSessionAuditIDKey\"=100002,\"kCGSSessionSecureInputPID\"=173,\"kCGSSessionLoginwindowSafeLogin\"=No,\"kCGSSessionUserIDKey\"=501})",
+    "check": {
+      "session_locked": true,
+      "screencapture_exit": 0,
+      "image_check_error": "No module named 'PIL'",
+      "ax_trusted": "unavailable: No module named 'ApplicationServices'",
+      "python": "3.14.7 (main, Aug  5 2026, 10:29:49) [Clang 21.0.0 (clang-2100.1.1.101)]"
+    },
+    "build": {
+      "bundle_path": "src-tauri/target/debug/bundle/macos/MuxLayer.app",
+      "bundle_identifier": "com.mengmian.agentgate.cleanup-r8-acceptance",
+      "binary_sha256": "b23e77a46983d23636a42584494ad010c8d6272ffee5351284f02d2c0f9e9f3b",
+      "frontend_dist_files": 82,
+      "frontend_assets_sha256": "d2f43c2da35431f503241c77ad1f496d4b0dc71e45d65b68d35c71112b46017d",
+      "bundle_size_bytes": 309900276
+    },
+    "bundle_binary_size_bytes": 243835224,
+    "launch": "PROCESS_ALIVE pid=56781 elapsed=3s rss=174256KiB; killed by harness",
+    "launch_log_excerpt": "[gateway-manager] Agent Gateway start failed: Agent Gateway CLI is not installed\n",
+    "REAL_DESKTOP_BUILD": "PASS",
+    "REAL_DESKTOP_RUNTIME": "PARTIAL (process started; no visible window/AX/screenshot)",
+    "REAL_DESKTOP_INTERACTION": "BLOCKED",
+    "DESKTOP_D01_D40": "0/40 BLOCKED"
+  },
+  "evidence": [
+    "desktop-environment.json"
+  ],
+  "limitations": [
+    "CGSSessionScreenIsLocked=Yes; no lock bypass/TCC grant/AX change; test-only WebView automation not implemented"
+  ]
+}

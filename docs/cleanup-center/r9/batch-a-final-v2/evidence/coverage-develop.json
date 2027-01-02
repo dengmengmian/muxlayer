@@ -1,0 +1,4573 @@
+{
+  "run_id": "r9a3-v2-final-20270102",
+  "candidate_commit": "fe54aada0684763e7ef654ebb6719f38eb984ac3",
+  "candidate_tree": "624085cd853c04c0338fe68f1c1e44a402e4c0b8",
+  "tooling_head_commit": "1f25742c3b800ee469bb9699bbc66189162e97bb",
+  "tooling_head_tree": "7990353813af9cf4785052ec5696f76e781523a3",
+  "platform": "Darwin arm64",
+  "os_version": "26.6.2",
+  "cpu": "Apple M3",
+  "filesystem": "/",
+  "started_at": "2027-01-02T13:35:47+08:00",
+  "finished_at": "",
+  "fixture_version": "r9-a3-v2-final-1",
+  "dataset": "real_develop_dir_coverage_reconciliation",
+  "command": "a3_coverage_report.py --db <db> --root <root> --reference-root <root>",
+  "exit_code": 0,
+  "result": "partial",
+  "metrics": {
+    "generatedAtMs": 1798877560953,
+    "runId": "",
+    "indexDb": "$R9_ISOLATED_ROOT/db/real-develop.sqlite",
+    "scopeFingerprint": "d7c0eff7367c2e26",
+    "root": "$HOME/Develop/app",
+    "volumeId": "dev:16777233",
+    "activeGeneration": 1,
+    "method": {
+      "coverage": "Per-directory direct allocation (index_directory_aggregates.direct_bytes) partitioned by path classification; direct file count from entries GROUP BY dir_id.",
+      "classification": "Path-component heuristics + marker directories (Cargo.toml/package.json/...); project ecosystems inherit to descendants unless a more specific rule matches.",
+      "topDirectories": "subtree totals from index_directory_aggregates; parent/child overlap possible in topDeep and topProjects (not a mutually exclusive ranking).",
+      "topFiles": "unique file objects ordered by allocated_bytes (hardlinks counted once)."
+    },
+    "dirs": 66051,
+    "directAllocatedTotalBytes": 177534627840,
+    "accounting": {
+      "logicalBytes": 133006671624,
+      "attributedBytes": 175564328960,
+      "allocatedBytes": 132455477248,
+      "sharedBytes": 25830334464,
+      "unknownBytes": 6806065152,
+      "eligibleBytes": 0,
+      "recommendedBytes": 0,
+      "estimatedReclaimableBytes": 118399594496,
+      "quarantinedBytes": 0,
+      "observedFreeSpaceDeltaBytes": null,
+      "confidence": "estimated",
+      "files": 663571,
+      "dirs": 66050,
+      "symlinks": 7682,
+      "hardlinksDeduped": 143329,
+      "cloneAliases": 16446,
+      "symlinksBytes": 0
+    },
+    "coverage": [
+      {
+        "category": "Rust",
+        "dirs": 15016,
+        "files": 428672,
+        "allocatedBytes": 157938700288,
+        "sharedBytes": 303306248192,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Node",
+        "dirs": 28310,
+        "files": 258321,
+        "allocatedBytes": 5557850112,
+        "sharedBytes": 554856448,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Python",
+        "dirs": 631,
+        "files": 4891,
+        "allocatedBytes": 240979968,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Swift",
+        "dirs": 3691,
+        "files": 14643,
+        "allocatedBytes": 899776512,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Go",
+        "dirs": 7404,
+        "files": 34516,
+        "allocatedBytes": 4351893504,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Java/Gradle",
+        "dirs": 2204,
+        "files": 8270,
+        "allocatedBytes": 247365632,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Android",
+        "dirs": 61,
+        "files": 48,
+        "allocatedBytes": 323584,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "Docker",
+        "dirs": 3231,
+        "files": 26643,
+        "allocatedBytes": 2322599936,
+        "sharedBytes": 58957824,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "AI 模型与工具",
+        "dirs": 1190,
+        "files": 6965,
+        "allocatedBytes": 724013056,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "浏览器",
+        "dirs": 8,
+        "files": 47,
+        "allocatedBytes": 5701632,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "国内常用应用",
+        "dirs": 10,
+        "files": 1911,
+        "allocatedBytes": 8724480,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "开发工具",
+        "dirs": 624,
+        "files": 1236,
+        "allocatedBytes": 563290112,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "系统数据",
+        "dirs": 16,
+        "files": 107,
+        "allocatedBytes": 598016,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "应用数据",
+        "dirs": 10,
+        "files": 12,
+        "allocatedBytes": 9990144,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "用户文件",
+        "dirs": 92,
+        "files": 1383,
+        "allocatedBytes": 45903872,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "临时与日志",
+        "dirs": 1200,
+        "files": 4493,
+        "allocatedBytes": 2190884864,
+        "sharedBytes": 0,
+        "unknownBytes": 0,
+        "recognized": true,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      },
+      {
+        "category": "未分类",
+        "dirs": 2353,
+        "files": 14742,
+        "allocatedBytes": 2426032128,
+        "sharedBytes": 290135355392,
+        "unknownBytes": 0,
+        "recognized": false,
+        "cleanable": "unknown(not evaluated by index-only report)",
+        "protected": "unknown"
+      }
+    ],
+    "top100": {
+      "level1Directories": [
+        {
+          "id": 3,
+          "path": "$HOME/Develop/app/go",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 135926214656,
+          "logicalBytes": 134574388835,
+          "files": 541710,
+          "dirs": 34534,
+          "directBytes": 12288
+        },
+        {
+          "id": 23,
+          "path": "$HOME/Develop/app/CodeLeveler",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 32587161600,
+          "logicalBytes": 32407584287,
+          "files": 74440,
+          "dirs": 6024,
+          "directBytes": 536576
+        },
+        {
+          "id": 20,
+          "path": "$HOME/Develop/app/csdn",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 3593244672,
+          "logicalBytes": 3458277271,
+          "files": 48363,
+          "dirs": 5197,
+          "directBytes": 53248
+        },
+        {
+          "id": 7,
+          "path": "$HOME/Develop/app/other",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 1870352384,
+          "logicalBytes": 1706017515,
+          "files": 57798,
+          "dirs": 6664,
+          "directBytes": 0
+        },
+        {
+          "id": 14,
+          "path": "$HOME/Develop/app/ios",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 1011765248,
+          "logicalBytes": 1007644540,
+          "files": 16798,
+          "dirs": 4366,
+          "directBytes": 12288
+        },
+        {
+          "id": 15,
+          "path": "$HOME/Develop/app/MeshVia",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 425029632,
+          "logicalBytes": 338054210,
+          "files": 24680,
+          "dirs": 1858,
+          "directBytes": 131072
+        },
+        {
+          "id": 12,
+          "path": "$HOME/Develop/app/AI-Media",
+          "depth": 1,
+          "category": "go",
+          "allocatedBytes": 382554112,
+          "logicalBytes": 379878171,
+          "files": 949,
+          "dirs": 367,
+          "directBytes": 45056
+        },
+        {
+          "id": 9,
+          "path": "$HOME/Develop/app/java",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 362500096,
+          "logicalBytes": 299272818,
+          "files": 18823,
+          "dirs": 3367,
+          "directBytes": 12288
+        },
+        {
+          "id": 19,
+          "path": "$HOME/Develop/app/atomcode",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 271286272,
+          "logicalBytes": 260930947,
+          "files": 3923,
+          "dirs": 643,
+          "directBytes": 557056
+        },
+        {
+          "id": 13,
+          "path": "$HOME/Develop/app/CodeLeveler-bot-system-r0",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 227684352,
+          "logicalBytes": 217324515,
+          "files": 4740,
+          "dirs": 563,
+          "directBytes": 528384
+        },
+        {
+          "id": 4,
+          "path": "$HOME/Develop/app/CodeLeveler-mindspace-ui-v1-2-design",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 220635136,
+          "logicalBytes": 210599601,
+          "files": 4599,
+          "dirs": 527,
+          "directBytes": 528384
+        },
+        {
+          "id": 5,
+          "path": "$HOME/Develop/app/DevSpace",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 200417280,
+          "logicalBytes": 197956708,
+          "files": 890,
+          "dirs": 333,
+          "directBytes": 45056
+        },
+        {
+          "id": 10,
+          "path": "$HOME/Develop/app/clv-final",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 120549376,
+          "logicalBytes": 116287049,
+          "files": 1903,
+          "dirs": 354,
+          "directBytes": 385024
+        },
+        {
+          "id": 21,
+          "path": "$HOME/Develop/app/mimoooo",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 113000448,
+          "logicalBytes": 112809545,
+          "files": 84,
+          "dirs": 12,
+          "directBytes": 17162240
+        },
+        {
+          "id": 11,
+          "path": "$HOME/Develop/app/CodeLeveler-r5-1-final",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 107466752,
+          "logicalBytes": 107465920,
+          "files": 1,
+          "dirs": 0,
+          "directBytes": 107466752
+        },
+        {
+          "id": 17,
+          "path": "$HOME/Develop/app/viod",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 38215680,
+          "logicalBytes": 38037903,
+          "files": 73,
+          "dirs": 13,
+          "directBytes": 0
+        },
+        {
+          "id": 18,
+          "path": "$HOME/Develop/app/ReviewGate",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 36638720,
+          "logicalBytes": 20197753,
+          "files": 4897,
+          "dirs": 349,
+          "directBytes": 270336
+        },
+        {
+          "id": 2,
+          "path": "$HOME/Develop/app/old-csdn",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 31170560,
+          "logicalBytes": 28610659,
+          "files": 959,
+          "dirs": 301,
+          "directBytes": 0
+        },
+        {
+          "id": 24,
+          "path": "$HOME/Develop/app/MafOS",
+          "depth": 1,
+          "category": "node",
+          "allocatedBytes": 3383296,
+          "logicalBytes": 1876741,
+          "files": 529,
+          "dirs": 248,
+          "directBytes": 524288
+        },
+        {
+          "id": 8,
+          "path": "$HOME/Develop/app/fanui",
+          "depth": 1,
+          "category": "node",
+          "allocatedBytes": 3051520,
+          "logicalBytes": 1398197,
+          "files": 538,
+          "dirs": 246,
+          "directBytes": 131072
+        },
+        {
+          "id": 22,
+          "path": "$HOME/Develop/app/repo",
+          "depth": 1,
+          "category": "python",
+          "allocatedBytes": 2031616,
+          "logicalBytes": 1663179,
+          "files": 150,
+          "dirs": 28,
+          "directBytes": 507904
+        },
+        {
+          "id": 6,
+          "path": "$HOME/Develop/app/homebrew-tap",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 241664,
+          "logicalBytes": 77780,
+          "files": 51,
+          "dirs": 32,
+          "directBytes": 4096
+        },
+        {
+          "id": 16,
+          "path": "$HOME/Develop/app/test-output",
+          "depth": 1,
+          "category": "unclassified",
+          "allocatedBytes": 0,
+          "logicalBytes": 0,
+          "files": 0,
+          "dirs": 1,
+          "directBytes": 0
+        }
+      ],
+      "deepDirectories": [
+        {
+          "id": 27,
+          "path": "$HOME/Develop/app/go/src",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 135089618944,
+          "logicalBytes": 133804544847,
+          "files": 516581,
+          "dirs": 29299,
+          "directBytes": 28672
+        },
+        {
+          "id": 194,
+          "path": "$HOME/Develop/app/go/src/github.com",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 127363448832,
+          "logicalBytes": 126394114860,
+          "files": 408554,
+          "dirs": 16623,
+          "directBytes": 12288
+        },
+        {
+          "id": 935,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 126840946688,
+          "logicalBytes": 126002233053,
+          "files": 365550,
+          "dirs": 11794,
+          "directBytes": 16384
+        },
+        {
+          "id": 3280,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 122319548416,
+          "logicalBytes": 121744963050,
+          "files": 252259,
+          "dirs": 9159,
+          "directBytes": 544768
+        },
+        {
+          "id": 11510,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 114271444992,
+          "logicalBytes": 113898109088,
+          "files": 161586,
+          "dirs": 5079,
+          "directBytes": 262144
+        },
+        {
+          "id": 22400,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 114198155264,
+          "logicalBytes": 113825769443,
+          "files": 161169,
+          "dirs": 5022,
+          "directBytes": 12288
+        },
+        {
+          "id": 29366,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 105058119680,
+          "logicalBytes": 104732119536,
+          "files": 146350,
+          "dirs": 2899,
+          "directBytes": 308097024
+        },
+        {
+          "id": 36343,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 92209496064,
+          "logicalBytes": 91938024909,
+          "files": 127966,
+          "dirs": 18,
+          "directBytes": 91934892032
+        },
+        {
+          "id": 299,
+          "path": "$HOME/Develop/app/CodeLeveler/target",
+          "depth": 2,
+          "category": "rust",
+          "allocatedBytes": 30258274304,
+          "logicalBytes": 30142936706,
+          "files": 50567,
+          "dirs": 3169,
+          "directBytes": 8192
+        },
+        {
+          "id": 1216,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug",
+          "depth": 3,
+          "category": "rust",
+          "allocatedBytes": 30258266112,
+          "logicalBytes": 30142933499,
+          "files": 50565,
+          "dirs": 3167,
+          "directBytes": 486076416
+        },
+        {
+          "id": 4371,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental",
+          "depth": 4,
+          "category": "rust",
+          "allocatedBytes": 16211886080,
+          "logicalBytes": 16143416677,
+          "files": 35341,
+          "dirs": 638,
+          "directBytes": 0
+        },
+        {
+          "id": 4373,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps",
+          "depth": 4,
+          "category": "rust",
+          "allocatedBytes": 13092855808,
+          "logicalBytes": 13082335744,
+          "files": 4852,
+          "dirs": 84,
+          "directBytes": 10069053440
+        },
+        {
+          "id": 36340,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 10639585280,
+          "logicalBytes": 10625508384,
+          "files": 6689,
+          "dirs": 209,
+          "directBytes": 0
+        },
+        {
+          "id": 11501,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 7479308288,
+          "logicalBytes": 7339557964,
+          "files": 68343,
+          "dirs": 908,
+          "directBytes": 8192
+        },
+        {
+          "id": 22377,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/debug",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 6825926656,
+          "logicalBytes": 6691128242,
+          "files": 66344,
+          "dirs": 722,
+          "directBytes": 12513280
+        },
+        {
+          "id": 29363,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 6391771136,
+          "logicalBytes": 6359473930,
+          "files": 10284,
+          "dirs": 1265,
+          "directBytes": 110665728
+        },
+        {
+          "id": 29334,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/debug/deps",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 5199863808,
+          "logicalBytes": 5086580132,
+          "files": 56870,
+          "dirs": 0,
+          "directBytes": 5199863808
+        },
+        {
+          "id": 105,
+          "path": "$HOME/Develop/app/csdn/DevOrder",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 3593191424,
+          "logicalBytes": 3458228304,
+          "files": 48361,
+          "dirs": 5196,
+          "directBytes": 57344
+        },
+        {
+          "id": 36292,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 3160956928,
+          "logicalBytes": 3156315401,
+          "files": 2190,
+          "dirs": 2,
+          "directBytes": 3053273088
+        },
+        {
+          "id": 3276,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 3039571968,
+          "logicalBytes": 2827921733,
+          "files": 94631,
+          "dirs": 583,
+          "directBytes": 126509056
+        },
+        {
+          "id": 36290,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 2819825664,
+          "logicalBytes": 2809508901,
+          "files": 3164,
+          "dirs": 40,
+          "directBytes": 0
+        },
+        {
+          "id": 29364,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 2748252160,
+          "logicalBytes": 2734171191,
+          "files": 4533,
+          "dirs": 854,
+          "directBytes": 4096
+        },
+        {
+          "id": 36208,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 2748248064,
+          "logicalBytes": 2734171014,
+          "files": 4532,
+          "dirs": 852,
+          "directBytes": 163840
+        },
+        {
+          "id": 11524,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 2690543616,
+          "logicalBytes": 2489739173,
+          "files": 90027,
+          "dirs": 38,
+          "directBytes": 0
+        },
+        {
+          "id": 44493,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 2567200768,
+          "logicalBytes": 2566117424,
+          "files": 520,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 22409,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 2539134976,
+          "logicalBytes": 2338383379,
+          "files": 90007,
+          "dirs": 32,
+          "directBytes": 7577600
+        },
+        {
+          "id": 44509,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 2479316992,
+          "logicalBytes": 2477663400,
+          "files": 522,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 185,
+          "path": "$HOME/Develop/app/go/src/rsync-code",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 2456604672,
+          "logicalBytes": 2456085124,
+          "files": 201,
+          "dirs": 81,
+          "directBytes": 57344
+        },
+        {
+          "id": 1004,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git",
+          "depth": 4,
+          "category": "go",
+          "allocatedBytes": 2328412160,
+          "logicalBytes": 2328135997,
+          "files": 92,
+          "dirs": 68,
+          "directBytes": 32768
+        },
+        {
+          "id": 4105,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git/objects",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 2236989440,
+          "logicalBytes": 2236981271,
+          "files": 5,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 12045,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git/objects/pack",
+          "depth": 6,
+          "category": "go",
+          "allocatedBytes": 2177159168,
+          "logicalBytes": 2177157849,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 2177159168
+        },
+        {
+          "id": 29520,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed/audio",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 2164449280,
+          "logicalBytes": 2028534064,
+          "files": 60004,
+          "dirs": 3,
+          "directBytes": 0
+        },
+        {
+          "id": 36360,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed/audio/words",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 2164449280,
+          "logicalBytes": 2028534064,
+          "files": 60004,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 43153,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 2046148608,
+          "logicalBytes": 2045752810,
+          "files": 196,
+          "dirs": 76,
+          "directBytes": 0
+        },
+        {
+          "id": 821,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp",
+          "depth": 3,
+          "category": "temp",
+          "allocatedBytes": 1992982528,
+          "logicalBytes": 1986434079,
+          "files": 2852,
+          "dirs": 543,
+          "directBytes": 10780672
+        },
+        {
+          "id": 43140,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 1799417856,
+          "logicalBytes": 1799389827,
+          "files": 12,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 192,
+          "path": "$HOME/Develop/app/go/src/ops",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 1722793984,
+          "logicalBytes": 1607750826,
+          "files": 39737,
+          "dirs": 4243,
+          "directBytes": 24576
+        },
+        {
+          "id": 197,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 1714319360,
+          "logicalBytes": 1613119109,
+          "files": 33093,
+          "dirs": 4002,
+          "directBytes": 60686336
+        },
+        {
+          "id": 3015,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run",
+          "depth": 4,
+          "category": "temp",
+          "allocatedBytes": 1708294144,
+          "logicalBytes": 1704600019,
+          "files": 1567,
+          "dirs": 298,
+          "directBytes": 1379049472
+        },
+        {
+          "id": 29332,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/debug/incremental",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 1560469504,
+          "logicalBytes": 1545288161,
+          "files": 7774,
+          "dirs": 280,
+          "directBytes": 0
+        },
+        {
+          "id": 36344,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/build",
+          "depth": 9,
+          "category": "rust",
+          "allocatedBytes": 1559146496,
+          "logicalBytes": 1549766374,
+          "files": 3654,
+          "dirs": 582,
+          "directBytes": 0
+        },
+        {
+          "id": 312,
+          "path": "$HOME/Develop/app/CodeLeveler/.git",
+          "depth": 2,
+          "category": "rust",
+          "allocatedBytes": 1452716032,
+          "logicalBytes": 1436043271,
+          "files": 5633,
+          "dirs": 295,
+          "directBytes": 454656
+        },
+        {
+          "id": 1228,
+          "path": "$HOME/Develop/app/CodeLeveler/.git/objects",
+          "depth": 3,
+          "category": "rust",
+          "allocatedBytes": 1450102784,
+          "logicalBytes": 1433621758,
+          "files": 5568,
+          "dirs": 258,
+          "directBytes": 0
+        },
+        {
+          "id": 1134,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/.data",
+          "depth": 4,
+          "category": "docker",
+          "allocatedBytes": 1300275200,
+          "logicalBytes": 1299582601,
+          "files": 359,
+          "dirs": 15,
+          "directBytes": 0
+        },
+        {
+          "id": 4306,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/.data/mysql-it-run",
+          "depth": 5,
+          "category": "docker",
+          "allocatedBytes": 1298595840,
+          "logicalBytes": 1297921521,
+          "files": 350,
+          "dirs": 7,
+          "directBytes": 32768
+        },
+        {
+          "id": 13400,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/.data/mysql-it-run/data",
+          "depth": 6,
+          "category": "docker",
+          "allocatedBytes": 1298563072,
+          "logicalBytes": 1297902611,
+          "files": 346,
+          "dirs": 6,
+          "directBytes": 1127882752
+        },
+        {
+          "id": 51906,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnc44dhzr-19bemzo-29t66b75ftnyxpzhrrux9go9x",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 1287565312,
+          "logicalBytes": 1287037027,
+          "files": 259,
+          "dirs": 0,
+          "directBytes": 1287565312
+        },
+        {
+          "id": 51905,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnck1fzr1-189jdma-ehxbwv0n548sa0r8gpcahzp2a",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 1279635456,
+          "logicalBytes": 1279080397,
+          "files": 259,
+          "dirs": 0,
+          "directBytes": 1279635456
+        },
+        {
+          "id": 51955,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpna8d1jdx-09bk7tj-avkmqbylksdasnw05vcsjw3ig",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 1244807168,
+          "logicalBytes": 1243981931,
+          "files": 260,
+          "dirs": 0,
+          "directBytes": 1244807168
+        },
+        {
+          "id": 51954,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpnac03cv3-00y5uhq-avkmqbylksdasnw05vcsjw3ig",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 1234509824,
+          "logicalBytes": 1233681469,
+          "files": 260,
+          "dirs": 0,
+          "directBytes": 1234509824
+        },
+        {
+          "id": 43427,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed/audio/words/uk",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 1158578176,
+          "logicalBytes": 1090658968,
+          "files": 30002,
+          "dirs": 0,
+          "directBytes": 1158578176
+        },
+        {
+          "id": 43426,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed/audio/words/us",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 1005871104,
+          "logicalBytes": 937875096,
+          "files": 30002,
+          "dirs": 0,
+          "directBytes": 1005871104
+        },
+        {
+          "id": 811,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 916676608,
+          "logicalBytes": 843263611,
+          "files": 25584,
+          "dirs": 2182,
+          "directBytes": 507904
+        },
+        {
+          "id": 51766,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5pw418s-0pf6ssh-dxwni0wrnjufjdaxvcnjxts19",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 903884800,
+          "logicalBytes": 903870760,
+          "files": 5,
+          "dirs": 0,
+          "directBytes": 903884800
+        },
+        {
+          "id": 3277,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe",
+          "depth": 5,
+          "category": "unclassified",
+          "allocatedBytes": 897409024,
+          "logicalBytes": 884921003,
+          "files": 4275,
+          "dirs": 590,
+          "directBytes": 77824
+        },
+        {
+          "id": 51765,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5yamovu-0k54lou-dxwni0wrnjufjdaxvcnjxts19",
+          "depth": 11,
+          "category": "rust",
+          "allocatedBytes": 895533056,
+          "logicalBytes": 895519067,
+          "files": 5,
+          "dirs": 0,
+          "directBytes": 895533056
+        },
+        {
+          "id": 11548,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build",
+          "depth": 6,
+          "category": "unclassified",
+          "allocatedBytes": 893898752,
+          "logicalBytes": 883399458,
+          "files": 3668,
+          "dirs": 257,
+          "directBytes": 67842048
+        },
+        {
+          "id": 189,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 861175808,
+          "logicalBytes": 792956291,
+          "files": 23871,
+          "dirs": 2019,
+          "directBytes": 4198400
+        },
+        {
+          "id": 101,
+          "path": "$HOME/Develop/app/ios/MusicBox",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 778297344,
+          "logicalBytes": 778374614,
+          "files": 15358,
+          "dirs": 3853,
+          "directBytes": 98304
+        },
+        {
+          "id": 22455,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos",
+          "depth": 7,
+          "category": "unclassified",
+          "allocatedBytes": 777240576,
+          "logicalBytes": 766789092,
+          "files": 3650,
+          "dirs": 239,
+          "directBytes": 8192
+        },
+        {
+          "id": 665,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService",
+          "depth": 3,
+          "category": "swift",
+          "allocatedBytes": 770158592,
+          "logicalBytes": 773241089,
+          "files": 14340,
+          "dirs": 3545,
+          "directBytes": 12288
+        },
+        {
+          "id": 2350,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService/.build",
+          "depth": 4,
+          "category": "swift",
+          "allocatedBytes": 770117632,
+          "logicalBytes": 773227866,
+          "files": 14332,
+          "dirs": 3534,
+          "directBytes": 5976064
+        },
+        {
+          "id": 1027,
+          "path": "$HOME/Develop/app/go/src/ops/perf",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 718352384,
+          "logicalBytes": 717742845,
+          "files": 309,
+          "dirs": 5,
+          "directBytes": 4096
+        },
+        {
+          "id": 4149,
+          "path": "$HOME/Develop/app/go/src/ops/perf/.run",
+          "depth": 5,
+          "category": "unclassified",
+          "allocatedBytes": 718245888,
+          "logicalBytes": 717670389,
+          "files": 292,
+          "dirs": 0,
+          "directBytes": 718245888
+        },
+        {
+          "id": 65,
+          "path": "$HOME/Develop/app/other/codex",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 690335744,
+          "logicalBytes": 671432814,
+          "files": 6727,
+          "dirs": 1023,
+          "directBytes": 1953792
+        },
+        {
+          "id": 297,
+          "path": "$HOME/Develop/app/CodeLeveler/products",
+          "depth": 2,
+          "category": "rust",
+          "allocatedBytes": 656216064,
+          "logicalBytes": 618019945,
+          "files": 14041,
+          "dirs": 1922,
+          "directBytes": 0
+        },
+        {
+          "id": 1147,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler",
+          "depth": 3,
+          "category": "rust",
+          "allocatedBytes": 656080896,
+          "logicalBytes": 617917558,
+          "files": 14027,
+          "dirs": 1918,
+          "directBytes": 0
+        },
+        {
+          "id": 4580,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 630554624,
+          "logicalBytes": 593826066,
+          "files": 13319,
+          "dirs": 1849,
+          "directBytes": 266240
+        },
+        {
+          "id": 13403,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 618602496,
+          "logicalBytes": 582784806,
+          "files": 12899,
+          "dirs": 1837,
+          "directBytes": 192512
+        },
+        {
+          "id": 332,
+          "path": "$HOME/Develop/app/other/codex/.git",
+          "depth": 3,
+          "category": "ai",
+          "allocatedBytes": 613744640,
+          "logicalBytes": 611336518,
+          "files": 660,
+          "dirs": 199,
+          "directBytes": 1982464
+        },
+        {
+          "id": 1527,
+          "path": "$HOME/Develop/app/other/codex/.git/objects",
+          "depth": 4,
+          "category": "ai",
+          "allocatedBytes": 608931840,
+          "logicalBytes": 608603694,
+          "files": 131,
+          "dirs": 93,
+          "directBytes": 0
+        },
+        {
+          "id": 6014,
+          "path": "$HOME/Develop/app/other/codex/.git/objects/pack",
+          "depth": 5,
+          "category": "ai",
+          "allocatedBytes": 608137216,
+          "logicalBytes": 608111104,
+          "files": 15,
+          "dirs": 0,
+          "directBytes": 608137216
+        },
+        {
+          "id": 13768,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-30ebsntdifuur",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 598859776,
+          "logicalBytes": 598331516,
+          "files": 260,
+          "dirs": 1,
+          "directBytes": 0
+        },
+        {
+          "id": 24139,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-30ebsntdifuur/s-hpk10h5of0-0fakmlg-2o07bumx8hyz9zthbrss5j2gm",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 598859776,
+          "logicalBytes": 598331516,
+          "files": 259,
+          "dirs": 0,
+          "directBytes": 598859776
+        },
+        {
+          "id": 43155,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/deps",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 586153984,
+          "logicalBytes": 583795071,
+          "files": 1084,
+          "dirs": 0,
+          "directBytes": 586153984
+        },
+        {
+          "id": 2601,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 585654272,
+          "logicalBytes": 514833539,
+          "files": 24488,
+          "dirs": 2004,
+          "directBytes": 176128
+        },
+        {
+          "id": 3275,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 583667712,
+          "logicalBytes": 544056473,
+          "files": 14252,
+          "dirs": 1370,
+          "directBytes": 6070272
+        },
+        {
+          "id": 44520,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1odiklikxwkgo",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 581529600,
+          "logicalBytes": 581512767,
+          "files": 8,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 44492,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2x0j60okuu7nf",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 560922624,
+          "logicalBytes": 560903932,
+          "files": 10,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 44474,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1y9x8b5xcmhkl",
+          "depth": 10,
+          "category": "rust",
+          "allocatedBytes": 557682688,
+          "logicalBytes": 557663465,
+          "files": 10,
+          "dirs": 2,
+          "directBytes": 0
+        },
+        {
+          "id": 9101,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService/.build/arm64-apple-macosx",
+          "depth": 5,
+          "category": "swift",
+          "allocatedBytes": 544768000,
+          "logicalBytes": 521742960,
+          "files": 9508,
+          "dirs": 1356,
+          "directBytes": 0
+        },
+        {
+          "id": 19631,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService/.build/arm64-apple-macosx/debug",
+          "depth": 6,
+          "category": "swift",
+          "allocatedBytes": 544768000,
+          "logicalBytes": 521742960,
+          "files": 9508,
+          "dirs": 1355,
+          "directBytes": 2764800
+        },
+        {
+          "id": 22374,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/target/release",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 536977408,
+          "logicalBytes": 532819231,
+          "files": 1758,
+          "dirs": 114,
+          "directBytes": 6430720
+        },
+        {
+          "id": 13949,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-10sm452jfvj6g",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 526618624,
+          "logicalBytes": 526094372,
+          "files": 261,
+          "dirs": 1,
+          "directBytes": 0
+        },
+        {
+          "id": 24319,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-10sm452jfvj6g/s-hpjyeidvh9-0u4oa4p-8evc9c8cax3dms3khc9u3dr6s",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 526618624,
+          "logicalBytes": 526094372,
+          "files": 260,
+          "dirs": 0,
+          "directBytes": 526618624
+        },
+        {
+          "id": 13864,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-2evyc6g9t0ouz",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 525959168,
+          "logicalBytes": 525472087,
+          "files": 261,
+          "dirs": 1,
+          "directBytes": 0
+        },
+        {
+          "id": 24230,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-2evyc6g9t0ouz/s-hpk11d3a6g-178h46u-50bdgxib0uienk99k2qbe95sc",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 525959168,
+          "logicalBytes": 525472087,
+          "files": 260,
+          "dirs": 0,
+          "directBytes": 525959168
+        },
+        {
+          "id": 936,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe",
+          "depth": 4,
+          "category": "unclassified",
+          "allocatedBytes": 522489856,
+          "logicalBytes": 391871563,
+          "files": 43003,
+          "dirs": 4827,
+          "directBytes": 12288
+        },
+        {
+          "id": 26,
+          "path": "$HOME/Develop/app/go/pkg",
+          "depth": 2,
+          "category": "unclassified",
+          "allocatedBytes": 520495104,
+          "logicalBytes": 453728666,
+          "files": 25107,
+          "dirs": 5232,
+          "directBytes": 12288
+        },
+        {
+          "id": 160,
+          "path": "$HOME/Develop/app/go/pkg/mod",
+          "depth": 3,
+          "category": "unclassified",
+          "allocatedBytes": 520478720,
+          "logicalBytes": 453720282,
+          "files": 25105,
+          "dirs": 5229,
+          "directBytes": 0
+        },
+        {
+          "id": 17316,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 518287360,
+          "logicalBytes": 518283006,
+          "files": 3,
+          "dirs": 5,
+          "directBytes": 0
+        },
+        {
+          "id": 24969,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM/Contents",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 518287360,
+          "logicalBytes": 518283006,
+          "files": 3,
+          "dirs": 4,
+          "directBytes": 4096
+        },
+        {
+          "id": 32765,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM/Contents/Resources",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 518283264,
+          "logicalBytes": 518282353,
+          "files": 2,
+          "dirs": 3,
+          "directBytes": 0
+        },
+        {
+          "id": 17318,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 515100672,
+          "logicalBytes": 515092701,
+          "files": 3,
+          "dirs": 5,
+          "directBytes": 0
+        },
+        {
+          "id": 24972,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM/Contents",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 515100672,
+          "logicalBytes": 515092701,
+          "files": 3,
+          "dirs": 4,
+          "directBytes": 4096
+        },
+        {
+          "id": 32767,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM/Contents/Resources",
+          "depth": 7,
+          "category": "rust",
+          "allocatedBytes": 515096576,
+          "logicalBytes": 515092048,
+          "files": 2,
+          "dirs": 3,
+          "directBytes": 0
+        },
+        {
+          "id": 13823,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-29ouxj0mdn4qo",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 509095936,
+          "logicalBytes": 508595646,
+          "files": 261,
+          "dirs": 1,
+          "directBytes": 0
+        },
+        {
+          "id": 24206,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-29ouxj0mdn4qo/s-hpkwtzj7b0-1hbfark-2fjy0u7wxmvxlw4asyslbaao1",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 509095936,
+          "logicalBytes": 508595646,
+          "files": 260,
+          "dirs": 0,
+          "directBytes": 509095936
+        },
+        {
+          "id": 3281,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin",
+          "depth": 5,
+          "category": "docker",
+          "allocatedBytes": 478400512,
+          "logicalBytes": 349177184,
+          "files": 42533,
+          "dirs": 4597,
+          "directBytes": 311296
+        },
+        {
+          "id": 11479,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin/web",
+          "depth": 6,
+          "category": "docker",
+          "allocatedBytes": 459005952,
+          "logicalBytes": 332287462,
+          "files": 41683,
+          "dirs": 4318,
+          "directBytes": 12288
+        }
+      ],
+      "files": [
+        {
+          "fileId": 112885,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git/objects/pack/pack-802179f1b38a43b60fa9e2f69cf62510328c9ab3.pack",
+          "allocatedBytes": 1923112960,
+          "logicalBytes": 1923112405,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 760294,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libagentgate_lib.a",
+          "allocatedBytes": 1527427072,
+          "logicalBytes": 1527426096,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 119167,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/.data/mysql-it-run/data/binlog.000001",
+          "allocatedBytes": 1030971392,
+          "logicalBytes": 1030967632,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 18097,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/api.log",
+          "allocatedBytes": 742465536,
+          "logicalBytes": 742462277,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 43436,
+          "path": "$HOME/Develop/app/other/codex/.git/objects/pack/pack-3be8e670c0f513ede89fb238880cf8a1ce659630.pack",
+          "allocatedBytes": 529891328,
+          "logicalBytes": 529888170,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 18084,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/worker-consumer.log",
+          "allocatedBytes": 509267968,
+          "logicalBytes": 509266779,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 753623,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libagentgate_lib.rlib",
+          "allocatedBytes": 487514112,
+          "logicalBytes": 487513336,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 316821,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps/libagentgate_lib.a",
+          "allocatedBytes": 486727680,
+          "logicalBytes": 486726480,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 498297,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnck1fzr1-189jdma-ehxbwv0n548sa0r8gpcahzp2a/dep-graph.bin",
+          "allocatedBytes": 431894528,
+          "logicalBytes": 431894123,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499278,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnc44dhzr-19bemzo-29t66b75ftnyxpzhrrux9go9x/dep-graph.bin",
+          "allocatedBytes": 431075328,
+          "logicalBytes": 431075026,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 492485,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5yamovu-0k54lou-dxwni0wrnjufjdaxvcnjxts19/dep-graph.bin",
+          "allocatedBytes": 415936512,
+          "logicalBytes": 415933254,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 491786,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5pw418s-0pf6ssh-dxwni0wrnjufjdaxvcnjxts19/dep-graph.bin",
+          "allocatedBytes": 415870976,
+          "logicalBytes": 415867677,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 500288,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpna8d1jdx-09bk7tj-avkmqbylksdasnw05vcsjw3ig/dep-graph.bin",
+          "allocatedBytes": 398831616,
+          "logicalBytes": 398828509,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499989,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpnac03cv3-00y5uhq-avkmqbylksdasnw05vcsjw3ig/dep-graph.bin",
+          "allocatedBytes": 397488128,
+          "logicalBytes": 397485596,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 52564,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332",
+          "allocatedBytes": 374923264,
+          "logicalBytes": 374923224,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 6157,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/leveler",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 55262,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4",
+          "allocatedBytes": 373141504,
+          "logicalBytes": 373140552,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428495,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM/Contents/Resources/DWARF/leveler-40f515a391836332",
+          "allocatedBytes": 359104512,
+          "logicalBytes": 359104442,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428090,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM/Contents/Resources/DWARF/leveler-f0204e831e5e16a4",
+          "allocatedBytes": 356761600,
+          "logicalBytes": 356760353,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 53939,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_app-827c9a07e21686fb",
+          "allocatedBytes": 310358016,
+          "logicalBytes": 310357632,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428519,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_app-827c9a07e21686fb.dSYM/Contents/Resources/DWARF/leveler_app-827c9a07e21686fb",
+          "allocatedBytes": 302804992,
+          "logicalBytes": 302802619,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54040,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/bot_work_foundation-d585a488deea52dc",
+          "allocatedBytes": 285327360,
+          "logicalBytes": 285324520,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499250,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnc44dhzr-19bemzo-29t66b75ftnyxpzhrrux9go9x/query-cache.bin",
+          "allocatedBytes": 281518080,
+          "logicalBytes": 281516670,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428498,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/bot_work_foundation-d585a488deea52dc.dSYM/Contents/Resources/DWARF/bot_work_foundation-d585a488deea52dc",
+          "allocatedBytes": 281092096,
+          "logicalBytes": 281091816,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 195060,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-30ebsntdifuur/s-hpk10h5of0-0fakmlg-2o07bumx8hyz9zthbrss5j2gm/dep-graph.bin",
+          "allocatedBytes": 275955712,
+          "logicalBytes": 275952750,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 498263,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2pfxf9775m4ys/s-hpnck1fzr1-189jdma-ehxbwv0n548sa0r8gpcahzp2a/query-cache.bin",
+          "allocatedBytes": 272945152,
+          "logicalBytes": 272943095,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 491784,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5pw418s-0pf6ssh-dxwni0wrnjufjdaxvcnjxts19/query-cache.bin",
+          "allocatedBytes": 261570560,
+          "logicalBytes": 261569070,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 492483,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5yamovu-0k54lou-dxwni0wrnjufjdaxvcnjxts19/query-cache.bin",
+          "allocatedBytes": 253153280,
+          "logicalBytes": 253151800,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 715826,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-0261a846b3187ca6",
+          "allocatedBytes": 242708480,
+          "logicalBytes": 242707192,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 257733,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/MuxLayer",
+          "allocatedBytes": 241905664,
+          "logicalBytes": 241904808,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 786413,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-1cce42b8daa93e34",
+          "allocatedBytes": 241905664,
+          "logicalBytes": 241904808,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 578647,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/bundle/macos/MuxLayer.app/Contents/MacOS/MuxLayer",
+          "allocatedBytes": 241831936,
+          "logicalBytes": 241828152,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 742075,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-87e5ef672689fa94",
+          "allocatedBytes": 241831936,
+          "logicalBytes": 241828152,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 500260,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpna8d1jdx-09bk7tj-avkmqbylksdasnw05vcsjw3ig/query-cache.bin",
+          "allocatedBytes": 237780992,
+          "logicalBytes": 237780727,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 204707,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-2evyc6g9t0ouz/s-hpk11d3a6g-178h46u-50bdgxib0uienk99k2qbe95sc/dep-graph.bin",
+          "allocatedBytes": 236195840,
+          "logicalBytes": 236191949,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 706079,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-ad2a1978009df836",
+          "allocatedBytes": 234283008,
+          "logicalBytes": 234279688,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 728873,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/agentgate_lib-e4afe145566ffd6d",
+          "allocatedBytes": 234004480,
+          "logicalBytes": 234001600,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 777407,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/agentgate_lib-d1c180d14fc2df51",
+          "allocatedBytes": 233168896,
+          "logicalBytes": 233167136,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 684890,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-6fdb87feecd94f56",
+          "allocatedBytes": 232759296,
+          "logicalBytes": 232757208,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 808077,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-49d9b27888afd03e",
+          "allocatedBytes": 232755200,
+          "logicalBytes": 232752840,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 316706,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps/libagentgate_lib.rlib",
+          "allocatedBytes": 230256640,
+          "logicalBytes": 230252712,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 213469,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-10sm452jfvj6g/s-hpjyeidvh9-0u4oa4p-8evc9c8cax3dms3khc9u3dr6s/dep-graph.bin",
+          "allocatedBytes": 229834752,
+          "logicalBytes": 229834360,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499961,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2gx33nwscjquh/s-hpnac03cv3-00y5uhq-avkmqbylksdasnw05vcsjw3ig/query-cache.bin",
+          "allocatedBytes": 228827136,
+          "logicalBytes": 228823178,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 201913,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-29ouxj0mdn4qo/s-hpkwtzj7b0-1hbfark-2fjy0u7wxmvxlw4asyslbaao1/dep-graph.bin",
+          "allocatedBytes": 228192256,
+          "logicalBytes": 228188558,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 112886,
+          "path": "$HOME/Develop/app/go/src/rsync-code/.git/objects/pack/pack-802179f1b38a43b60fa9e2f69cf62510328c9ab3.idx",
+          "allocatedBytes": 222289920,
+          "logicalBytes": 222289852,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 669602,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/electron/dist/Electron.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+          "allocatedBytes": 202633216,
+          "logicalBytes": 202631744,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 730839,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-f16fadf9e182cb8a",
+          "allocatedBytes": 201461760,
+          "logicalBytes": 201460456,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499723,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1odiklikxwkgo/s-hpmlybxdq0-03d44mi-1joux6pkdzql0knpqhc1pi5k5/dep-graph.bin",
+          "allocatedBytes": 200765440,
+          "logicalBytes": 200763747,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 499710,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1odiklikxwkgo/s-hpmlip5w85-14io5x6-4dg9byb99gee4aod7jvevq73j/dep-graph.bin",
+          "allocatedBytes": 200503296,
+          "logicalBytes": 200499755,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 694382,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-58ff37d1721a32c7",
+          "allocatedBytes": 200470528,
+          "logicalBytes": 200469032,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 789880,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-042f09308d5aa39c",
+          "allocatedBytes": 200335360,
+          "logicalBytes": 200333208,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 768397,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/agentgate_lib-53fd8e477d289919",
+          "allocatedBytes": 197857280,
+          "logicalBytes": 197857072,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 704102,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/MuxLayer-b2614c31f2db82b1",
+          "allocatedBytes": 192860160,
+          "logicalBytes": 192859656,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 757165,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/agentgate_lib-ecb3f445403640dc",
+          "allocatedBytes": 191991808,
+          "logicalBytes": 191991152,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 749705,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libobjc2_app_kit-8ed16924ada17b8e.rlib",
+          "allocatedBytes": 187891712,
+          "logicalBytes": 187887864,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 491785,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/incremental/agentgate_lib-2s1o3a4h7drhv/s-hpm5yamovu-0k54lou-dxwni0wrnjufjdaxvcnjxts19/bcerg6y120ggokk6fvfkuginm.o",
+          "allocatedBytes": 181313536,
+          "logicalBytes": 181312248,
+          "nlink": 2,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 496710,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2x0j60okuu7nf/s-hpna2uao4f-0r1bm3o-548awcc4e4ux07qjoqzgobhaf/dep-graph.bin",
+          "allocatedBytes": 177639424,
+          "logicalBytes": 177639078,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 496706,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-2x0j60okuu7nf/s-hpn9xdfdrj-0lztelb-ab073smg9288ffpg44m0j3n6t/dep-graph.bin",
+          "allocatedBytes": 177414144,
+          "logicalBytes": 177410545,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 495114,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1y9x8b5xcmhkl/s-hpmlxvsuaq-1mz92ps-8awxl9z6hejsxy753o9xvrfza/dep-graph.bin",
+          "allocatedBytes": 177033216,
+          "logicalBytes": 177029482,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 495122,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/incremental/agentgate_lib-1y9x8b5xcmhkl/s-hpmlybxdq9-0oxw4hj-ei32jkdjgz7t36ticn7wn9dcz/dep-graph.bin",
+          "allocatedBytes": 175419392,
+          "logicalBytes": 175418542,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 195021,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-30ebsntdifuur/s-hpk10h5of0-0fakmlg-2o07bumx8hyz9zthbrss5j2gm/query-cache.bin",
+          "allocatedBytes": 173199360,
+          "logicalBytes": 173197027,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428496,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_agent-46a05239c42f6ce4.dSYM/Contents/Resources/DWARF/leveler_agent-46a05239c42f6ce4",
+          "allocatedBytes": 170610688,
+          "logicalBytes": 170606620,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428502,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_agent-9a4fe6678419ed47.dSYM/Contents/Resources/DWARF/leveler_agent-9a4fe6678419ed47",
+          "allocatedBytes": 170377216,
+          "logicalBytes": 170374039,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 428499,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/ma_restart_truth_test-265c0a2098e153c6.dSYM/Contents/Resources/DWARF/ma_restart_truth_test-265c0a2098e153c6",
+          "allocatedBytes": 167378944,
+          "logicalBytes": 167377692,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54096,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_agent-46a05239c42f6ce4",
+          "allocatedBytes": 166658048,
+          "logicalBytes": 166655216,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 56465,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_agent-9a4fe6678419ed47",
+          "allocatedBytes": 166326272,
+          "logicalBytes": 166322512,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 55933,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/ma_restart_truth_test-265c0a2098e153c6",
+          "allocatedBytes": 162615296,
+          "logicalBytes": 162614808,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54843,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/libleveler_app-0cfe581b9beca5d0.rlib",
+          "allocatedBytes": 161247232,
+          "logicalBytes": 161244360,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 54604,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/libleveler_app-a3f7d3a01593e3ff.rlib",
+          "allocatedBytes": 161128448,
+          "logicalBytes": 161127496,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 483122,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-40f515a391836332.dSYM/Contents/Resources/Relocations/aarch64/leveler-40f515a391836332.yml",
+          "allocatedBytes": 159178752,
+          "logicalBytes": 159177911,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 483126,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler-f0204e831e5e16a4.dSYM/Contents/Resources/Relocations/aarch64/leveler-f0204e831e5e16a4.yml",
+          "allocatedBytes": 158334976,
+          "logicalBytes": 158331695,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 52023,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/libobjc2_app_kit-bc51cb6e68931401.rlib",
+          "allocatedBytes": 157782016,
+          "logicalBytes": 157779912,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 52169,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/libobjc2_app_kit-402d20fd1a2017b0.rlib",
+          "allocatedBytes": 157712384,
+          "logicalBytes": 157711736,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 52990,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/libleveler_app-d0b34ef52c972da7.rlib",
+          "allocatedBytes": 155099136,
+          "logicalBytes": 155096904,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 539112,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental/agentgate_lib-0q8kk87qgptxf/s-hpiq5az99z-033tfy8-working/dep-graph.part.bin",
+          "allocatedBytes": 153636864,
+          "logicalBytes": 153633571,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 213444,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-10sm452jfvj6g/s-hpjyeidvh9-0u4oa4p-8evc9c8cax3dms3khc9u3dr6s/query-cache.bin",
+          "allocatedBytes": 145854464,
+          "logicalBytes": 145852810,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 539203,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental/agentgate_lib-1f0aq7b4j3at1/s-hpiqnecnlc-0crm5z7-736etxw7ijs3j40fu68ue9iti/dep-graph.bin",
+          "allocatedBytes": 141365248,
+          "logicalBytes": 141362282,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 539184,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental/agentgate_lib-1f0aq7b4j3at1/s-hpiqgofne3-0kfb37v-czvl9o7z5abbm4s1eugxljned/dep-graph.bin",
+          "allocatedBytes": 139767808,
+          "logicalBytes": 139766431,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 204675,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-2evyc6g9t0ouz/s-hpk11d3a6g-178h46u-50bdgxib0uienk99k2qbe95sc/query-cache.bin",
+          "allocatedBytes": 138752000,
+          "logicalBytes": 138751679,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 539042,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental/agentgate_lib-2ie1ljkkzhtf4/s-hpiq5azbwg-0f7ukr0-cno3v4ytkkd673ck5kbt9rxlc/dep-graph.bin",
+          "allocatedBytes": 138604544,
+          "logicalBytes": 138601151,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 539159,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/x86_64-pc-windows-gnu/debug/incremental/agentgate_lib-33jymecixuyz5/s-hpiq631068-19dnvr5-eyldxokh1ue150q13paqpxg9n/dep-graph.bin",
+          "allocatedBytes": 138596352,
+          "logicalBytes": 138595887,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 201881,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-29ouxj0mdn4qo/s-hpkwtzj7b0-1hbfark-2fjy0u7wxmvxlw4asyslbaao1/query-cache.bin",
+          "allocatedBytes": 135438336,
+          "logicalBytes": 135435665,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 316742,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps/libobjc2_app_kit-1ef60352c986e5dc.rlib",
+          "allocatedBytes": 135000064,
+          "logicalBytes": 134998400,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 483129,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/leveler_app-827c9a07e21686fb.dSYM/Contents/Resources/Relocations/aarch64/leveler_app-827c9a07e21686fb.yml",
+          "allocatedBytes": 132415488,
+          "logicalBytes": 132412087,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 67140,
+          "path": "$HOME/Develop/app/ios/hihat/.git/objects/pack/pack-c66f149ca04fbe4e48b0b3e3101044ae08f54339.pack",
+          "allocatedBytes": 131481600,
+          "logicalBytes": 131480890,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 169227,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/@next/swc-darwin-arm64/next-swc.darwin-arm64.node",
+          "allocatedBytes": 130105344,
+          "logicalBytes": 130105240,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 178146,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/@next/swc-darwin-arm64/next-swc.darwin-arm64.node",
+          "allocatedBytes": 130105344,
+          "logicalBytes": 130105240,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 179925,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/@next/swc-darwin-arm64/next-swc.darwin-arm64.node",
+          "allocatedBytes": 130105344,
+          "logicalBytes": 130105240,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 189649,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_client_protocol-3631vbwocdwgh/s-hpk0v4w0cf-18mcyu3-5edfp8ptl1xpiien62dbm2fh2/dep-graph.bin",
+          "allocatedBytes": 127709184,
+          "logicalBytes": 127708241,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 468214,
+          "path": "$HOME/Develop/app/go/src/gitcode-npc/tmp/npc-repos/mirrors/testyl001/test_template.git/objects/pack/pack-0932b624a711cdea8fd5b58daccf61a9dc3a98d1.pack",
+          "allocatedBytes": 127279104,
+          "logicalBytes": 127275755,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 202951,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_client_protocol-3c621de6juuit/s-hpk0x2u951-1gcoqjr-3sbr0wgbl212l8tzgllqigfk3/dep-graph.bin",
+          "allocatedBytes": 127016960,
+          "logicalBytes": 127016539,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 61776,
+          "path": "$HOME/Develop/app/other/deepseek-harness/.git/objects/pack/pack-3edd4a775a201d58cc04114043a02f8b9e6f44ad.pack",
+          "allocatedBytes": 123781120,
+          "logicalBytes": 123780585,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 186923,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-38q8uildkezxl/s-hpk0z4ydv6-03ho43z-7auw97v28dyl1p4t9w1omgeqv/dep-graph.bin",
+          "allocatedBytes": 121462784,
+          "logicalBytes": 121458738,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 206904,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_app-3a8mhchtrqn6z/s-hpk06fco4i-0fq2t46-6bxakni6sjx299u75456eiv0m/dep-graph.bin",
+          "allocatedBytes": 121401344,
+          "logicalBytes": 121398087,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 483132,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/deps/bot_work_foundation-d585a488deea52dc.dSYM/Contents/Resources/Relocations/aarch64/bot_work_foundation-d585a488deea52dc.yml",
+          "allocatedBytes": 120373248,
+          "logicalBytes": 120371093,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 185066,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_client_protocol-3r37mgnajmpir/s-hpkwtvb7dx-0e17b7j-e9i756lvx26itrxtf58lzgy9d/dep-graph.bin",
+          "allocatedBytes": 118837248,
+          "logicalBytes": 118834296,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 184689,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_client_protocol-15po6ahb656kh/s-hpk109cg94-0g9z6aa-99fu1q47zrciz2kpd4w060wo0/dep-graph.bin",
+          "allocatedBytes": 118722560,
+          "logicalBytes": 118722298,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 191605,
+          "path": "$HOME/Develop/app/CodeLeveler/target/debug/incremental/leveler_client_protocol-03jr96jb76od1/s-hpjyddgig8-0papmvr-b4c07jq2wmmhn85joo9y2ovst/dep-graph.bin",
+          "allocatedBytes": 117747712,
+          "logicalBytes": 117743742,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 316052,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/release/deps/libobjc2_app_kit-1ef60352c986e5dc.rmeta",
+          "allocatedBytes": 117571584,
+          "logicalBytes": 117571170,
+          "nlink": 1,
+          "nlinkKnown": true
+        },
+        {
+          "fileId": 801962,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri/target/debug/deps/libobjc2_app_kit-8ed16924ada17b8e.rmeta",
+          "allocatedBytes": 116023296,
+          "logicalBytes": 116020516,
+          "nlink": 1,
+          "nlinkKnown": true
+        }
+      ],
+      "unclassifiedExclusive": [
+        {
+          "id": 3,
+          "path": "$HOME/Develop/app/go",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1981898752,
+          "unclassifiedFiles": 9955,
+          "directBytes": 12288
+        },
+        {
+          "id": 21,
+          "path": "$HOME/Develop/app/mimoooo",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 113000448,
+          "unclassifiedFiles": 84,
+          "directBytes": 17162240
+        },
+        {
+          "id": 11,
+          "path": "$HOME/Develop/app/CodeLeveler-r5-1-final",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 107466752,
+          "unclassifiedFiles": 1,
+          "directBytes": 107466752
+        },
+        {
+          "id": 7,
+          "path": "$HOME/Develop/app/other",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 76083200,
+          "unclassifiedFiles": 1158,
+          "directBytes": 0
+        },
+        {
+          "id": 14,
+          "path": "$HOME/Develop/app/ios",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 60919808,
+          "unclassifiedFiles": 1980,
+          "directBytes": 12288
+        },
+        {
+          "id": 9,
+          "path": "$HOME/Develop/app/java",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 49922048,
+          "unclassifiedFiles": 50,
+          "directBytes": 12288
+        },
+        {
+          "id": 20,
+          "path": "$HOME/Develop/app/csdn",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 36478976,
+          "unclassifiedFiles": 1464,
+          "directBytes": 53248
+        },
+        {
+          "id": 6,
+          "path": "$HOME/Develop/app/homebrew-tap",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 225280,
+          "unclassifiedFiles": 47,
+          "directBytes": 4096
+        },
+        {
+          "id": 17,
+          "path": "$HOME/Develop/app/viod",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 4096,
+          "unclassifiedFiles": 1,
+          "directBytes": 0
+        }
+      ],
+      "unclassifiedRawDirectories": [
+        {
+          "id": 3,
+          "path": "$HOME/Develop/app/go",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 1981898752,
+          "unclassifiedFiles": 9955,
+          "directBytes": 12288
+        },
+        {
+          "id": 27,
+          "path": "$HOME/Develop/app/go/src",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 1662820352,
+          "unclassifiedFiles": 9593,
+          "directBytes": 28672
+        },
+        {
+          "id": 194,
+          "path": "$HOME/Develop/app/go/src/github.com",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 896466944,
+          "unclassifiedFiles": 4193,
+          "directBytes": 12288
+        },
+        {
+          "id": 935,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 896442368,
+          "unclassifiedFiles": 4191,
+          "directBytes": 16384
+        },
+        {
+          "id": 3277,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 896159744,
+          "unclassifiedFiles": 4144,
+          "directBytes": 77824
+        },
+        {
+          "id": 11548,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build",
+          "depth": 6,
+          "unclassifiedAllocatedBytes": 893202432,
+          "unclassifiedFiles": 3598,
+          "directBytes": 67842048
+        },
+        {
+          "id": 22455,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 776544256,
+          "unclassifiedFiles": 3580,
+          "directBytes": 8192
+        },
+        {
+          "id": 192,
+          "path": "$HOME/Develop/app/go/src/ops",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 766312448,
+          "unclassifiedFiles": 5396,
+          "directBytes": 24576
+        },
+        {
+          "id": 1027,
+          "path": "$HOME/Develop/app/go/src/ops/perf",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 718352384,
+          "unclassifiedFiles": 309,
+          "directBytes": 4096
+        },
+        {
+          "id": 4149,
+          "path": "$HOME/Develop/app/go/src/ops/perf/.run",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 718245888,
+          "unclassifiedFiles": 292,
+          "directBytes": 718245888
+        },
+        {
+          "id": 29979,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 409448448,
+          "unclassifiedFiles": 2211,
+          "directBytes": 0
+        },
+        {
+          "id": 29977,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 352784384,
+          "unclassifiedFiles": 1358,
+          "directBytes": 241389568
+        },
+        {
+          "id": 25,
+          "path": "$HOME/Develop/app/go/bin",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 316088320,
+          "unclassifiedFiles": 21,
+          "directBytes": 316088320
+        },
+        {
+          "id": 36819,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 273326080,
+          "unclassifiedFiles": 2095,
+          "directBytes": 0
+        },
+        {
+          "id": 47306,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/ExplicitPrecompiledModules",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 218480640,
+          "unclassifiedFiles": 896,
+          "directBytes": 218480640
+        },
+        {
+          "id": 36820,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 136122368,
+          "unclassifiedFiles": 116,
+          "directBytes": 0
+        },
+        {
+          "id": 47295,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 136122368,
+          "unclassifiedFiles": 116,
+          "directBytes": 2367488
+        },
+        {
+          "id": 21,
+          "path": "$HOME/Develop/app/mimoooo",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 113000448,
+          "unclassifiedFiles": 84,
+          "directBytes": 17162240
+        },
+        {
+          "id": 11,
+          "path": "$HOME/Develop/app/CodeLeveler-r5-1-final",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 107466752,
+          "unclassifiedFiles": 1,
+          "directBytes": 107466752
+        },
+        {
+          "id": 269,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 95838208,
+          "unclassifiedFiles": 76,
+          "directBytes": 40960
+        },
+        {
+          "id": 53443,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/App.framework",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 82845696,
+          "unclassifiedFiles": 12,
+          "directBytes": 0
+        },
+        {
+          "id": 58804,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/App.framework/Versions",
+          "depth": 12,
+          "unclassifiedAllocatedBytes": 82845696,
+          "unclassifiedFiles": 12,
+          "directBytes": 0
+        },
+        {
+          "id": 62269,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/App.framework/Versions/A",
+          "depth": 13,
+          "unclassifiedAllocatedBytes": 82845696,
+          "unclassifiedFiles": 12,
+          "directBytes": 20480
+        },
+        {
+          "id": 64151,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/App.framework/Versions/A/Resources",
+          "depth": 14,
+          "unclassifiedAllocatedBytes": 82825216,
+          "unclassifiedFiles": 11,
+          "directBytes": 4096
+        },
+        {
+          "id": 65398,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/App.framework/Versions/A/Resources/flutter_assets",
+          "depth": 15,
+          "unclassifiedAllocatedBytes": 82821120,
+          "unclassifiedFiles": 10,
+          "directBytes": 81149952
+        },
+        {
+          "id": 7,
+          "path": "$HOME/Develop/app/other",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 76083200,
+          "unclassifiedFiles": 1158,
+          "directBytes": 0
+        },
+        {
+          "id": 66,
+          "path": "$HOME/Develop/app/other/Echo-Loop",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 76083200,
+          "unclassifiedFiles": 1158,
+          "directBytes": 229376
+        },
+        {
+          "id": 14,
+          "path": "$HOME/Develop/app/ios",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 60919808,
+          "unclassifiedFiles": 1980,
+          "directBytes": 12288
+        },
+        {
+          "id": 9,
+          "path": "$HOME/Develop/app/java",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 49922048,
+          "unclassifiedFiles": 50,
+          "directBytes": 12288
+        },
+        {
+          "id": 39,
+          "path": "$HOME/Develop/app/java/jenkins-hpi",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 49516544,
+          "unclassifiedFiles": 40,
+          "directBytes": 8245248
+        },
+        {
+          "id": 53439,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/FlutterMacOS.framework",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 48529408,
+          "unclassifiedFiles": 21,
+          "directBytes": 0
+        },
+        {
+          "id": 58801,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/FlutterMacOS.framework/Versions",
+          "depth": 12,
+          "unclassifiedAllocatedBytes": 48529408,
+          "unclassifiedFiles": 21,
+          "directBytes": 0
+        },
+        {
+          "id": 62272,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Products/Debug/FlutterMacOS.framework/Versions/A",
+          "depth": 13,
+          "unclassifiedAllocatedBytes": 48529408,
+          "unclassifiedFiles": 21,
+          "directBytes": 47538176
+        },
+        {
+          "id": 22454,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/test_cache",
+          "depth": 7,
+          "unclassifiedAllocatedBytes": 46710784,
+          "unclassifiedFiles": 1,
+          "directBytes": 0
+        },
+        {
+          "id": 29953,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/test_cache/build",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 46710784,
+          "unclassifiedFiles": 1,
+          "directBytes": 46710784
+        },
+        {
+          "id": 413,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 41271296,
+          "unclassifiedFiles": 38,
+          "directBytes": 28672
+        },
+        {
+          "id": 1850,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 41168896,
+          "unclassifiedFiles": 15,
+          "directBytes": 0
+        },
+        {
+          "id": 391,
+          "path": "$HOME/Develop/app/other/Echo-Loop/.git",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 41132032,
+          "unclassifiedFiles": 25,
+          "directBytes": 155648
+        },
+        {
+          "id": 1517,
+          "path": "$HOME/Develop/app/other/Echo-Loop/.git/objects",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 40898560,
+          "unclassifiedFiles": 3,
+          "directBytes": 0
+        },
+        {
+          "id": 5696,
+          "path": "$HOME/Develop/app/other/Echo-Loop/.git/objects/pack",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 40898560,
+          "unclassifiedFiles": 3,
+          "directBytes": 40898560
+        },
+        {
+          "id": 1026,
+          "path": "$HOME/Develop/app/go/src/ops/.git",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 40886272,
+          "unclassifiedFiles": 4765,
+          "directBytes": 114688
+        },
+        {
+          "id": 4165,
+          "path": "$HOME/Develop/app/go/src/ops/.git/objects",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 40165376,
+          "unclassifiedFiles": 4662,
+          "directBytes": 0
+        },
+        {
+          "id": 47300,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/XCBuildData",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 38854656,
+          "unclassifiedFiles": 497,
+          "directBytes": 10547200
+        },
+        {
+          "id": 99,
+          "path": "$HOME/Develop/app/ios/Petrichor",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 38035456,
+          "unclassifiedFiles": 217,
+          "directBytes": 57344
+        },
+        {
+          "id": 20,
+          "path": "$HOME/Develop/app/csdn",
+          "depth": 1,
+          "unclassifiedAllocatedBytes": 36478976,
+          "unclassifiedFiles": 1464,
+          "directBytes": 53248
+        },
+        {
+          "id": 105,
+          "path": "$HOME/Develop/app/csdn/DevOrder",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 36425728,
+          "unclassifiedFiles": 1462,
+          "directBytes": 57344
+        },
+        {
+          "id": 915,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/output",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 35893248,
+          "unclassifiedFiles": 22,
+          "directBytes": 12128256
+        },
+        {
+          "id": 820,
+          "path": "$HOME/Develop/app/csdn/DevOrder/.git",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 34902016,
+          "unclassifiedFiles": 1295,
+          "directBytes": 303104
+        },
+        {
+          "id": 2608,
+          "path": "$HOME/Develop/app/csdn/DevOrder/.git/objects",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 33255424,
+          "unclassifiedFiles": 1079,
+          "directBytes": 0
+        },
+        {
+          "id": 628,
+          "path": "$HOME/Develop/app/ios/Petrichor/.git",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 30666752,
+          "unclassifiedFiles": 25,
+          "directBytes": 40960
+        },
+        {
+          "id": 2223,
+          "path": "$HOME/Develop/app/ios/Petrichor/.git/objects",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 30547968,
+          "unclassifiedFiles": 3,
+          "directBytes": 0
+        },
+        {
+          "id": 8954,
+          "path": "$HOME/Develop/app/ios/Petrichor/.git/objects/pack",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 30547968,
+          "unclassifiedFiles": 3,
+          "directBytes": 30547968
+        },
+        {
+          "id": 11118,
+          "path": "$HOME/Develop/app/csdn/DevOrder/.git/objects/pack",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 27635712,
+          "unclassifiedFiles": 57,
+          "directBytes": 27635712
+        },
+        {
+          "id": 916,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/audio",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 23781376,
+          "unclassifiedFiles": 9,
+          "directBytes": 13758464
+        },
+        {
+          "id": 393,
+          "path": "$HOME/Develop/app/other/Echo-Loop/assets",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 20684800,
+          "unclassifiedFiles": 31,
+          "directBytes": 0
+        },
+        {
+          "id": 918,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/assets",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 15155200,
+          "unclassifiedFiles": 5,
+          "directBytes": 15155200
+        },
+        {
+          "id": 29974,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/SDKStatCaches.noindex",
+          "depth": 8,
+          "unclassifiedAllocatedBytes": 14270464,
+          "unclassifiedFiles": 1,
+          "directBytes": 14270464
+        },
+        {
+          "id": 2926,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/output/frames",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 13373440,
+          "unclassifiedFiles": 11,
+          "directBytes": 10387456
+        },
+        {
+          "id": 1502,
+          "path": "$HOME/Develop/app/other/Echo-Loop/assets/fonts",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 12509184,
+          "unclassifiedFiles": 5,
+          "directBytes": 0
+        },
+        {
+          "id": 5718,
+          "path": "$HOME/Develop/app/other/Echo-Loop/assets/fonts/pdf",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 12509184,
+          "unclassifiedFiles": 5,
+          "directBytes": 12509184
+        },
+        {
+          "id": 913,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/comparisons",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 11931648,
+          "unclassifiedFiles": 6,
+          "directBytes": 11931648
+        },
+        {
+          "id": 2927,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/output/frames_seg02",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 10391552,
+          "unclassifiedFiles": 4,
+          "directBytes": 10391552
+        },
+        {
+          "id": 2729,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/audio/segments",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 10022912,
+          "unclassifiedFiles": 6,
+          "directBytes": 10022912
+        },
+        {
+          "id": 914,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/analysis",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 9015296,
+          "unclassifiedFiles": 29,
+          "directBytes": 90112
+        },
+        {
+          "id": 2985,
+          "path": "$HOME/Develop/app/mimoooo/R8-H3-replication/analysis/frames",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 8925184,
+          "unclassifiedFiles": 17,
+          "directBytes": 8925184
+        },
+        {
+          "id": 100,
+          "path": "$HOME/Develop/app/ios/WakaAI",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 8736768,
+          "unclassifiedFiles": 539,
+          "directBytes": 20480
+        },
+        {
+          "id": 7286,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects/3d",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 8232960,
+          "unclassifiedFiles": 1,
+          "directBytes": 8232960
+        },
+        {
+          "id": 7289,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects/ed",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 8232960,
+          "unclassifiedFiles": 1,
+          "directBytes": 8232960
+        },
+        {
+          "id": 7292,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects/9f",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 8232960,
+          "unclassifiedFiles": 1,
+          "directBytes": 8232960
+        },
+        {
+          "id": 7285,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects/69",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 8224768,
+          "unclassifiedFiles": 1,
+          "directBytes": 8224768
+        },
+        {
+          "id": 7288,
+          "path": "$HOME/Develop/app/java/jenkins-hpi/.git/objects/9c",
+          "depth": 5,
+          "unclassifiedAllocatedBytes": 8204288,
+          "unclassifiedFiles": 1,
+          "directBytes": 8204288
+        },
+        {
+          "id": 101,
+          "path": "$HOME/Develop/app/ios/MusicBox",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 7987200,
+          "unclassifiedFiles": 1008,
+          "directBytes": 98304
+        },
+        {
+          "id": 389,
+          "path": "$HOME/Develop/app/other/Echo-Loop/lib",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 7426048,
+          "unclassifiedFiles": 572,
+          "directBytes": 28672
+        },
+        {
+          "id": 37366,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/38LZ62VXHUB5O",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 7417856,
+          "unclassifiedFiles": 86,
+          "directBytes": 7417856
+        },
+        {
+          "id": 37369,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/1BO4IZJ8R4JYJ",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 7217152,
+          "unclassifiedFiles": 80,
+          "directBytes": 7217152
+        },
+        {
+          "id": 53422,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/XCBuildData/eae6fa23ea6a81b1930c69a7c9238170.xcbuilddata",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 7077888,
+          "unclassifiedFiles": 120,
+          "directBytes": 4751360
+        },
+        {
+          "id": 37361,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3PF4NQALOKGLJ",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 7049216,
+          "unclassifiedFiles": 76,
+          "directBytes": 7049216
+        },
+        {
+          "id": 53421,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/XCBuildData/a82f4f665d9da9505da9ae677a86dbfc.xcbuilddata",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 7004160,
+          "unclassifiedFiles": 120,
+          "directBytes": 4702208
+        },
+        {
+          "id": 53423,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/XCBuildData/474ba04db6ffb1433d2819a271f98cd6.xcbuilddata",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 7004160,
+          "unclassifiedFiles": 120,
+          "directBytes": 4702208
+        },
+        {
+          "id": 53424,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/XCBuildData/5c60903f8ec5c0440ed344282290a32c.xcbuilddata",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 7004160,
+          "unclassifiedFiles": 120,
+          "directBytes": 4702208
+        },
+        {
+          "id": 37357,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/YONU57HG1C4J",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6918144,
+          "unclassifiedFiles": 72,
+          "directBytes": 6918144
+        },
+        {
+          "id": 37363,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/2O7GBXYI8BGRT",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6893568,
+          "unclassifiedFiles": 71,
+          "directBytes": 6893568
+        },
+        {
+          "id": 37368,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/1U9YAHW3Z04X9",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6737920,
+          "unclassifiedFiles": 72,
+          "directBytes": 6737920
+        },
+        {
+          "id": 37352,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3EWWH6JDB0CKI",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6647808,
+          "unclassifiedFiles": 63,
+          "directBytes": 6647808
+        },
+        {
+          "id": 37362,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/QB3JZSTCTH16",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6623232,
+          "unclassifiedFiles": 68,
+          "directBytes": 6623232
+        },
+        {
+          "id": 37360,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/T3NW1ATCHGY2",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6529024,
+          "unclassifiedFiles": 66,
+          "directBytes": 6529024
+        },
+        {
+          "id": 37372,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/2MSI67VNSAX4I",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 6529024,
+          "unclassifiedFiles": 66,
+          "directBytes": 6529024
+        },
+        {
+          "id": 98,
+          "path": "$HOME/Develop/app/ios/wakoo",
+          "depth": 2,
+          "unclassifiedAllocatedBytes": 6119424,
+          "unclassifiedFiles": 211,
+          "directBytes": 16384
+        },
+        {
+          "id": 47298,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/Pods.build",
+          "depth": 10,
+          "unclassifiedAllocatedBytes": 5566464,
+          "unclassifiedFiles": 292,
+          "directBytes": 0
+        },
+        {
+          "id": 53419,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/Build/Intermediates.noindex/Pods.build/Debug",
+          "depth": 11,
+          "unclassifiedAllocatedBytes": 5566464,
+          "unclassifiedFiles": 292,
+          "directBytes": 0
+        },
+        {
+          "id": 1498,
+          "path": "$HOME/Develop/app/other/Echo-Loop/assets/screenshots",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 5410816,
+          "unclassifiedFiles": 9,
+          "directBytes": 5410816
+        },
+        {
+          "id": 626,
+          "path": "$HOME/Develop/app/ios/Petrichor/.github",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 5402624,
+          "unclassifiedFiles": 18,
+          "directBytes": 4096
+        },
+        {
+          "id": 2238,
+          "path": "$HOME/Develop/app/ios/Petrichor/.github/assets",
+          "depth": 4,
+          "unclassifiedAllocatedBytes": 5369856,
+          "unclassifiedFiles": 11,
+          "directBytes": 5369856
+        },
+        {
+          "id": 37358,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/1KQHII07LR9I3",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5267456,
+          "unclassifiedFiles": 55,
+          "directBytes": 5267456
+        },
+        {
+          "id": 37353,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3UBD1NXM81ED0",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5206016,
+          "unclassifiedFiles": 53,
+          "directBytes": 5206016
+        },
+        {
+          "id": 37373,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3MV5JXLDLGU81",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5206016,
+          "unclassifiedFiles": 53,
+          "directBytes": 5206016
+        },
+        {
+          "id": 675,
+          "path": "$HOME/Develop/app/ios/MusicBox/.git",
+          "depth": 3,
+          "unclassifiedAllocatedBytes": 5115904,
+          "unclassifiedFiles": 837,
+          "directBytes": 45056
+        },
+        {
+          "id": 37367,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3M0OWG8M8YL6X",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5054464,
+          "unclassifiedFiles": 49,
+          "directBytes": 5054464
+        },
+        {
+          "id": 37370,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/3IV0YJN9WBY46",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5054464,
+          "unclassifiedFiles": 49,
+          "directBytes": 5054464
+        },
+        {
+          "id": 37374,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/YanKe/build/macos/ModuleCache.noindex/2MOA52K005G89",
+          "depth": 9,
+          "unclassifiedAllocatedBytes": 5054464,
+          "unclassifiedFiles": 49,
+          "directBytes": 5054464
+        }
+      ],
+      "projects": [
+        {
+          "id": 3280,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 122319548416,
+          "logicalBytes": 121744963050,
+          "files": 252259,
+          "dirs": 9159,
+          "directBytes": 544768,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11510,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/src-tauri",
+          "depth": 6,
+          "category": "rust",
+          "allocatedBytes": 114271444992,
+          "logicalBytes": 113898109088,
+          "files": 161586,
+          "dirs": 5079,
+          "directBytes": 262144,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 23,
+          "path": "$HOME/Develop/app/CodeLeveler",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 32587161600,
+          "logicalBytes": 32407584287,
+          "files": 74440,
+          "dirs": 6024,
+          "directBytes": 536576,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 3276,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore",
+          "depth": 5,
+          "category": "rust",
+          "allocatedBytes": 3039571968,
+          "logicalBytes": 2827921733,
+          "files": 94631,
+          "dirs": 583,
+          "directBytes": 126509056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 185,
+          "path": "$HOME/Develop/app/go/src/rsync-code",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 2456604672,
+          "logicalBytes": 2456085124,
+          "files": 201,
+          "dirs": 81,
+          "directBytes": 57344,
+          "ecosystem": "go"
+        },
+        {
+          "id": 197,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 1714319360,
+          "logicalBytes": 1613119109,
+          "files": 33093,
+          "dirs": 4002,
+          "directBytes": 60686336,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 811,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 916676608,
+          "logicalBytes": 843263611,
+          "files": 25584,
+          "dirs": 2182,
+          "directBytes": 507904,
+          "ecosystem": "node"
+        },
+        {
+          "id": 189,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 861175808,
+          "logicalBytes": 792956291,
+          "files": 23871,
+          "dirs": 2019,
+          "directBytes": 4198400,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 665,
+          "path": "$HOME/Develop/app/ios/MusicBox/TagLibService",
+          "depth": 3,
+          "category": "swift",
+          "allocatedBytes": 770158592,
+          "logicalBytes": 773241089,
+          "files": 14340,
+          "dirs": 3545,
+          "directBytes": 12288,
+          "ecosystem": "swift"
+        },
+        {
+          "id": 65,
+          "path": "$HOME/Develop/app/other/codex",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 690335744,
+          "logicalBytes": 671432814,
+          "files": 6727,
+          "dirs": 1023,
+          "directBytes": 1953792,
+          "ecosystem": "node"
+        },
+        {
+          "id": 4580,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 630554624,
+          "logicalBytes": 593826066,
+          "files": 13319,
+          "dirs": 1849,
+          "directBytes": 266240,
+          "ecosystem": "node"
+        },
+        {
+          "id": 3275,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 583667712,
+          "logicalBytes": 544056473,
+          "files": 14252,
+          "dirs": 1370,
+          "directBytes": 6070272,
+          "ecosystem": "go"
+        },
+        {
+          "id": 3281,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin",
+          "depth": 5,
+          "category": "docker",
+          "allocatedBytes": 478400512,
+          "logicalBytes": 349177184,
+          "files": 42533,
+          "dirs": 4597,
+          "directBytes": 311296,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 22306,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin/web/admin",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 458993664,
+          "logicalBytes": 332279266,
+          "files": 41682,
+          "dirs": 4317,
+          "directBytes": 335872,
+          "ecosystem": "node"
+        },
+        {
+          "id": 1017,
+          "path": "$HOME/Develop/app/go/src/ops/frontend",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 454184960,
+          "logicalBytes": 409930080,
+          "files": 15639,
+          "dirs": 1361,
+          "directBytes": 348160,
+          "ecosystem": "node"
+        },
+        {
+          "id": 1020,
+          "path": "$HOME/Develop/app/go/src/ops/admin",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 441028608,
+          "logicalBytes": 387499565,
+          "files": 18395,
+          "dirs": 2457,
+          "directBytes": 335872,
+          "ecosystem": "node"
+        },
+        {
+          "id": 190,
+          "path": "$HOME/Develop/app/go/src/gitcode-npc",
+          "depth": 3,
+          "category": "docker",
+          "allocatedBytes": 431964160,
+          "logicalBytes": 427720671,
+          "files": 1429,
+          "dirs": 451,
+          "directBytes": 91172864,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 15,
+          "path": "$HOME/Develop/app/MeshVia",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 425029632,
+          "logicalBytes": 338054210,
+          "files": 24680,
+          "dirs": 1858,
+          "directBytes": 131072,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 815,
+          "path": "$HOME/Develop/app/csdn/DevOrder/backend",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 390086656,
+          "logicalBytes": 387263848,
+          "files": 1285,
+          "dirs": 181,
+          "directBytes": 106496,
+          "ecosystem": "go"
+        },
+        {
+          "id": 12,
+          "path": "$HOME/Develop/app/AI-Media",
+          "depth": 1,
+          "category": "go",
+          "allocatedBytes": 382554112,
+          "logicalBytes": 379878171,
+          "files": 949,
+          "dirs": 367,
+          "directBytes": 45056,
+          "ecosystem": "go"
+        },
+        {
+          "id": 71,
+          "path": "$HOME/Develop/app/other/deepseek-harness",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 364335104,
+          "logicalBytes": 319612368,
+          "files": 17017,
+          "dirs": 2939,
+          "directBytes": 2670592,
+          "ecosystem": "node"
+        },
+        {
+          "id": 24016,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/electron",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 323330048,
+          "logicalBytes": 322423750,
+          "files": 269,
+          "dirs": 311,
+          "directBytes": 1191936,
+          "ecosystem": "node"
+        },
+        {
+          "id": 2600,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/.next-dev",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 319619072,
+          "logicalBytes": 318150267,
+          "files": 604,
+          "dirs": 96,
+          "directBytes": 1863680,
+          "ecosystem": "node"
+        },
+        {
+          "id": 1124,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/web-next",
+          "depth": 4,
+          "category": "node",
+          "allocatedBytes": 317300736,
+          "logicalBytes": 222513229,
+          "files": 30485,
+          "dirs": 3536,
+          "directBytes": 167936,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11557,
+          "path": "$HOME/Develop/app/csdn/DevOrder/tmp/run/next-build-conflict-20261012",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 314691584,
+          "logicalBytes": 314088245,
+          "files": 277,
+          "dirs": 104,
+          "directBytes": 1183744,
+          "ecosystem": "node"
+        },
+        {
+          "id": 183,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 292503552,
+          "logicalBytes": 281452014,
+          "files": 4165,
+          "dirs": 719,
+          "directBytes": 4878336,
+          "ecosystem": "node"
+        },
+        {
+          "id": 19,
+          "path": "$HOME/Develop/app/atomcode",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 271286272,
+          "logicalBytes": 260930947,
+          "files": 3923,
+          "dirs": 643,
+          "directBytes": 557056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 4525,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/web/admin",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 262508544,
+          "logicalBytes": 219556465,
+          "files": 14651,
+          "dirs": 1555,
+          "directBytes": 155648,
+          "ecosystem": "node"
+        },
+        {
+          "id": 75,
+          "path": "$HOME/Develop/app/other/cc-switch",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 259706880,
+          "logicalBytes": 186254684,
+          "files": 22941,
+          "dirs": 393,
+          "directBytes": 864256,
+          "ecosystem": "node"
+        },
+        {
+          "id": 810,
+          "path": "$HOME/Develop/app/csdn/DevOrder/admin-web",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 256413696,
+          "logicalBytes": 209232243,
+          "files": 17029,
+          "dirs": 1965,
+          "directBytes": 155648,
+          "ecosystem": "node"
+        },
+        {
+          "id": 13,
+          "path": "$HOME/Develop/app/CodeLeveler-bot-system-r0",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 227684352,
+          "logicalBytes": 217324515,
+          "files": 4740,
+          "dirs": 563,
+          "directBytes": 528384,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 4,
+          "path": "$HOME/Develop/app/CodeLeveler-mindspace-ui-v1-2-design",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 220635136,
+          "logicalBytes": 210599601,
+          "files": 4599,
+          "dirs": 527,
+          "directBytes": 528384,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 22469,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit/web/admin",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 215429120,
+          "logicalBytes": 187604611,
+          "files": 10457,
+          "dirs": 761,
+          "directBytes": 143360,
+          "ecosystem": "node"
+        },
+        {
+          "id": 643,
+          "path": "$HOME/Develop/app/MeshVia/apps/client",
+          "depth": 3,
+          "category": "node",
+          "allocatedBytes": 215015424,
+          "logicalBytes": 197883690,
+          "files": 5759,
+          "dirs": 883,
+          "directBytes": 110592,
+          "ecosystem": "node"
+        },
+        {
+          "id": 77,
+          "path": "$HOME/Develop/app/other/grok-build",
+          "depth": 2,
+          "category": "rust",
+          "allocatedBytes": 210833408,
+          "logicalBytes": 200265989,
+          "files": 4529,
+          "dirs": 631,
+          "directBytes": 1204224,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 5,
+          "path": "$HOME/Develop/app/DevSpace",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 200417280,
+          "logicalBytes": 197956708,
+          "files": 890,
+          "dirs": 333,
+          "directBytes": 45056,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 97,
+          "path": "$HOME/Develop/app/ios/hihat",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 180236288,
+          "logicalBytes": 179047948,
+          "files": 444,
+          "dirs": 48,
+          "directBytes": 4694016,
+          "ecosystem": "node"
+        },
+        {
+          "id": 13151,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/next",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 161619968,
+          "logicalBytes": 141220235,
+          "files": 7333,
+          "dirs": 637,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 12948,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/next",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 161280000,
+          "logicalBytes": 141023718,
+          "files": 7278,
+          "dirs": 634,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10754,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/next",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 160350208,
+          "logicalBytes": 139960293,
+          "files": 7325,
+          "dirs": 635,
+          "directBytes": 217088,
+          "ecosystem": "node"
+        },
+        {
+          "id": 20985,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/@next/swc-darwin-arm64",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 22965,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/@next/swc-darwin-arm64",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 23300,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/@next/swc-darwin-arm64",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 130113536,
+          "logicalBytes": 130105735,
+          "files": 3,
+          "dirs": 0,
+          "directBytes": 130113536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10,
+          "path": "$HOME/Develop/app/clv-final",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 120549376,
+          "logicalBytes": 116287049,
+          "files": 1903,
+          "dirs": 354,
+          "directBytes": 385024,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 11655,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe/node_modules/.vite/deps-root-owned-backup",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 110211072,
+          "logicalBytes": 108307268,
+          "files": 784,
+          "dirs": 0,
+          "directBytes": 110211072,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11656,
+          "path": "$HOME/Develop/app/go/src/gitcode-enterprise-fe/node_modules/.vite/deps",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 108863488,
+          "logicalBytes": 107026033,
+          "files": 762,
+          "dirs": 0,
+          "directBytes": 108863488,
+          "ecosystem": "node"
+        },
+        {
+          "id": 29991,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/scripts/cleanup-engine-audit/bench-muxlayer",
+          "depth": 8,
+          "category": "rust",
+          "allocatedBytes": 106758144,
+          "logicalBytes": 105733245,
+          "files": 324,
+          "dirs": 81,
+          "directBytes": 12288,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 193,
+          "path": "$HOME/Develop/app/go/src/MaFlexi",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 93089792,
+          "logicalBytes": 90862313,
+          "files": 806,
+          "dirs": 264,
+          "directBytes": 54726656,
+          "ecosystem": "go"
+        },
+        {
+          "id": 1276,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/atomcode",
+          "depth": 4,
+          "category": "docker",
+          "allocatedBytes": 90783744,
+          "logicalBytes": 90763641,
+          "files": 7,
+          "dirs": 0,
+          "directBytes": 90783744,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 70,
+          "path": "$HOME/Develop/app/other/pi",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 86278144,
+          "logicalBytes": 82970293,
+          "files": 1367,
+          "dirs": 178,
+          "directBytes": 315392,
+          "ecosystem": "node"
+        },
+        {
+          "id": 67,
+          "path": "$HOME/Develop/app/other/DeepSeek-Reasonix",
+          "depth": 2,
+          "category": "go",
+          "allocatedBytes": 80187392,
+          "logicalBytes": 76302539,
+          "files": 1680,
+          "dirs": 218,
+          "directBytes": 135168,
+          "ecosystem": "go"
+        },
+        {
+          "id": 322,
+          "path": "$HOME/Develop/app/other/codex/codex-rs",
+          "depth": 3,
+          "category": "rust",
+          "allocatedBytes": 69984256,
+          "logicalBytes": 54607061,
+          "files": 5638,
+          "dirs": 714,
+          "directBytes": 446464,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 24725,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/web/admin/node_modules/echarts",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 63668224,
+          "logicalBytes": 60297703,
+          "files": 1347,
+          "dirs": 186,
+          "directBytes": 143360,
+          "ecosystem": "node"
+        },
+        {
+          "id": 30,
+          "path": "$HOME/Develop/app/java/gitcode",
+          "depth": 2,
+          "category": "java",
+          "allocatedBytes": 63430656,
+          "logicalBytes": 60932821,
+          "files": 952,
+          "dirs": 208,
+          "directBytes": 16384,
+          "ecosystem": "java"
+        },
+        {
+          "id": 24700,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/web/admin/node_modules/element-plus",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 62054400,
+          "logicalBytes": 43291397,
+          "files": 6814,
+          "dirs": 845,
+          "directBytes": 782336,
+          "ecosystem": "node"
+        },
+        {
+          "id": 38646,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/web-next/node_modules/.pnpm/antd@5.29.3_react-dom@18.3.1_react@18.3.1__react@18.3.1/node_modules/antd",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 60420096,
+          "logicalBytes": 48376800,
+          "files": 3755,
+          "dirs": 380,
+          "directBytes": 40960,
+          "ecosystem": "node"
+        },
+        {
+          "id": 37652,
+          "path": "$HOME/Develop/app/go/src/gitcode-npc/tmp/npc-repos/npc-35/testyl001/test_template/MergeRequest-257",
+          "depth": 9,
+          "category": "java",
+          "allocatedBytes": 59973632,
+          "logicalBytes": 59562412,
+          "files": 130,
+          "dirs": 32,
+          "directBytes": 59482112,
+          "ecosystem": "java"
+        },
+        {
+          "id": 38,
+          "path": "$HOME/Develop/app/java/Gitee-Jenkins-Plugin-master",
+          "depth": 2,
+          "category": "java",
+          "allocatedBytes": 58880000,
+          "logicalBytes": 55907176,
+          "files": 1001,
+          "dirs": 465,
+          "directBytes": 86016,
+          "ecosystem": "java"
+        },
+        {
+          "id": 73,
+          "path": "$HOME/Develop/app/other/open-code-review",
+          "depth": 2,
+          "category": "go",
+          "allocatedBytes": 57176064,
+          "logicalBytes": 55399590,
+          "files": 682,
+          "dirs": 213,
+          "directBytes": 360448,
+          "ecosystem": "go"
+        },
+        {
+          "id": 126,
+          "path": "$HOME/Develop/app/MeshVia/fuzz",
+          "depth": 2,
+          "category": "rust",
+          "allocatedBytes": 57085952,
+          "logicalBytes": 1204933,
+          "files": 13926,
+          "dirs": 9,
+          "directBytes": 57344,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 199,
+          "path": "$HOME/Develop/app/go/src/oh-import",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 54296576,
+          "logicalBytes": 45043938,
+          "files": 3337,
+          "dirs": 323,
+          "directBytes": 1515520,
+          "ecosystem": "go"
+        },
+        {
+          "id": 32585,
+          "path": "$HOME/Develop/app/go/src/gitcode-assist-service/web/admin/node_modules/echarts/dist",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 53149696,
+          "logicalBytes": 53114420,
+          "files": 22,
+          "dirs": 1,
+          "directBytes": 53026816,
+          "ecosystem": "node"
+        },
+        {
+          "id": 33,
+          "path": "$HOME/Develop/app/java/gitcode-open-api",
+          "depth": 2,
+          "category": "docker",
+          "allocatedBytes": 51638272,
+          "logicalBytes": 22950433,
+          "files": 7773,
+          "dirs": 400,
+          "directBytes": 32768,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 35,
+          "path": "$HOME/Develop/app/java/gitcode-be",
+          "depth": 2,
+          "category": "java",
+          "allocatedBytes": 47247360,
+          "logicalBytes": 39791651,
+          "files": 2593,
+          "dirs": 695,
+          "directBytes": 28672,
+          "ecosystem": "java"
+        },
+        {
+          "id": 57586,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin/web/admin/node_modules/.pnpm/lucide-react@0.561.0_react@19.2.3/node_modules/lucide-react",
+          "depth": 12,
+          "category": "node",
+          "allocatedBytes": 46108672,
+          "logicalBytes": 36136590,
+          "files": 3852,
+          "dirs": 7,
+          "directBytes": 4485120,
+          "ecosystem": "node"
+        },
+        {
+          "id": 1016,
+          "path": "$HOME/Develop/app/go/src/ops/deploy-service",
+          "depth": 4,
+          "category": "go",
+          "allocatedBytes": 45400064,
+          "logicalBytes": 45159029,
+          "files": 81,
+          "dirs": 40,
+          "directBytes": 36864,
+          "ecosystem": "go"
+        },
+        {
+          "id": 3282,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 44077056,
+          "logicalBytes": 42686183,
+          "files": 469,
+          "dirs": 228,
+          "directBytes": 122880,
+          "ecosystem": "go"
+        },
+        {
+          "id": 10495,
+          "path": "$HOME/Develop/app/csdn/DevOrder/admin-web/node_modules/lucide-react",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 42811392,
+          "logicalBytes": 32023893,
+          "files": 4172,
+          "dirs": 7,
+          "directBytes": 9760768,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10830,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/lucide-react",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 42332160,
+          "logicalBytes": 33042258,
+          "files": 3576,
+          "dirs": 7,
+          "directBytes": 4169728,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10676,
+          "path": "$HOME/Develop/app/go/pkg/mod/golang.org/x/text@v0.20.0",
+          "depth": 6,
+          "category": "go",
+          "allocatedBytes": 42323968,
+          "logicalBytes": 41096589,
+          "files": 540,
+          "dirs": 92,
+          "directBytes": 53248,
+          "ecosystem": "go"
+        },
+        {
+          "id": 37279,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit/web/admin/node_modules/lucide-react",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 41185280,
+          "logicalBytes": 30788238,
+          "files": 4028,
+          "dirs": 7,
+          "directBytes": 9400320,
+          "ecosystem": "node"
+        },
+        {
+          "id": 44959,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/node_modules/.pnpm/lucide-react@1.14.0_react@19.2.6/node_modules/lucide-react",
+          "depth": 10,
+          "category": "node",
+          "allocatedBytes": 40202240,
+          "logicalBytes": 30003915,
+          "files": 3944,
+          "dirs": 7,
+          "directBytes": 9170944,
+          "ecosystem": "node"
+        },
+        {
+          "id": 58073,
+          "path": "$HOME/Develop/app/go/src/github.com/gotribe/gotribe-admin/web/admin/node_modules/.pnpm/date-fns@4.1.0/node_modules/date-fns",
+          "depth": 12,
+          "category": "node",
+          "allocatedBytes": 39878656,
+          "logicalBytes": 22601076,
+          "files": 5326,
+          "dirs": 199,
+          "directBytes": 6279168,
+          "ecosystem": "node"
+        },
+        {
+          "id": 23926,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/pdfjs-dist",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 39301120,
+          "logicalBytes": 37616588,
+          "files": 570,
+          "dirs": 26,
+          "directBytes": 28672,
+          "ecosystem": "node"
+        },
+        {
+          "id": 104,
+          "path": "$HOME/Develop/app/viod/my-video",
+          "depth": 2,
+          "category": "node",
+          "allocatedBytes": 38211584,
+          "logicalBytes": 38037593,
+          "files": 72,
+          "dirs": 10,
+          "directBytes": 237568,
+          "ecosystem": "node"
+        },
+        {
+          "id": 13198,
+          "path": "$HOME/Develop/app/go/src/ops/frontend/node_modules/lucide-react",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 37949440,
+          "logicalBytes": 28578348,
+          "files": 3521,
+          "dirs": 7,
+          "directBytes": 2379776,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10822,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/date-fns",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 37498880,
+          "logicalBytes": 22153202,
+          "files": 4782,
+          "dirs": 199,
+          "directBytes": 6168576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 36,
+          "path": "$HOME/Develop/app/java/gitcode-search-data",
+          "depth": 2,
+          "category": "java",
+          "allocatedBytes": 36675584,
+          "logicalBytes": 34617729,
+          "files": 585,
+          "dirs": 274,
+          "directBytes": 20480,
+          "ecosystem": "java"
+        },
+        {
+          "id": 18,
+          "path": "$HOME/Develop/app/ReviewGate",
+          "depth": 1,
+          "category": "rust",
+          "allocatedBytes": 36638720,
+          "logicalBytes": 20197753,
+          "files": 4897,
+          "dirs": 349,
+          "directBytes": 270336,
+          "ecosystem": "rust"
+        },
+        {
+          "id": 24003,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/electron-winstaller",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 33746944,
+          "logicalBytes": 33143866,
+          "files": 227,
+          "dirs": 58,
+          "directBytes": 24576,
+          "ecosystem": "node"
+        },
+        {
+          "id": 11327,
+          "path": "$HOME/Develop/app/go/pkg/mod/github.com/go-playground/locales@v0.14.1",
+          "depth": 6,
+          "category": "go",
+          "allocatedBytes": 33202176,
+          "logicalBytes": 30102163,
+          "files": 1546,
+          "dirs": 767,
+          "directBytes": 81920,
+          "ecosystem": "go"
+        },
+        {
+          "id": 29,
+          "path": "$HOME/Develop/app/java/hub-service",
+          "depth": 2,
+          "category": "java",
+          "allocatedBytes": 32403456,
+          "logicalBytes": 19163647,
+          "files": 3731,
+          "dirs": 513,
+          "directBytes": 20480,
+          "ecosystem": "java"
+        },
+        {
+          "id": 28,
+          "path": "$HOME/Develop/app/old-csdn/DevOrder",
+          "depth": 2,
+          "category": "docker",
+          "allocatedBytes": 31170560,
+          "logicalBytes": 28610659,
+          "files": 959,
+          "dirs": 300,
+          "directBytes": 901120,
+          "ecosystem": "docker"
+        },
+        {
+          "id": 2638,
+          "path": "$HOME/Develop/app/go/pkg/mod/go.opentelemetry.io/otel@v1.47.0",
+          "depth": 5,
+          "category": "go",
+          "allocatedBytes": 30883840,
+          "logicalBytes": 28898935,
+          "files": 753,
+          "dirs": 317,
+          "directBytes": 561152,
+          "ecosystem": "go"
+        },
+        {
+          "id": 10672,
+          "path": "$HOME/Develop/app/go/pkg/mod/golang.org/x/text@v0.34.0",
+          "depth": 6,
+          "category": "go",
+          "allocatedBytes": 30670848,
+          "logicalBytes": 29567429,
+          "files": 488,
+          "dirs": 93,
+          "directBytes": 53248,
+          "ecosystem": "go"
+        },
+        {
+          "id": 10677,
+          "path": "$HOME/Develop/app/go/pkg/mod/golang.org/x/text@v0.42.0",
+          "depth": 6,
+          "category": "go",
+          "allocatedBytes": 30670848,
+          "logicalBytes": 29575175,
+          "files": 487,
+          "dirs": 93,
+          "directBytes": 53248,
+          "ecosystem": "go"
+        },
+        {
+          "id": 32152,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/@napi-rs/canvas-darwin-arm64",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 29265920,
+          "logicalBytes": 29257912,
+          "files": 4,
+          "dirs": 0,
+          "directBytes": 29265920,
+          "ecosystem": "node"
+        },
+        {
+          "id": 23432,
+          "path": "$HOME/Develop/app/go/src/atomgit-recon-pay/web-next/node_modules/.vite/deps",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 28762112,
+          "logicalBytes": 28611567,
+          "files": 56,
+          "dirs": 0,
+          "directBytes": 28762112,
+          "ecosystem": "node"
+        },
+        {
+          "id": 196,
+          "path": "$HOME/Develop/app/go/src/syncDev",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 28565504,
+          "logicalBytes": 28316270,
+          "files": 90,
+          "dirs": 30,
+          "directBytes": 28672,
+          "ecosystem": "go"
+        },
+        {
+          "id": 32011,
+          "path": "$HOME/Develop/app/CodeLeveler/products/codeleveler/desktop/node_modules/@typescript/typescript-darwin-arm64",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 27783168,
+          "logicalBytes": 27498111,
+          "files": 113,
+          "dirs": 1,
+          "directBytes": 69632,
+          "ecosystem": "node"
+        },
+        {
+          "id": 36746,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/LexiCore/data/processed/words/p",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 27512832,
+          "logicalBytes": 22822037,
+          "files": 2165,
+          "dirs": 0,
+          "directBytes": 27512832,
+          "ecosystem": "node"
+        },
+        {
+          "id": 20083,
+          "path": "$HOME/Develop/app/csdn/DevOrder/admin-web/node_modules/@arco-design/web-react",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 26857472,
+          "logicalBytes": 17223558,
+          "files": 3492,
+          "dirs": 970,
+          "directBytes": 28672,
+          "ecosystem": "node"
+        },
+        {
+          "id": 23270,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/@arco-design/web-react",
+          "depth": 7,
+          "category": "node",
+          "allocatedBytes": 26828800,
+          "logicalBytes": 17214116,
+          "files": 3484,
+          "dirs": 966,
+          "directBytes": 28672,
+          "ecosystem": "node"
+        },
+        {
+          "id": 187,
+          "path": "$HOME/Develop/app/go/src/gitcode-sync",
+          "depth": 3,
+          "category": "go",
+          "allocatedBytes": 26144768,
+          "logicalBytes": 25026033,
+          "files": 364,
+          "dirs": 210,
+          "directBytes": 86016,
+          "ecosystem": "go"
+        },
+        {
+          "id": 10488,
+          "path": "$HOME/Develop/app/csdn/DevOrder/admin-web/node_modules/typescript",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 24694784,
+          "logicalBytes": 24346827,
+          "files": 140,
+          "dirs": 15,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 37274,
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/ForgeKit/web/admin/node_modules/typescript",
+          "depth": 9,
+          "category": "node",
+          "allocatedBytes": 24694784,
+          "logicalBytes": 24346827,
+          "files": 140,
+          "dirs": 15,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 33314,
+          "path": "$HOME/Develop/app/MeshVia/apps/client/node_modules/.pnpm/typescript@5.9.3/node_modules/typescript",
+          "depth": 8,
+          "category": "node",
+          "allocatedBytes": 23957504,
+          "logicalBytes": 23633223,
+          "files": 134,
+          "dirs": 17,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 9031,
+          "path": "$HOME/Develop/app/MeshVia/apps/client/node_modules/.ignored_typescript",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 23949312,
+          "logicalBytes": 23625066,
+          "files": 132,
+          "dirs": 15,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 10821,
+          "path": "$HOME/Develop/app/csdn/DevOrder/portal-web/node_modules/typescript",
+          "depth": 5,
+          "category": "node",
+          "allocatedBytes": 23949312,
+          "logicalBytes": 23625066,
+          "files": 132,
+          "dirs": 15,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        },
+        {
+          "id": 13000,
+          "path": "$HOME/Develop/app/go/src/ops/admin/node_modules/typescript",
+          "depth": 6,
+          "category": "node",
+          "allocatedBytes": 23949312,
+          "logicalBytes": 23625066,
+          "files": 132,
+          "dirs": 15,
+          "directBytes": 65536,
+          "ecosystem": "node"
+        }
+      ],
+      "projectCount": 5480,
+      "projectEcosystems": {
+        "android": 8,
+        "docker": 50,
+        "go": 161,
+        "java": 102,
+        "node": 4550,
+        "python": 11,
+        "rust": 573,
+        "swift": 25
+      }
+    },
+    "limitations": [
+      "Index-only report: cleanup eligibility/protection and duplicate content groups are not computed here (see module results / global candidate view).",
+      "Deep directory and project rankings include parent/child overlap; unclassifiedExclusive is mutually exclusive.",
+      "Direct allocation partition uses naive per-entry allocation (hardlinks/clones may be counted at each path); authoritative deduplicated accounting is in accounting."
+    ],
+    "referenceReconciliation": {
+      "referenceRoot": "$HOME/Develop/app",
+      "referenceEntries": 880640,
+      "indexEntries": 880632,
+      "samePathSameObject": 880629,
+      "referenceOnly": 8,
+      "referenceOnlySamples": [
+        "$HOME/Develop/app/go/src/atomgit-recon-pay/.data/mysql-it-run/mysql.sock",
+        "$HOME/Develop/app/go/src/gitcode-assist-service/.git/fsmonitor--daemon.ipc",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/fsmonitor--daemon.ipc",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/objects/1a/ca88dfd84eb67da10a8d577738fbfa5e66e0e6",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/objects/6f/abc3e71d2035501da3cb2a4b48c642c60cb2d4",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/objects/9b/171a7bdca2f9d6ea2f38097b72f2bfa6c04181",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/objects/ae/90840adff4cc423fafc9f4ae848af0b42b8489",
+        "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/objects/c2/cc6925ca64e932b3c1aaafa08353ea721406df"
+      ],
+      "muxlayerOnly": 0,
+      "muxlayerOnlySamples": [],
+      "samePathDifferentIdentityOrKind": 3,
+      "samePathDifferentIdentitySamples": [
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/refs/heads/cleanup-engine-r9",
+          "referenceIno": 457916260,
+          "indexIdLo": 457805398
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/index",
+          "referenceIno": 457916264,
+          "indexIdLo": 457805381
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/scripts/cleanup-engine-audit/__pycache__/a3_coverage_report.cpython-314.pyc",
+          "referenceIno": 457916240,
+          "indexIdLo": 457665589
+        }
+      ],
+      "sameIdentityDifferentSize": 4,
+      "sameIdentityDifferentSizeSamples": [
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/logs/refs/heads/cleanup-engine-r9",
+          "referenceSize": 8572,
+          "indexSize": 8355
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/scripts/cleanup-engine-audit/a3_coverage_report.py",
+          "referenceSize": 21184,
+          "indexSize": 20927
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/logs/HEAD",
+          "referenceSize": 39931,
+          "indexSize": 39714
+        },
+        {
+          "path": "$HOME/Develop/app/go/src/github.com/dengmengmian/AgentGate/.git/COMMIT_EDITMSG",
+          "referenceSize": 67,
+          "indexSize": 62
+        }
+      ],
+      "permissionDenied": 2,
+      "referenceWalkPermissionErrors": 2,
+      "referenceWalkErrorSamples": [
+        "$HOME/Develop/app/MeshVia/target/p1c-rollback-candidate-c",
+        "$HOME/Develop/app/MeshVia/target/p1c-rollback"
+      ],
+      "changedDuringScan": "not_measured(reference walk runs after index build)",
+      "unexplained": 15
+    },
+    "elapsedMs": 23415
+  },
+  "evidence": [
+    "coverage-develop.json"
+  ],
+  "limitations": [
+    "reference walk runs after index build; 8 referenceOnly/3 identity/4 size diffs sampled as transient sockets/git ipc/log writes"
+  ]
+}
