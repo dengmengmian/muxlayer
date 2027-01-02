@@ -14,6 +14,10 @@ use muxlayer_cleanup::scan::{scan, ScanOptions};
 use muxlayer_cleanup::types::{PlanState, ScanSnapshot, ScanState};
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -22,15 +26,7 @@ fn now_ms() -> i64 {
 }
 
 fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1");
-    cmd.output().unwrap()
+    cargo_fixture::cargo_output(dir, args)
 }
 
 fn build_ok(dir: &Path, args: &[&str]) -> String {

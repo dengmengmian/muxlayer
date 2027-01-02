@@ -218,15 +218,18 @@ fn run_git_c(
         OsString::from("core.pager=cat"),
     ]);
     full.extend(args.iter().map(OsString::from));
-    crate::proc::run_command_cancellable(
-        std::ffi::OsStr::new("/usr/bin/git"),
-        &full,
-        cwd,
-        &git_env(),
-        Duration::from_millis(timeout_ms),
-        8 * 1024 * 1024,
-        cancel,
-    )
+    let repository_id = cwd.map(|c| crate::proc::anonymous_id("repo", &c.to_string_lossy()));
+    crate::proc::with_process_fields("git_worktree", None, repository_id, None, || {
+        crate::proc::run_command_cancellable(
+            std::ffi::OsStr::new("/usr/bin/git"),
+            &full,
+            cwd,
+            &git_env(),
+            Duration::from_millis(timeout_ms),
+            8 * 1024 * 1024,
+            cancel,
+        )
+    })
 }
 
 fn run_git(args: &[&str], cwd: Option<&Path>, timeout_ms: u64) -> CmdOutput {

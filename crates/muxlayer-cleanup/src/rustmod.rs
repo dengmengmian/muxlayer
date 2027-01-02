@@ -352,7 +352,9 @@ pub fn cargo_version() -> Option<String> {
 }
 
 pub fn cargo_version_cancellable(cancel: Option<&dyn Fn() -> bool>) -> Option<String> {
-    let out = run_cargo_cancellable(&["--version"], None, 5_000, cancel);
+    let out = crate::proc::with_reason("cargo_version", || {
+        run_cargo_cancellable(&["--version"], None, 5_000, cancel)
+    });
     if out.ok() {
         parse_cargo_version(&out.stdout_lossy())
     } else {
@@ -372,15 +374,17 @@ pub fn cargo_version_with_env(
         .iter()
         .find(|(k, _)| k == std::ffi::OsStr::new("HOME"))
         .map(|(_, v)| PathBuf::from(v));
-    let out = run_command_cancellable(
-        std::ffi::OsStr::new(&program),
-        &[OsString::from("--version")],
-        home.as_deref(),
-        env,
-        Duration::from_millis(5_000),
-        64 * 1024,
-        cancel,
-    );
+    let out = crate::proc::with_reason("cargo_version_env", || {
+        run_command_cancellable(
+            std::ffi::OsStr::new(&program),
+            &[OsString::from("--version")],
+            home.as_deref(),
+            env,
+            Duration::from_millis(5_000),
+            64 * 1024,
+            cancel,
+        )
+    });
     if out.ok() {
         parse_cargo_version(&out.stdout_lossy())
     } else {
@@ -947,14 +951,23 @@ fn probe_project_into(
             return;
         }
     };
-    let out = run_command_cancellable(
-        std::ffi::OsStr::new(&program),
-        &args,
-        Some(project_dir),
-        env,
-        Duration::from_millis(METADATA_TIMEOUT_MS),
-        4 * 1024 * 1024,
-        cancel,
+    let project_id = crate::proc::anonymous_id("proj", &project_dir.to_string_lossy());
+    let out = crate::proc::with_process_fields(
+        "cargo_metadata",
+        Some(project_id),
+        None,
+        None,
+        || {
+            run_command_cancellable(
+                std::ffi::OsStr::new(&program),
+                &args,
+                Some(project_dir),
+                env,
+                Duration::from_millis(METADATA_TIMEOUT_MS),
+                4 * 1024 * 1024,
+                cancel,
+            )
+        },
     );
     if !out.ok() {
         base.error = Some(metadata_error(&out));

@@ -148,14 +148,16 @@ pub fn mdls_last_used(path: &std::path::Path) -> Option<i64> {
             ),
             (OsString::from("LC_ALL"), OsString::from("C")),
         ];
-        let out = muxlayer_cleanup::proc::run_command(
-            std::ffi::OsStr::new("/usr/bin/mdls"),
-            &args,
-            None,
-            &env,
-            Duration::from_millis(1500),
-            4096,
-        );
+        let out = muxlayer_cleanup::proc::with_reason("mdls_last_used", || {
+            muxlayer_cleanup::proc::run_command(
+                std::ffi::OsStr::new("/usr/bin/mdls"),
+                &args,
+                None,
+                &env,
+                Duration::from_millis(1500),
+                4096,
+            )
+        });
         if out.spawn_error.is_some() || !out.ok() {
             return None;
         }
@@ -194,14 +196,16 @@ pub fn pkg_receipts() -> Vec<String> {
         ),
         (OsString::from("LC_ALL"), OsString::from("C")),
     ];
-    let out = muxlayer_cleanup::proc::run_command(
-        std::ffi::OsStr::new("/usr/sbin/pkgutil"),
-        &[OsString::from("--pkgs")],
-        None,
-        &env,
-        Duration::from_millis(2500),
-        512 * 1024,
-    );
+    let out = muxlayer_cleanup::proc::with_reason("pkgutil_receipts", || {
+        muxlayer_cleanup::proc::run_command(
+            std::ffi::OsStr::new("/usr/sbin/pkgutil"),
+            &[OsString::from("--pkgs")],
+            None,
+            &env,
+            Duration::from_millis(2500),
+            512 * 1024,
+        )
+    });
     if out.spawn_error.is_some() || !out.ok() {
         return Vec::new();
     }
@@ -250,20 +254,22 @@ fn rustix_uid() -> u32 {
 pub fn launchctl_list_gui() -> (std::collections::HashMap<String, Option<i64>>, bool) {
     use std::ffi::OsString;
     use std::time::Duration;
-    let out = muxlayer_cleanup::proc::run_command(
-        std::ffi::OsStr::new("/bin/launchctl"),
-        &[OsString::from("list")],
-        None,
-        &[
-            (
-                OsString::from("PATH"),
-                OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
-            ),
-            (OsString::from("LC_ALL"), OsString::from("C")),
-        ],
-        Duration::from_millis(2500),
-        2 * 1024 * 1024,
-    );
+    let out = muxlayer_cleanup::proc::with_reason("launchctl_list_gui", || {
+        muxlayer_cleanup::proc::run_command(
+            std::ffi::OsStr::new("/bin/launchctl"),
+            &[OsString::from("list")],
+            None,
+            &[
+                (
+                    OsString::from("PATH"),
+                    OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
+                ),
+                (OsString::from("LC_ALL"), OsString::from("C")),
+            ],
+            Duration::from_millis(2500),
+            2 * 1024 * 1024,
+        )
+    });
     if out.spawn_error.is_some() || !out.ok() {
         return (std::collections::HashMap::new(), false);
     }
@@ -281,23 +287,25 @@ pub fn launchctl_print_system(label: &str) -> Option<Option<i64>> {
     if label.is_empty() || label.contains('/') || label.len() > 200 {
         return None;
     }
-    let out = muxlayer_cleanup::proc::run_command(
-        std::ffi::OsStr::new("/bin/launchctl"),
-        &[
-            OsString::from("print"),
-            OsString::from(format!("system/{label}")),
-        ],
-        None,
-        &[
-            (
-                OsString::from("PATH"),
-                OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
-            ),
-            (OsString::from("LC_ALL"), OsString::from("C")),
-        ],
-        Duration::from_millis(1200),
-        64 * 1024,
-    );
+    let out = muxlayer_cleanup::proc::with_reason("launchctl_print_system", || {
+        muxlayer_cleanup::proc::run_command(
+            std::ffi::OsStr::new("/bin/launchctl"),
+            &[
+                OsString::from("print"),
+                OsString::from(format!("system/{label}")),
+            ],
+            None,
+            &[
+                (
+                    OsString::from("PATH"),
+                    OsString::from("/bin:/usr/bin:/usr/sbin:/sbin"),
+                ),
+                (OsString::from("LC_ALL"), OsString::from("C")),
+            ],
+            Duration::from_millis(1200),
+            64 * 1024,
+        )
+    });
     if out.spawn_error.is_some() || !out.ok() {
         return None;
     }
@@ -430,17 +438,19 @@ pub fn os_version() -> Option<String> {
         .get_or_init(|| {
             use std::ffi::OsString;
             use std::time::Duration;
-            let out = muxlayer_cleanup::proc::run_command(
-                std::ffi::OsStr::new("/usr/bin/sw_vers"),
-                &[OsString::from("-productVersion")],
-                None,
-                &[
-                    (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
-                    (OsString::from("LC_ALL"), OsString::from("C")),
-                ],
-                Duration::from_millis(1000),
-                128,
-            );
+            let out = muxlayer_cleanup::proc::with_reason("os_version", || {
+                muxlayer_cleanup::proc::run_command(
+                    std::ffi::OsStr::new("/usr/bin/sw_vers"),
+                    &[OsString::from("-productVersion")],
+                    None,
+                    &[
+                        (OsString::from("PATH"), OsString::from("/usr/bin:/bin")),
+                        (OsString::from("LC_ALL"), OsString::from("C")),
+                    ],
+                    Duration::from_millis(1000),
+                    128,
+                )
+            });
             if out.spawn_error.is_some() || !out.ok() {
                 return None;
             }

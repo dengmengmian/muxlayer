@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   AppWindow,
@@ -149,6 +149,7 @@ export function AppsPage() {
   const appsError = useCleanupR3((s) => s.appsError);
   const appsStale = useCleanupR3((s) => s.apps?.stale ?? false);
   const loadApps = useCleanupR3((s) => s.loadApps);
+  const enrichApps = useCleanupR3((s) => s.enrichApps);
   const assoc = useCleanupR3((s) => s.assoc);
   const assocLoading = useCleanupR3((s) => s.assocLoading);
   const assocError = useCleanupR3((s) => s.assocError);
@@ -169,10 +170,75 @@ export function AppsPage() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("user");
   const [sort, setSort] = useState<Sort>("name");
+  const observerRef = useRef<IntersectionObserver | null>(null);
+  const rowRefs = useRef<Map<string, HTMLElement>>(new Map());
 
   useEffect(() => {
     void loadApps();
   }, [loadApps]);
+
+  // Enrich only rows that are actually visible (plus a small margin). The
+  // backend probes requested applications with bounded work and caches the
+  // evidence; rows never block the initial lightweight list render.
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined") return;
+    const queue = new Set<string>();
+    const inFlight = new Set<string>();
+    let timer: number | null = null;
+    const flush = () => {
+      timer = null;
+      const ids = [...queue]
+        .filter((id) => !inFlight.has(id))
+        .slice(0, 6);
+      if (ids.length === 0) return;
+      for (const id of ids) {
+        queue.delete(id);
+        inFlight.add(id);
+      }
+      void enrichApps(ids).finally(() => {
+        for (const id of ids) inFlight.delete(id);
+      });
+    };
+    const enqueue = (id: string) => {
+      queue.add(id);
+      if (timer === null) timer = window.setTimeout(flush, 40);
+    };
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const el = entry.target as HTMLElement;
+          const id = el.dataset.appId;
+          if (!id) continue;
+          if (
+            entry.isIntersecting &&
+            el.dataset.evidence === "discovered"
+          ) {
+            enqueue(id);
+          }
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    observerRef.current = io;
+    for (const el of rowRefs.current.values()) io.observe(el);
+    return () => {
+      io.disconnect();
+      observerRef.current = null;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [enrichApps]);
+
+  const bindRowRef = (appId: string, el: HTMLElement | null) => {
+    const prev = rowRefs.current.get(appId);
+    if (prev && prev !== el) {
+      observerRef.current?.unobserve(prev);
+      rowRefs.current.delete(appId);
+    }
+    if (el) {
+      rowRefs.current.set(appId, el);
+      observerRef.current?.observe(el);
+    }
+  };
 
   const apps = useMemo(() => {
     const list = appsView?.apps ?? [];
@@ -461,11 +527,22 @@ export function AppsPage() {
                     {apps.map((app) => {
                       const active = assocAppId === app.id;
                       return (
-                        <li key={app.id}>
+                        <li
+                          key={app.id}
+                          ref={(el) => bindRowRef(app.id, el)}
+                          data-app-id={app.id}
+                          data-evidence={app.evidenceState}
+                        >
                           <button
                             type="button"
                             onClick={() => {
                               clearPlanError();
+                              if (
+                                !app.isSystem &&
+                                app.evidenceState === "discovered"
+                              ) {
+                                void enrichApps([app.id]);
+                              }
                               void openApp(app.id);
                             }}
                             className={cn(

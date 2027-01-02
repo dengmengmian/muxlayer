@@ -323,6 +323,31 @@ pub async fn cleanup_apps_refresh(manager: Manager<'_>) -> Result<String, AppErr
 
 #[tauri::command]
 #[specta::specta]
+pub async fn cleanup_apps_refresh_light(manager: Manager<'_>) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::apps_api::refresh_apps_light(&manager)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cleanup_apps_enrich(
+    app_ids: Vec<String>,
+    manager: Manager<'_>,
+) -> Result<String, AppError> {
+    let manager = manager.inner().clone();
+    blocking(move || {
+        let view = crate::cleanup::apps_api::enrich_apps(&manager, app_ids)?;
+        to_json(&view)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn cleanup_apps_view(manager: Manager<'_>) -> Result<String, AppError> {
     let manager = manager.inner().clone();
     blocking(move || {

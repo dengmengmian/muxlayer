@@ -13,6 +13,10 @@ use muxlayer_cleanup::fs_safety::{
 use muxlayer_cleanup::types::OutcomeStatus;
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn base(tmp: &TempDir) -> PathBuf {
     fs::canonicalize(tmp.path()).unwrap()
 }
@@ -38,24 +42,22 @@ fn make_project(root: &Path, build_sleep_ms: u64) {
     .unwrap();
 }
 
-fn cargo(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        // Isolate from user cargo config (e.g. sccache wrapper, which rejects
-        // CARGO_INCREMENTAL=1 and breaks real incremental tests).
-        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
-        .env("CARGO_INCREMENTAL", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+fn cargo(
+    env: &cargo_fixture::CargoFixtureEnvironment,
+    dir: &Path,
+    args: &[&str],
+) -> Command {
+    let mut cmd = env.command(dir, args);
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     cmd
 }
 
-fn run_ok(dir: &Path, args: &[&str]) -> String {
-    let out = cargo(dir, args).output().unwrap();
+fn run_ok(
+    env: &cargo_fixture::CargoFixtureEnvironment,
+    dir: &Path,
+    args: &[&str],
+) -> String {
+    let out = cargo(env, dir, args).output().unwrap();
     if !out.status.success() {
         panic!(
             "cargo {:?} failed: {}\n{}",
@@ -82,11 +84,12 @@ fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
 fn real_cargo_build_holds_lock_then_releases_and_guard_blocks_build() {
     let tmp = TempDir::new().unwrap();
     let root = base(&tmp);
+    let env = cargo_fixture::CargoFixtureEnvironment::new();
     make_project(&root, 500);
     let profile = root.join("target/debug");
 
     // During the real build the lock file exists and is held: probe must see Building.
-    let mut child = cargo(&root, &["build"]).spawn().unwrap();
+    let mut child = cargo(&env, &root, &["build"]).spawn().unwrap();
     let saw_build_lock = wait_until(
         || matches!(probe_lock(&profile), LockState::Building),
         Duration::from_secs(10),
@@ -112,7 +115,7 @@ fn real_cargo_build_holds_lock_then_releases_and_guard_blocks_build() {
     let main_rs = root.join("src/main.rs");
     let src = fs::read_to_string(&main_rs).unwrap();
     fs::write(&main_rs, format!("{src}\n// change\n")).unwrap();
-    let mut child = cargo(&root, &["build"]).spawn().unwrap();
+    let mut child = cargo(&env, &root, &["build"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -136,6 +139,7 @@ fn real_cargo_build_holds_lock_then_releases_and_guard_blocks_build() {
 fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
     let tmp = TempDir::new().unwrap();
     let root = base(&tmp);
+    let env = cargo_fixture::CargoFixtureEnvironment::new();
     make_project(&root, 300);
     fs::create_dir_all(root.join(".cargo")).unwrap();
     fs::write(
@@ -143,7 +147,7 @@ fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
         "[build]\ntarget-dir = \"custom-target\"\nbuild-dir = \"custom-build\"\n",
     )
     .unwrap();
-    run_ok(&root, &["build"]);
+    run_ok(&env, &root, &["build"]);
 
     let build_profile = root.join("custom-build/debug");
     let target_profile = root.join("custom-target/debug");
@@ -168,7 +172,7 @@ fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
     let main_rs = root.join("src/main.rs");
     let src = fs::read_to_string(&main_rs).unwrap();
     fs::write(&main_rs, format!("{src}\n// change2\n")).unwrap();
-    let mut child = cargo(&root, &["build"]).spawn().unwrap();
+    let mut child = cargo(&env, &root, &["build"]).spawn().unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(child.try_wait().unwrap().is_none());
     guard.unlock();
@@ -190,13 +194,14 @@ fn custom_build_dir_exposes_two_locks_and_build_waits_while_held() {
 fn real_incremental_units_validate_and_cleanup_rebuilds_tests_and_runs() {
     let tmp = TempDir::new().unwrap();
     let root = base(&tmp);
+    let env = cargo_fixture::CargoFixtureEnvironment::new();
     make_project(&root, 0);
-    run_ok(&root, &["build"]);
+    run_ok(&env, &root, &["build"]);
     // Second incremental build after modifying source creates another session dir.
     let main_rs = root.join("src/main.rs");
     let src = fs::read_to_string(&main_rs).unwrap();
     fs::write(&main_rs, format!("{src}\n// second build\n")).unwrap();
-    run_ok(&root, &["build"]);
+    run_ok(&env, &root, &["build"]);
 
     let incremental = root.join("target/debug/incremental");
     let mut sessions: Vec<PathBuf> = Vec::new();
@@ -250,10 +255,10 @@ fn real_incremental_units_validate_and_cleanup_rebuilds_tests_and_runs() {
     );
 
     // Full rebuild, test and run after removing incremental caches.
-    run_ok(&root, &["build"]);
-    let test_out = run_ok(&root, &["test"]);
+    run_ok(&env, &root, &["build"]);
+    let test_out = run_ok(&env, &root, &["test"]);
     assert!(test_out.contains("1 passed"), "{test_out}");
-    let run_out = run_ok(&root, &["run", "-q"]);
+    let run_out = run_ok(&env, &root, &["run", "-q"]);
     assert!(run_out.contains("lockdemo 5"), "{run_out}");
     // Other sessions that were not selected are still there.
     assert!(sessions.iter().skip(1).any(|p| p.exists()));

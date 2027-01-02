@@ -376,6 +376,7 @@ fn demo_app() -> muxlayer_cleanup::app::AppInfo {
         uninstallable: true,
         batch_eligible: true,
         same_bundle_copies: Vec::new(),
+        evidence_state: muxlayer_cleanup::app::ApplicationEvidenceState::Discovered,
     }
 }
 

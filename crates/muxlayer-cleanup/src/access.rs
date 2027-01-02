@@ -119,6 +119,25 @@ pub fn current_consumer() -> ScanConsumer {
     CURRENT_CONSUMER.with(|c| c.get().unwrap_or(ScanConsumer::Inventory))
 }
 
+/// Enters a scan consumer for the current thread and restores the previous
+/// one on drop (safe for early-return paths and long blocking commands).
+pub struct ConsumerGuard {
+    prev: Option<ScanConsumer>,
+}
+
+impl ConsumerGuard {
+    pub fn enter(consumer: ScanConsumer) -> Self {
+        let prev = CURRENT_CONSUMER.with(|c| c.replace(Some(consumer)));
+        Self { prev }
+    }
+}
+
+impl Drop for ConsumerGuard {
+    fn drop(&mut self) {
+        CURRENT_CONSUMER.with(|c| c.set(self.prev));
+    }
+}
+
 pub fn with_consumer<R>(consumer: ScanConsumer, f: impl FnOnce() -> R) -> R {
     let prev = CURRENT_CONSUMER.with(|c| c.replace(Some(consumer)));
     let out = f();
@@ -281,6 +300,7 @@ pub fn reset() {
     if let Ok(mut m) = process_names().lock() {
         m.clear();
     }
+    crate::proc::reset_process_records();
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

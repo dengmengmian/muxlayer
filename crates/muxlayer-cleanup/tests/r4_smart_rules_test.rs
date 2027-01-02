@@ -671,3 +671,62 @@ fn cancellable_scan_aborts_between_collectors_when_cancelled() {
     );
     assert!(cancelled.warnings.iter().any(|w| w == "已取消"));
 }
+
+
+#[test]
+fn enrichment_state_does_not_change_smart_app_qualification() {
+    let lab = build_all_fixtures();
+    let lightweight = lab.scan(|_| {});
+    // Simulate a fully enriched snapshot: signature facts added, plus a
+    // probed-unsigned app. Enrichment must only add facts; qualification for
+    // app-cache / app-log rules must remain identical.
+    let mut enriched = lab.apps.clone();
+    for app in &mut enriched {
+        app.signed = Some(true);
+        app.team_id = Some("TEAMID".to_string());
+        app.signer = Some("Developer".to_string());
+        app.evidence_state = muxlayer_cleanup::app::ApplicationEvidenceState::OwnershipVerified;
+    }
+    if let Some(app) = enriched.first_mut() {
+        app.signed = Some(false);
+        app.evidence_state = muxlayer_cleanup::app::ApplicationEvidenceState::Unknown;
+    }
+    let scope = SmartScope::default();
+    let enriched_input = SmartInput {
+        home: &lab.home,
+        temp_dir: &lab.temp,
+        installed_apps: &enriched,
+        running: &lab.running,
+        running_known: true,
+        policy: &lab.policy,
+        now_ms: muxlayer_cleanup::util::now_ms(),
+        temp_min_age_days: 7,
+        temp_dir_min_age_days: 30,
+        log_min_age_days: 7,
+        crash_min_age_days: 7,
+        scope: &scope,
+    };
+    let enriched_scan = scan_smart(&enriched_input);
+    let pick = |scan: &muxlayer_cleanup::rules::SmartScan| {
+        let mut v: Vec<(String, bool, bool, bool, Option<String>)> = scan
+            .items
+            .iter()
+            .filter(|i| {
+                i.rule_id == "smart.app_cache.v1" || i.rule_id == "smart.app_logs.v1"
+            })
+            .map(|i| {
+                (
+                    i.path.clone(),
+                    i.selectable,
+                    i.default_selected,
+                    i.blocked,
+                    i.blocked_reason.clone(),
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(pick(&lightweight), pick(&enriched_scan));
+    assert!(!pick(&lightweight).is_empty());
+}

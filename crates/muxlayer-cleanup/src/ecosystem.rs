@@ -76,15 +76,24 @@ fn run_probe(
     cancel: &dyn Fn() -> bool,
 ) -> Option<String> {
     let cmd_args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    let out = run_command_cancellable(
-        OsStr::new(program),
-        &cmd_args,
-        cwd,
-        env,
-        Duration::from_millis(PROBE_TIMEOUT_MS),
-        64 * 1024,
-        Some(cancel),
-    );
+    let base = std::path::Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| program.to_ascii_lowercase());
+    let sub = args.first().copied().unwrap_or("");
+    let reason = format!("ecosystem_probe:{base}:{sub}");
+    let repository_id = cwd.map(|c| crate::proc::anonymous_id("repo", &c.to_string_lossy()));
+    let out = crate::proc::with_process_fields(&reason, None, repository_id, None, || {
+        run_command_cancellable(
+            OsStr::new(program),
+            &cmd_args,
+            cwd,
+            env,
+            Duration::from_millis(PROBE_TIMEOUT_MS),
+            64 * 1024,
+            Some(cancel),
+        )
+    });
     if out.ok() {
         Some(out.stdout_lossy().trim().to_string())
     } else {

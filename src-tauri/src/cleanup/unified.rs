@@ -141,6 +141,10 @@ pub struct ScanMetrics {
     pub changeset_invalidated_subtrees: usize,
     #[serde(default)]
     pub changeset_truncated: bool,
+    /// Structured external process summary for this scan (program/reason/phase
+    /// breakdown; no user paths, args or environment values).
+    #[serde(default)]
+    pub process_summary: Option<muxlayer_cleanup::proc::ProcessSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -2002,6 +2006,15 @@ fn run_coordinator(
     force_full: bool,
 ) {
     let coordinator_start = std::time::Instant::now();
+    let _proc_guard = muxlayer_cleanup::proc::ProcessContextGuard::new(
+        muxlayer_cleanup::proc::ProcessContext {
+            scan_id: Some(job_id.clone()),
+            job_id: Some(job_id.clone()),
+            phase: "coordinator".to_string(),
+            reason: "scan_coordinator".to_string(),
+            ..Default::default()
+        },
+    );
     let shared = Arc::clone(&manager.shared);
     let cancel = cancel_flag_for(&job_id).unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let cancelled = || cancel.load(Ordering::SeqCst);
@@ -2186,6 +2199,7 @@ fn run_coordinator(
             .saturating_sub(commands_before);
         metrics.filesystem_access =
             serde_json::to_value(muxlayer_cleanup::access::snapshot()).ok();
+        metrics.process_summary = Some(muxlayer_cleanup::proc::process_summary());
         update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
         shared.clear_pending_changes();
         if coverage_partial {
@@ -2717,6 +2731,7 @@ fn run_coordinator(
         .saturating_sub(commands_before);
     metrics.filesystem_access =
         serde_json::to_value(muxlayer_cleanup::access::snapshot()).ok();
+    metrics.process_summary = Some(muxlayer_cleanup::proc::process_summary());
     update_unified(&shared, &job_id, |s| s.metrics = metrics.clone());
 
     if cancelled() {

@@ -45,6 +45,28 @@ pub struct AppSize {
     pub size_known: bool,
 }
 
+/// Explicit evidence level for an application entry. Enrichment may only add
+/// facts; it never silently upgrades an unverified bundle to a trusted one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplicationEvidenceState {
+    /// Lightweight discovery: bundle id / path / running state only.
+    #[default]
+    Discovered,
+    /// Signature/ownership metadata was probed and returned a definite answer.
+    OwnershipVerified,
+    /// The application is currently running; destructive actions are limited.
+    Running,
+    /// Shared containers / data relations were observed.
+    Shared,
+    /// Duplicate bundle copies or conflicting ownership evidence.
+    Conflicting,
+    /// Evidence is missing, incomplete or probing failed.
+    Unknown,
+    /// Cached evidence no longer matches the current application set.
+    Stale,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
@@ -78,6 +100,9 @@ pub struct AppInfo {
     pub uninstallable: bool,
     pub batch_eligible: bool,
     pub same_bundle_copies: Vec<String>,
+    /// Explicit evidence state used by cleanup qualification decisions.
+    #[serde(default)]
+    pub evidence_state: ApplicationEvidenceState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -358,12 +383,14 @@ fn probe_signature(home: &Path, bundle_path: &Path) -> SignatureInfo {
         }
     }
     let info = (|| {
-        let Some(out) = run_tool(
-            home,
-            "/usr/bin/codesign",
-            &["-dv", "--verbose=4", &bundle_path.to_string_lossy()],
-            4000,
-        ) else {
+        let Some(out) = crate::proc::with_reason("codesign_signature", || {
+            run_tool(
+                home,
+                "/usr/bin/codesign",
+                &["-dv", "--verbose=4", &bundle_path.to_string_lossy()],
+                4000,
+            )
+        }) else {
             return SignatureInfo::default();
         };
         let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
@@ -380,6 +407,37 @@ fn probe_signature(home: &Path, bundle_path: &Path) -> SignatureInfo {
         g.insert(key, info.clone());
     }
     info
+}
+
+/// Public wrapper used by the desktop adapter for on-demand per-app enrichment.
+pub fn probe_app_signature(home: &Path, bundle_path: &Path) -> SignatureInfo {
+    probe_signature(home, bundle_path)
+}
+
+/// Recompute the evidence state from current facts. Enrichment only adds
+/// signature facts, so a lightweight app stays `Discovered` until it is
+/// actually probed; conflicts and incomplete metadata remain conservative.
+pub fn evidence_state_for(
+    app: &AppInfo,
+    enriched_probe_done: bool,
+) -> ApplicationEvidenceState {
+    if app.incomplete_bundle || app.bundle_id.is_none() {
+        return ApplicationEvidenceState::Unknown;
+    }
+    if !app.same_bundle_copies.is_empty() {
+        return ApplicationEvidenceState::Conflicting;
+    }
+    if app.running_known && app.is_running {
+        return ApplicationEvidenceState::Running;
+    }
+    if enriched_probe_done {
+        match app.signed {
+            Some(true) => ApplicationEvidenceState::OwnershipVerified,
+            _ => ApplicationEvidenceState::Unknown,
+        }
+    } else {
+        ApplicationEvidenceState::Discovered
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -403,18 +461,20 @@ pub fn probe_app_groups(home: &Path, bundle_path: &Path) -> EntitlementsProbe {
         }
     }
     let probe = (|| {
-        let Some(out) = run_tool(
-            home,
-            "/usr/bin/codesign",
-            &[
-                "-d",
-                "--entitlements",
-                "-",
-                "--xml",
-                &bundle_path.to_string_lossy(),
-            ],
-            4000,
-        ) else {
+        let Some(out) = crate::proc::with_reason("codesign_entitlements", || {
+            run_tool(
+                home,
+                "/usr/bin/codesign",
+                &[
+                    "-d",
+                    "--entitlements",
+                    "-",
+                    "--xml",
+                    &bundle_path.to_string_lossy(),
+                ],
+                4000,
+            )
+        }) else {
             return EntitlementsProbe::Unknown;
         };
         let combined = format!("{}\n{}", out.stdout_lossy(), out.stderr_lossy());
@@ -937,6 +997,7 @@ fn build_app_info(
         uninstallable,
         batch_eligible: uninstallable,
         same_bundle_copies: Vec::new(),
+        evidence_state: ApplicationEvidenceState::Discovered,
     }
 }
 
@@ -965,22 +1026,29 @@ fn parallel_map<T: Sync, R: Send>(
     // Dynamic work-stealing index: large bundles (e.g. Xcode) must not pin
     // an entire contiguous chunk and leave other workers idle.
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let consumer = crate::access::current_consumer();
+    let proc_ctx = crate::proc::capture_context();
     let mut out: Vec<Option<R>> = (0..items.len()).map(|_| None).collect();
     std::thread::scope(|scope| {
         let f = &f;
         let next = &next;
         let mut handles = Vec::new();
         for _ in 0..workers {
+            let proc_ctx = proc_ctx.clone();
             handles.push(scope.spawn(move || {
-                let mut local: Vec<(usize, R)> = Vec::new();
-                loop {
-                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if idx >= items.len() {
-                        break;
-                    }
-                    local.push((idx, f(&items[idx])));
-                }
-                local
+                crate::access::with_consumer(consumer, || {
+                    crate::proc::with_process_context(proc_ctx, || {
+                        let mut local: Vec<(usize, R)> = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if idx >= items.len() {
+                                break;
+                            }
+                            local.push((idx, f(&items[idx])));
+                        }
+                        local
+                    })
+                })
             }));
         }
         for handle in handles {
@@ -1074,6 +1142,9 @@ pub fn discover_apps(input: &DiscoverInput<'_>) -> AppDiscovery {
                 }
             }
         }
+    }
+    for app in &mut apps {
+        app.evidence_state = evidence_state_for(app, input.probe_tools);
     }
     apps.sort_by(|a, b| {
         a.name

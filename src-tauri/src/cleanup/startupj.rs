@@ -33,13 +33,23 @@ pub struct StartupView {
 /// login items are surfaced as guidance only because macOS exposes no
 /// non-privileged API and `sfltool` would prompt for administrator access.
 pub fn startup_scan(manager: &Arc<CleanupManager>) -> Result<StartupView, AppError> {
+    let _consumer = muxlayer_cleanup::access::ConsumerGuard::enter(
+        muxlayer_cleanup::access::ScanConsumer::Application,
+    );
+    let _proc_guard = muxlayer_cleanup::proc::ProcessContextGuard::new(
+        muxlayer_cleanup::proc::ProcessContext {
+            phase: "startup_scan".to_string(),
+            reason: "startup_discovery".to_string(),
+            ..Default::default()
+        },
+    );
     let shared = &manager.shared;
     // Ensure installed apps list for app-embedded component discovery.
     let apps_loaded = super::apps_api::apps_view(shared)
         .map(|v| v.loaded && !v.stale)
         .unwrap_or(false);
     if !apps_loaded {
-        if let Err(e) = super::apps_api::refresh_apps(manager) {
+        if let Err(e) = super::apps_api::refresh_apps_for_scan(manager) {
             eprintln!("[cleanup] startup app refresh failed: {}", e.message);
         }
     }
@@ -74,19 +84,23 @@ pub fn startup_scan(manager: &Arc<CleanupManager>) -> Result<StartupView, AppErr
             let workers = labels.len().min(4);
             let next = std::sync::atomic::AtomicUsize::new(0);
             let (tx, rx) = std::sync::mpsc::channel::<(String, Option<i64>)>();
+            let startup_ctx = muxlayer_cleanup::proc::capture_context();
             std::thread::scope(|scope| {
                 for _ in 0..workers {
                     let tx = tx.clone();
                     let next = &next;
                     let labels = &labels;
-                    scope.spawn(move || loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        let Some(label) = labels.get(i) else {
-                            break;
-                        };
-                        if let Some(pid) = platform::launchctl_print_system(label) {
-                            let _ = tx.send((label.clone(), pid));
-                        }
+                    let worker_ctx = startup_ctx.clone();
+                    scope.spawn(move || {
+                        muxlayer_cleanup::proc::with_process_context(worker_ctx, || loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            let Some(label) = labels.get(i) else {
+                                break;
+                            };
+                            if let Some(pid) = platform::launchctl_print_system(label) {
+                                let _ = tx.send((label.clone(), pid));
+                            }
+                        })
                     });
                 }
             });

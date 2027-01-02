@@ -10,6 +10,10 @@ use muxlayer_cleanup::scan::{scan, ScanOptions};
 use muxlayer_cleanup::types::PlanState;
 use tempfile::TempDir;
 
+#[path = "common/cargo_fixture.rs"]
+mod cargo_fixture;
+
+
 fn base(tmp: &TempDir) -> PathBuf {
     fs::canonicalize(tmp.path()).unwrap()
 }
@@ -41,14 +45,7 @@ fn make_project(dir: &Path, name: &str) {
 }
 
 fn cargo(dir: &Path, args: &[&str]) -> std::process::Output {
-    let mut cmd = Command::new("cargo");
-    cmd.args(args)
-        .current_dir(dir)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_BUILD_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env("CARGO_INCREMENTAL", "1");
-    cmd.output().unwrap()
+    cargo_fixture::cargo_output(dir, args)
 }
 
 fn build(dir: &Path) {

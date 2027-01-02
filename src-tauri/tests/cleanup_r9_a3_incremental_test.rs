@@ -24,11 +24,19 @@ struct Fixture {
 }
 
 fn can_run_cargo_metadata() -> bool {
-    std::process::Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    // Reuse the production sanitized environment (pinned active toolchain,
+    // offline, no inherited CARGO_* overrides) so tests do not depend on a
+    // user's rustc-wrapper / target-dir configuration.
+    let env = muxlayer_cleanup::rustmod::sanitized_env();
+    let program = muxlayer_cleanup::rustmod::resolve_cargo_program(&env)
+        .unwrap_or_else(|_| "cargo".into());
+    let mut cmd = std::process::Command::new(program);
+    cmd.args(["metadata", "--no-deps", "--format-version", "1"]);
+    cmd.env_clear();
+    for (key, value) in env {
+        cmd.env(key, value);
+    }
+    cmd.output().map(|o| o.status.success()).unwrap_or(false)
 }
 
 fn setup(project_count: usize) -> Fixture {
