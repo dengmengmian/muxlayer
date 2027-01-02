@@ -341,14 +341,21 @@ def main():
         for base, dnames, fnames in os.walk(
             ref_root, topdown=True, onerror=_on_walk_error, followlinks=False
         ):
-            dnames[:] = [d for d in dnames if not os.path.islink(os.path.join(base, d))]
+            keep_dirs = []
             for d in list(dnames):
                 p = os.path.join(base, d)
                 try:
                     st = os.lstat(p)
-                    ref[p] = (st.st_dev, st.st_ino, 0, 0, "dir")
                 except OSError:
                     perm_denied += 1
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    # Record the symlink as an entry but never descend into it.
+                    ref[p] = (st.st_dev, st.st_ino, 0, 0, "symlink")
+                else:
+                    ref[p] = (st.st_dev, st.st_ino, 0, 0, "dir")
+                    keep_dirs.append(d)
+            dnames[:] = keep_dirs
             for f in fnames:
                 p = os.path.join(base, f)
                 try:
