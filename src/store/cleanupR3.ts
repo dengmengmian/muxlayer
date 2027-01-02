@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { appErrorCode, appErrorText, cleanupR3Api } from "@/lib/cleanupR3Api";
+import { globalPlanCreate } from "@/lib/cleanupUnifiedApi";
 import { useCleanup } from "@/store/cleanup";
 import { preferRecommendedSelection } from "@/lib/cleanupPrefs";
 import type {
@@ -567,7 +568,9 @@ export const useCleanupR3 = create<R3State>((set, get) => ({
     if (ids.length === 0) return;
     set({ filePlanBusy: true, filePlanError: null });
     try {
-      const plan = await cleanupR3Api.smartPlanCreate(ids);
+      // Route the module entry through the unified global candidate plan so
+      // protection/keep-copy/dedup rules are enforced identically everywhere.
+      const plan = await globalPlanCreate(ids.map((id) => `smart:${id}`));
       set({ filePlanBusy: false });
       get().setFilePlan(plan);
     } catch (e) {

@@ -187,7 +187,18 @@ fn single_project_change_reanalyzes_only_that_dependency_closure() {
         vec![9u8; 8192],
     )
     .unwrap();
-    let info = unified::refresh_index_explicit(&manager, Some(fx.scope_json.clone())).unwrap();
+    // FSEvents delivery is asynchronous (0.1s stream latency); poll the
+    // explicit sync with a bounded wait instead of racing the event queue.
+    let mut info_opt = None;
+    for _ in 0..40 {
+        let info = unified::refresh_index_explicit(&manager, Some(fx.scope_json.clone())).unwrap();
+        if info.changed {
+            info_opt = Some(info);
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let info = info_opt.expect("explicit refresh must observe the written changes");
     assert_eq!(info.mode.as_deref(), Some("incremental"));
     assert!(
         !info.changes.truncated,

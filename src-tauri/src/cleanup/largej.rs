@@ -10,13 +10,17 @@ use uuid::Uuid;
 use crate::errors::AppError;
 
 use muxlayer_cleanup::large::{
-    large_size_presets, large_type_keys, query_large_files, scan_large_from_snapshot,
-    scan_large_resolved_roots, LargeErrorCounts, LargeProgress, LargeQuery, LargeQueryResult,
-    LargeScanOptions, LargeScanResult,
+    large_file_from_object_metadata, large_size_presets, large_type_keys, query_large_files,
+    scan_large_from_snapshot, scan_large_resolved_roots, LargeErrorCounts, LargeFile,
+    LargeProgress, LargeQuery, LargeQueryResult, LargeScanOptions, LargeScanResult,
+    MAX_LARGE_CANDIDATES,
 };
 use muxlayer_cleanup::scope::{ResolvedScope, ScanScope};
 use muxlayer_cleanup::types::ScanIdentity;
-use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage};
+use muxlayer_cleanup::snapshot::{ScanCounters, ScanCoverage, DIR_LARGE_SKIP};
+use muxlayer_index::db::IndexDb;
+use muxlayer_index::incremental::ChangeSet;
+use muxlayer_index::query;
 
 use super::fileplans::{create_file_plan, FilePlanItemSpec, FilePlanView};
 use super::manager::CleanupManager;
@@ -33,6 +37,9 @@ pub struct LargeCache {
 pub struct LargeScanCache {
     pub result: LargeScanResult,
     pub generation: u64,
+    /// Index generation this result was derived from (for object-level
+    /// incremental change-set alignment).
+    pub index_generation: i64,
     pub options: LargeScanOptions,
     pub protection_revision: u64,
     pub configuration_revision: u64,
@@ -94,7 +101,7 @@ pub fn start_large_scan(
     min_size_mb: Option<u32>,
     scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
-    start_large_scan_inner(manager, roots, min_size_mb, scope_json, false)
+    start_large_scan_inner(manager, roots, min_size_mb, scope_json, false, None)
 }
 
 /// Coordinator entry: results must be derived from the shared inventory
@@ -104,7 +111,18 @@ pub fn start_large_scan_from_inventory(
     min_size_mb: Option<u32>,
     scope_json: Option<String>,
 ) -> Result<JobView, AppError> {
-    start_large_scan_inner(manager, Vec::new(), min_size_mb, scope_json, true)
+    start_large_scan_inner(manager, Vec::new(), min_size_mb, scope_json, true, None)
+}
+
+/// Coordinator entry with the bounded ChangeSet from the same index sync,
+/// enabling object-level incremental updates for simple file changes.
+pub fn start_large_scan_from_inventory_with_changes(
+    manager: &Arc<CleanupManager>,
+    min_size_mb: Option<u32>,
+    scope_json: Option<String>,
+    changes: Option<ChangeSet>,
+) -> Result<JobView, AppError> {
+    start_large_scan_inner(manager, Vec::new(), min_size_mb, scope_json, true, changes)
 }
 
 fn start_large_scan_inner(
@@ -113,6 +131,7 @@ fn start_large_scan_inner(
     min_size_mb: Option<u32>,
     scope_json: Option<String>,
     derived_only: bool,
+    changes: Option<ChangeSet>,
 ) -> Result<JobView, AppError> {
     let shared = &manager.shared;
     if shared.op_running.load(Ordering::SeqCst) {
@@ -191,6 +210,14 @@ fn start_large_scan_inner(
     let cache_clone = cache.clone();
     let options_clone = options.clone();
     let resolved_clone = resolved.clone();
+    let previous_cache = cache
+        .slot
+        .result
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let current_index_generation =
+        super::unified::unified_status(shared).and_then(|s| s.index_generation).unwrap_or(0);
     tauri::async_runtime::spawn_blocking(move || {
         let shared = &manager_clone.shared;
         let policy = match scope_api::policy_with_scope(shared, &resolved_clone) {
@@ -219,7 +246,52 @@ fn start_large_scan_inner(
             });
         };
         let cancel_fn = || cancel.load(Ordering::SeqCst);
-        let mut result = if let Some(snap) = shared_snap.as_ref() {
+        // Object-level incremental path: simple file-level ChangeSet applied
+        // to the previous completed result without re-reading unrelated
+        // objects. Any uncertain case falls back to the full snapshot scan.
+        let mut incremental_index_generation = current_index_generation;
+        let mut incremental_result: Option<LargeScanResult> = None;
+        if let (Some(changes), Some(prev), Some(snap)) = (
+            changes.as_ref(),
+            previous_cache.as_ref(),
+            shared_snap.as_ref(),
+        ) {
+            let options_match = prev.options.min_size_bytes == options_clone.min_size_bytes
+                && prev.options.max_size_bytes == options_clone.max_size_bytes
+                && prev.options.roots == options_clone.roots
+                && prev.options.include_protected == options_clone.include_protected;
+            if options_match
+                && prev.result.state == "completed"
+                && !prev.result.truncated
+                && prev.protection_revision == protection_revision
+                && prev.configuration_revision == configuration_revision
+                && changes.previous_generation > 0
+                && prev.index_generation == changes.previous_generation
+            {
+                let db_path = super::unified::index_db_path(shared);
+                let snap_cov = snap.with_snapshot(|s| (s.coverage_from_meta(), s.meta.files_total));
+                if let Ok(conn) = IndexDb::open_reader(&db_path) {
+                    if let Some(r) = apply_incremental_large(
+                        &conn,
+                        &resolved_clone,
+                        &options_clone,
+                        &policy,
+                        prev,
+                        changes,
+                        &cancel_fn,
+                        Some(&shared.home),
+                        snap_cov.0,
+                        snap_cov.1,
+                    ) {
+                        incremental_result = Some(r);
+                        incremental_index_generation = changes.new_generation;
+                    }
+                }
+            }
+        }
+        let mut result = if let Some(r) = incremental_result {
+            r
+        } else if let Some(snap) = shared_snap.as_ref() {
             snap.with_snapshot(|s| {
                 scan_large_from_snapshot(
                     s,
@@ -255,6 +327,7 @@ fn start_large_scan_inner(
         let cache_result = Arc::new(LargeScanCache {
             result,
             generation,
+            index_generation: incremental_index_generation,
             options: options_clone,
             protection_revision,
             configuration_revision,
@@ -350,6 +423,174 @@ pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
         v.stale = false;
     });
     true
+}
+
+/// Apply a bounded, purely file-level ChangeSet to the previous completed
+/// large-file result. Returns None (caller falls back to a full snapshot
+/// derivation) whenever correctness cannot be proven: truncated sets,
+/// directory/subtree changes, hard-linked objects, cloud placeholders,
+/// dirty deletions or inconsistent index rows.
+#[allow(clippy::too_many_arguments)]
+fn apply_incremental_large(
+    conn: &rusqlite::Connection,
+    resolved: &ResolvedScope,
+    options: &LargeScanOptions,
+    policy: &muxlayer_cleanup::protection::ProtectionPolicy,
+    prev: &LargeScanCache,
+    changes: &ChangeSet,
+    cancel: &dyn Fn() -> bool,
+    home: Option<&std::path::Path>,
+    snap_cov: ScanCoverage,
+    scanned_files: u64,
+) -> Option<LargeScanResult> {
+    if changes.truncated || !changes.invalidated_subtrees.is_empty() {
+        return None;
+    }
+    let started = std::time::Instant::now();
+    let started_ms = chrono::Utc::now().timestamp_millis();
+    let max_size = options.max_size_bytes.unwrap_or(u64::MAX);
+    let mut files_map: std::collections::HashMap<String, LargeFile> = prev
+        .result
+        .files
+        .iter()
+        .cloned()
+        .map(|f| (f.path.clone(), f))
+        .collect();
+    let mut total_found = prev.result.total_found;
+    let errors = prev.result.errors.clone();
+    let mut updated: u64 = 0;
+    let reused: u64 = prev.result.files.len() as u64;
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let entries = changes
+        .added_entries
+        .iter()
+        .chain(changes.updated_entries.iter())
+        .chain(changes.removed_entries.iter());
+    for entry in entries {
+        if cancel() {
+            return None;
+        }
+        if !seen.insert(entry.path.clone()) {
+            return None;
+        }
+        if entry.kind != "file" {
+            return None;
+        }
+        let path = std::path::PathBuf::from(&entry.path);
+        let Some(root) = resolved
+            .roots
+            .iter()
+            .filter(|r| path.starts_with(r))
+            .max_by_key(|r| r.len())
+        else {
+            // Change outside this resolved scope cannot affect this result.
+            continue;
+        };
+        let old = files_map.remove(&entry.path);
+        if let Some(old) = &old {
+            // Hard-linked/cloud objects are left to the full path where
+            // alias counting and error tallies remain exact.
+            if old.nlink > 1
+                || old
+                    .protected_reasons
+                    .iter()
+                    .any(|r| r.contains("云端占位"))
+            {
+                return None;
+            }
+            total_found = total_found.saturating_sub(1);
+        }
+        updated += 1;
+        if entry.change == "removed" {
+            continue;
+        }
+        let row = match query::lookup_large_object(
+            conn,
+            std::path::Path::new(root),
+            &path,
+            home,
+        ) {
+            Ok(Some(row)) => row,
+            Ok(None) => return None,
+            Err(_) => return None,
+        };
+        if row.dataless || (row.nlink_known && row.nlink > 1) {
+            return None;
+        }
+        if row.dir_flags & DIR_LARGE_SKIP != 0 {
+            continue;
+        }
+        if policy.is_excluded(std::path::Path::new(&row.path)) {
+            continue;
+        }
+        if row.logical_bytes < options.min_size_bytes || row.logical_bytes > max_size {
+            continue;
+        }
+        let lf = large_file_from_object_metadata(
+            &row.path,
+            &row.name,
+            row.logical_bytes,
+            row.allocated_bytes,
+            row.mtime_ms,
+            row.dev,
+            row.ino,
+            row.ino_hi,
+            row.nlink,
+            row.in_repo,
+            root,
+            home,
+            policy,
+            row.dataless,
+        );
+        if lf.protected && !options.include_protected {
+            continue;
+        }
+        files_map.insert(lf.path.clone(), lf);
+        total_found = total_found.saturating_add(1);
+    }
+    if files_map.len() > MAX_LARGE_CANDIDATES {
+        return None;
+    }
+    let mut files: Vec<LargeFile> = files_map.into_values().collect();
+    files.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    let duration_ms = started.elapsed().as_millis() as i64;
+    let counters = ScanCounters {
+        cache_hits: 1,
+        snapshot_reused: true,
+        snapshot_reuse_reason: Some("object_incremental_changes".to_string()),
+        incremental_refresh_count: 1,
+        objects_updated: updated,
+        objects_reused: reused,
+        elapsed_ms: duration_ms,
+        ..Default::default()
+    };
+    let mut coverage = snap_cov;
+    scope_api::coverage_apply_scope(&mut coverage, resolved);
+    coverage.counters = counters.clone();
+    coverage.skipped_items = coverage.skipped_items.saturating_add(errors.hardlink_aliases);
+    coverage.complete = coverage.complete && coverage.partial_reason.is_none();
+    Some(LargeScanResult {
+        scan_id: format!("large-inc-{}-{}", changes.new_generation, started_ms),
+        scanned_at_ms: started_ms,
+        duration_ms,
+        roots: resolved.roots.clone(),
+        min_size_bytes: options.min_size_bytes,
+        state: "completed".to_string(),
+        cancelled: false,
+        files,
+        total_found,
+        truncated: false,
+        scanned_files,
+        errors,
+        warnings: Vec::new(),
+        invalid_roots: Vec::new(),
+        coverage: Some(coverage),
+        counters,
+    })
 }
 
 fn large_job(shared: &CleanupShared) -> Result<JobView, AppError> {

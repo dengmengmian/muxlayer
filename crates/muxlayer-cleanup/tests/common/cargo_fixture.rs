@@ -99,7 +99,6 @@ impl CargoFixtureEnvironment {
             ));
         }
         let program = muxlayer_cleanup::rustmod::resolve_cargo_program(&sanitized)
-            .map(OsString::from)
             .unwrap_or_else(|_| OsString::from("cargo"));
         let mut cmd = Command::new(program);
         cmd.args(args);

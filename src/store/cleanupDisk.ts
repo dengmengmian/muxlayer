@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { appErrorText, cleanupR3Api } from "@/lib/cleanupR3Api";
+import { globalPlanCreate } from "@/lib/cleanupUnifiedApi";
 import { useCleanupR3 } from "@/store/cleanupR3";
 import type {
   DiskNodeResponse,
@@ -145,6 +146,19 @@ function sumSizes(ids: Set<string>, sizes: Map<string, number>): number {
 
 function stopTimer(t: ReturnType<typeof setTimeout> | null) {
   if (t) clearTimeout(t);
+}
+
+// Matches muxlayer_cleanup::util::fnv1a_hex(&[path]) used for dupes candidate ids.
+function fnv1aHexUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (const b of bytes) {
+    hash ^= BigInt(b);
+    hash = (hash * prime) & mask;
+  }
+  return hash.toString(16).padStart(16, "0");
 }
 
 export const useCleanupDisk = create<DiskState>((set, get) => ({
@@ -625,7 +639,9 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
     if (ids.length === 0) return;
     set({ largeLoading: true, largeError: null });
     try {
-      const plan = await cleanupR3Api.largePlanCreate(ids);
+      // Unified global candidate plan: enforces protections and cross-module
+      // de-duplication for legacy module entry points too.
+      const plan = await globalPlanCreate(ids.map((id) => `large:${id}`));
       set({
         largeLoading: false,
         largeSelected: new Set(),
@@ -878,9 +894,21 @@ export const useCleanupDisk = create<DiskState>((set, get) => ({
       removals.push({ groupId, keepPath: keep, removePaths: filtered });
     }
     if (removals.length === 0) return;
+    const aliasIds = [...get().dupesSelected]
+      .map((key) => {
+        const idx = key.indexOf(":");
+        if (idx <= 0) return null;
+        const groupId = key.slice(0, idx);
+        const path = key.slice(idx + 1);
+        const keep = get().dupesKeep[groupId];
+        if (!keep || path === keep) return null;
+        return `dupes:${groupId}:${fnv1aHexUtf8(path)}`;
+      })
+      .filter((id): id is string => id !== null);
+    if (aliasIds.length === 0) return;
     set({ dupesLoading: true, dupesError: null });
     try {
-      const plan = await cleanupR3Api.dupesPlanCreate(removals);
+      const plan = await globalPlanCreate(aliasIds);
       set({
         dupesLoading: false,
         dupesSelected: new Set(),

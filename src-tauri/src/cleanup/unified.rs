@@ -1751,10 +1751,11 @@ fn start_module(
     set_module(shared, job_id, name, "running", None);
     let res: Result<(), AppError> = match name {
         "disk" => super::diskj::start_disk_scan(manager, None, Some(scope_json.to_string())).map(|_| ()),
-        "large" => super::largej::start_large_scan_from_inventory(
+        "large" => super::largej::start_large_scan_from_inventory_with_changes(
             manager,
             None,
             Some(scope_json.to_string()),
+            changes.cloned(),
         )
         .map(|_| ()),
         "dupes" => super::dupesj::start_dupes_scan_from_inventory(

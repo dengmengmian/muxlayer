@@ -3399,6 +3399,22 @@ async cleanupAppsRefresh() : Promise<Result<string, AppError>> {
     else return { status: "error", error: e  as any };
 }
 },
+async cleanupAppsRefreshLight() : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_apps_refresh_light") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+async cleanupAppsEnrich(appIds: string[]) : Promise<Result<string, AppError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("cleanup_apps_enrich", { appIds }) };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async cleanupAppsView() : Promise<Result<string, AppError>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("cleanup_apps_view") };

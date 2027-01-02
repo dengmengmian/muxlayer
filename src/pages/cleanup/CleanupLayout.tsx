@@ -90,12 +90,6 @@ const SUB_LINKS: {
   },
   {
     group: "clean",
-    to: "/cleanup/global",
-    labelKey: "cleanup.tab.global",
-    icon: LayoutDashboard,
-  },
-  {
-    group: "clean",
     to: "/cleanup/dev",
     labelKey: "cleanup.tab.dev",
     icon: Brush,
@@ -216,11 +210,6 @@ export function CleanupLayout() {
     void useCleanup.getState().init();
     void useCleanupDisk.getState().loadScope();
   }, []);
-
-  // Selection is scoped to a page; route changes never carry it across views.
-  useEffect(() => {
-    useCleanup.getState().clearSelection();
-  }, [location.pathname]);
 
   // Remember the last visited subpage of each primary group.
   useEffect(() => {

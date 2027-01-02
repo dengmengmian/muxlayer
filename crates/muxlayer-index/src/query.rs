@@ -933,3 +933,200 @@ pub fn lookup_identity(
         paths,
     }))
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedLargeObject {
+    pub path: String,
+    pub name: String,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub allocated_known: bool,
+    pub mtime_ms: i64,
+    pub dev: u64,
+    pub ino: u64,
+    pub ino_hi: u64,
+    pub nlink: u64,
+    pub nlink_known: bool,
+    pub dataless: bool,
+    pub in_repo: bool,
+    /// Snapshot-compatible directory flags for the file's parent directory.
+    pub dir_flags: u32,
+    pub root: String,
+}
+
+fn parse_volume_dev(volume_id: &str) -> u64 {
+    volume_id
+        .strip_prefix("dev:")
+        .or_else(|| volume_id.strip_prefix("winvol:"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Look up one regular file at `path` from the persisted index, computing the
+/// same derived directory flags as `derive_views` (no filesystem access).
+pub fn lookup_large_object(
+    conn: &Connection,
+    root: &Path,
+    path: &Path,
+    home: Option<&Path>,
+) -> Result<Option<IndexedLargeObject>> {
+    use muxlayer_cleanup::snapshot::{child_dir_flags, DIR_HAS_GIT, DIR_HIDDEN};
+    let Some(scope_info) = find_scope_by_root(conn, root)? else {
+        return Ok(None);
+    };
+    let scope_fp = scope_info.scope_fingerprint.clone();
+    let data_scope = data_scope_id(conn, &scope_fp)?;
+    let Some(parent) = path.parent() else {
+        return Ok(None);
+    };
+    let Some(parent_dir_id) = resolve_dir_path(conn, &scope_fp, parent)? else {
+        return Ok(None);
+    };
+    let root_path = scope_info.root_path.clone();
+    let rel_parent = parent
+        .strip_prefix(&root_path)
+        .map_err(|_| crate::IndexError::Invalid("path outside scope root".into()))?;
+    // Is `.git` present as a directory child of `dir_id`?
+    let git_marker = encode_name(std::ffi::OsStr::new(".git"));
+    let has_git_child = |dir_id: i64| -> Result<bool> {
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM index_directory_entries
+                 WHERE scope_id = ?1 AND dir_id = ?2 AND name = ?3 AND kind = 1",
+                params![data_scope, dir_id, git_marker.as_slice()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    };
+    let root_name = root_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut flags: u32 = if root_name.starts_with('.') { DIR_HIDDEN } else { 0 };
+    if has_git_child(scope_info.root_dir_id)? {
+        flags |= DIR_HAS_GIT;
+    }
+    let mut cur_path = root_path.clone();
+    let mut cur_dir_id = scope_info.root_dir_id;
+    if muxlayer_cleanup::scope::is_system_metadata_dir(&root_name) {
+        return Ok(None);
+    }
+    for comp in rel_parent.components() {
+        let Some(name) = comp.as_os_str().to_str() else {
+            return Ok(None);
+        };
+        if name.is_empty() || name == "/" {
+            continue;
+        }
+        if muxlayer_cleanup::scope::is_system_metadata_dir(name) {
+            return Ok(None);
+        }
+        cur_path = cur_path.join(name);
+        let raw = encode_name(std::ffi::OsStr::new(name));
+        let Some(next_id) = conn
+            .query_row(
+                "SELECT id FROM index_directories WHERE scope_id = ?1 AND parent_id = ?2 AND name = ?3",
+                params![data_scope, cur_dir_id, raw],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        cur_dir_id = next_id;
+        flags = child_dir_flags(name, flags, &cur_path, home);
+        if has_git_child(cur_dir_id)? {
+            flags |= DIR_HAS_GIT;
+        }
+    }
+    if cur_dir_id != parent_dir_id {
+        return Ok(None);
+    }
+    let Some(file_name) = path.file_name() else {
+        return Ok(None);
+    };
+    let raw_name = encode_name(file_name);
+    let entry: Option<(i64, Option<i64>)> = conn
+        .query_row(
+            "SELECT kind, file_object_id FROM index_directory_entries
+             WHERE scope_id = ?1 AND dir_id = ?2 AND name = ?3",
+            params![data_scope, parent_dir_id, raw_name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((kind, Some(file_id))) = entry else {
+        return Ok(None);
+    };
+    if kind != 0 {
+        return Ok(None); // symlinks/directories/other are not large-file candidates
+    }
+    struct ObjectRow {
+        logical: i64,
+        allocated: i64,
+        allocated_known: i64,
+        mtime_ns: Option<i64>,
+        dataless: i64,
+        nlink: i64,
+        nlink_known: i64,
+        hi: i64,
+        lo: i64,
+    }
+    let row: Option<ObjectRow> = conn
+        .query_row(
+            "SELECT logical_bytes, allocated_bytes, allocated_known, mtime_ns,
+                    dataless, nlink, nlink_known, identity_hi, identity_lo
+             FROM index_file_objects WHERE id = ?1 AND scope_id = ?2",
+            params![file_id, data_scope],
+            |r| {
+                Ok(ObjectRow {
+                    logical: r.get(0)?,
+                    allocated: r.get(1)?,
+                    allocated_known: r.get(2)?,
+                    mtime_ns: r.get(3)?,
+                    dataless: r.get(4)?,
+                    nlink: r.get(5)?,
+                    nlink_known: r.get(6)?,
+                    hi: r.get(7)?,
+                    lo: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(ObjectRow {
+        logical,
+        allocated,
+        allocated_known,
+        mtime_ns,
+        dataless,
+        nlink,
+        nlink_known,
+        hi,
+        lo,
+    }) = row
+    else {
+        return Ok(None);
+    };
+    Ok(Some(IndexedLargeObject {
+        path: path.to_string_lossy().into_owned(),
+        name: display_name(&raw_name),
+        logical_bytes: logical.max(0) as u64,
+        allocated_bytes: if allocated_known != 0 {
+            allocated.max(0) as u64
+        } else {
+            0
+        },
+        allocated_known: allocated_known != 0,
+        mtime_ms: mtime_ns.unwrap_or(0).div_euclid(1_000_000),
+        dev: parse_volume_dev(&scope_info.volume_id),
+        ino: lo as u64,
+        ino_hi: hi as u64,
+        nlink: nlink.max(1) as u64,
+        nlink_known: nlink_known != 0,
+        dataless: dataless != 0,
+        in_repo: flags & DIR_HAS_GIT != 0,
+        dir_flags: flags,
+        root: root.to_string_lossy().into_owned(),
+    }))
+}
