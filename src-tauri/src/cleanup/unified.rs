@@ -26,7 +26,10 @@ use muxlayer_index::query::{
 use muxlayer_index::derive::{
     derive_views, verify_inventory_version, DeriveOptions, DeriveScope, DerivedViews,
 };
-use muxlayer_index::sync::{sync_scope, CoverageContext, SyncOutcome, SyncRequest};
+use muxlayer_index::preview::ProvisionalPreview;
+use muxlayer_index::sync::{
+    sync_scope_with_observer, CoverageContext, SyncOutcome, SyncRequest,
+};
 use muxlayer_index::writer::{CursorUpdate, ScopeSpec, WalkSummary};
 use muxlayer_cleanup::accounting::AccountingSummary;
 
@@ -75,10 +78,19 @@ pub struct ScanMetrics {
     pub external_subprocess_count: u64,
     pub modules_skipped_unchanged: bool,
     pub disk_derived_from_index: bool,
-    /// First time any valid module result (disk) became available, measured
-    /// from coordinator start.
+    /// First time any valid business result became available (either a
+    /// real provisional preview during enumeration or the verified disk
+    /// module derived from the published index), measured from coordinator
+    /// start.
     #[serde(default)]
     pub first_result_ms: Option<u64>,
+    /// First time a provisional preview from the current enumeration was
+    /// published (ms since coordinator start).
+    #[serde(default)]
+    pub first_provisional_ms: Option<u64>,
+    /// Number of provisional preview snapshots published for this scan.
+    #[serde(default)]
+    pub provisional_updates: u64,
     /// Observed per-module start→terminal durations (overlapping modules run
     /// concurrently; each duration is its own wall time).
     #[serde(default)]
@@ -160,6 +172,10 @@ pub struct UnifiedStatus {
     pub coverage: Vec<serde_json::Value>,
     #[serde(default)]
     pub metrics: ScanMetrics,
+    /// Read-only preview of entries observed by the current scan while the
+    /// persistent index is still building. Never carries cleanup authority.
+    #[serde(default)]
+    pub provisional: Option<ProvisionalPreview>,
     #[serde(default)]
     pub cancel_requested: bool,
 }
@@ -972,6 +988,7 @@ fn dirty_from_batch(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn run_index_sync(
     shared: &CleanupShared,
     spec: &ScopeSpec,
@@ -982,6 +999,7 @@ fn run_index_sync(
     exclude_paths: &[PathBuf],
     coverage_context: &CoverageContext,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    observer: Option<&(dyn Fn(ProvisionalPreview) + Sync)>,
 ) -> Result<SyncOutcome, AppError> {
     ensure_index_db(shared)?;
     let cursor = cursor_event_id.map(|id| {
@@ -1027,7 +1045,7 @@ fn run_index_sync(
     let db = guard
         .as_mut()
         .ok_or_else(|| AppError::internal("索引数据库不可用"))?;
-    let outcome = match sync_scope(db, &req, cancel) {
+    let outcome = match sync_scope_with_observer(db, &req, cancel, observer) {
         Ok(v) => v,
         Err(e) => {
             let msg = e.to_string();
@@ -1197,6 +1215,18 @@ pub fn sync_index_for_scope(
     force_full: bool,
     cancel: Option<&(dyn Fn() -> bool + Sync)>,
 ) -> Result<IndexSyncInfo, AppError> {
+    sync_index_for_scope_with_preview(shared, resolved, force_full, cancel, None)
+}
+
+/// Like [`sync_index_for_scope`], forwarding bounded provisional previews
+/// emitted by full index builds to `observer` (R9 Batch A Final v2 / A3.1).
+pub fn sync_index_for_scope_with_preview(
+    shared: &CleanupShared,
+    resolved: &ResolvedScope,
+    force_full: bool,
+    cancel: Option<&(dyn Fn() -> bool + Sync)>,
+    observer: Option<&(dyn Fn(ProvisionalPreview) + Sync)>,
+) -> Result<IndexSyncInfo, AppError> {
     ensure_index_db(shared)?;
     let started = std::time::Instant::now();
     let mut info = IndexSyncInfo {
@@ -1263,6 +1293,7 @@ pub fn sync_index_for_scope(
                 &exclude_paths,
                 &coverage_context,
                 cancel,
+                observer,
             )?;
             let full_walk = full
                 .full
@@ -1299,6 +1330,7 @@ pub fn sync_index_for_scope(
                         &exclude_paths,
                         &coverage_context,
                         cancel,
+                        observer,
                     )?;
                     if !batch.lost_continuity {
                         // Keep the full-build walk statistics for metrics even
@@ -1323,6 +1355,7 @@ pub fn sync_index_for_scope(
                             &exclude_paths,
                             &coverage_context,
                             cancel,
+                            observer,
                         )?;
                         if let Some(w) = full_walk.clone() {
                             inc.walk = Some(w);
@@ -1363,6 +1396,7 @@ pub fn sync_index_for_scope(
                         &exclude_paths,
                         &coverage_context,
                         cancel,
+                        observer,
                     )?
                 }
                 None => {
@@ -1377,6 +1411,7 @@ pub fn sync_index_for_scope(
                         &exclude_paths,
                         &coverage_context,
                         cancel,
+                        observer,
                     )?
                 }
             }
@@ -1506,6 +1541,10 @@ fn finalize(
         s.error_code = error_code;
         s.error_message = error_message;
         s.cancel_requested = false;
+        // Provisional data belongs to the running scan only; clearing it on
+        // completion ensures a finished/failed status can never be mistaken
+        // for live preview data or used for selection.
+        s.provisional = None;
     });
 }
 
@@ -1698,6 +1737,7 @@ fn start_module(
     name: &str,
     scope_json: &str,
     resolved: &ResolvedScope,
+    changes: Option<&ChangeSet>,
 ) -> Result<(), AppError> {
     set_module(shared, job_id, name, "running", None);
     let res: Result<(), AppError> = match name {
@@ -1714,7 +1754,9 @@ fn start_module(
             Some(scope_json.to_string()),
         )
         .map(|_| ()),
-        "dev" => manager.start_scan_with_resolved(Some(resolved)).map(|_| ()),
+        "dev" => manager
+            .start_scan_with_resolved_and_changes(Some(resolved), changes)
+            .map(|_| ()),
         "smart" => super::smart_api::start_smart_scan_scoped(manager, Some(resolved.clone())).map(|_| ()),
         _ => Err(AppError::internal("未知扫描模块")),
     };
@@ -1983,11 +2025,54 @@ fn run_coordinator(
         set_module(&shared, &job_id, name, "pending", None);
     }
     let t_index = std::time::Instant::now();
-    let sync_res = sync_index_for_scope(
+    // A3.1: publish bounded provisional previews from the real enumeration
+    // stream so the UI can show live business results before the persistent
+    // index commits. The closure only updates the running status slot and
+    // drops late/out-of-date deliveries; provisional data is never accepted
+    // by planning/execution commands.
+    let preview_shared = Arc::clone(&shared);
+    let preview_job = job_id.clone();
+    let preview_cancel = Arc::clone(&cancel);
+    // Preview timings are also kept locally because the coordinator replaces
+    // `metrics` with its local snapshot after index sync completes.
+    let preview_timing: Arc<Mutex<(Option<u64>, Option<u64>, u64)>> =
+        Arc::new(Mutex::new((None, None, 0)));
+    let preview_timing_cb = Arc::clone(&preview_timing);
+    let preview_cb = move |p: ProvisionalPreview| {
+        if preview_cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let elapsed = coordinator_start.elapsed().as_millis() as u64;
+        if let Ok(mut t) = preview_timing_cb.lock() {
+            if t.0.is_none() {
+                t.0 = Some(elapsed);
+            }
+            if t.1.is_none() && (p.files > 0 || p.dirs > 0) {
+                t.1 = Some(elapsed);
+            }
+            t.2 = t.2.saturating_add(1);
+        }
+        update_unified(&preview_shared, &preview_job, |s| {
+            if s.state != "running" || s.job_id != preview_job {
+                return;
+            }
+            s.phase = "indexing".to_string();
+            s.metrics.provisional_updates = s.metrics.provisional_updates.saturating_add(1);
+            if s.metrics.first_provisional_ms.is_none() {
+                s.metrics.first_provisional_ms = Some(elapsed);
+            }
+            if s.metrics.first_result_ms.is_none() && (p.files > 0 || p.dirs > 0) {
+                s.metrics.first_result_ms = Some(elapsed);
+            }
+            s.provisional = Some(p);
+        });
+    };
+    let sync_res = sync_index_for_scope_with_preview(
         &shared,
         &resolved,
         force_full,
         Some(&|| cancel.load(Ordering::SeqCst)),
+        Some(&preview_cb),
     );
     metrics.index_elapsed_ms = t_index.elapsed().as_millis() as u64;
     metrics
@@ -2013,6 +2098,13 @@ fn run_coordinator(
             return;
         }
     };
+    {
+        if let Ok(t) = preview_timing.lock() {
+            metrics.first_provisional_ms = t.0;
+            metrics.first_result_ms = t.1;
+            metrics.provisional_updates = t.2;
+        }
+    }
     {
         let walk = sync_info.walk.clone().unwrap_or_default();
         metrics.scan_mode = sync_info.mode.clone();
@@ -2192,8 +2284,10 @@ fn run_coordinator(
                     Ok(_) => {
                         set_module(&shared, &job_id, "disk", "done", None);
                         metrics.disk_derived_from_index = true;
-                        metrics.first_result_ms =
-                            Some(coordinator_start.elapsed().as_millis() as u64);
+                        if metrics.first_result_ms.is_none() {
+                            metrics.first_result_ms =
+                                Some(coordinator_start.elapsed().as_millis() as u64);
+                        }
                         metrics.module_ms.insert(
                             "disk".to_string(),
                             t_derive.elapsed().as_millis() as u64,
@@ -2450,6 +2544,17 @@ fn run_coordinator(
     });
     let mut phase_ms_index = 0usize;
 
+    // A clean incremental sync can drive object-level project refresh; any
+    // full rebuild/truncated change set falls back to the complete dev scan.
+    let dev_incremental_changes: Option<&ChangeSet> =
+        if !effective_changes.truncated
+            && sync_info.mode.as_deref() == Some("incremental")
+            && published_generation.is_some()
+        {
+            Some(&effective_changes)
+        } else {
+            None
+        };
     let start = |rt: &mut ModuleRuntime,
                  shared: &CleanupShared,
                  manager: &Arc<CleanupManager>,
@@ -2457,7 +2562,15 @@ fn run_coordinator(
                  scope_json: &str,
                  failures: &mut Vec<String>| {
         rt.started_at = Some(std::time::Instant::now());
-        match start_module(shared, manager, job_id, rt.name, scope_json, &resolved) {
+        match start_module(
+            shared,
+            manager,
+            job_id,
+            rt.name,
+            scope_json,
+            &resolved,
+            dev_incremental_changes,
+        ) {
             Ok(()) => {
                 rt.started = true;
             }
@@ -3296,6 +3409,7 @@ pub fn ensure_index_monitor(manager: &Arc<CleanupManager>) {
                     cursor,
                     &exclude_paths,
                     &ctx,
+                    None,
                     None,
                 ) {
                     Ok(outcome) => {

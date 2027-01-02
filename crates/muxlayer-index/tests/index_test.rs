@@ -44,12 +44,31 @@ fn full_index_builds_queries_and_accounting() {
     assert_eq!(summary.files, 3);
     assert_eq!(summary.allocated_bytes, report.accounting.allocated_bytes);
 
+    // Full-build accounting is produced via the in-memory hint path; deleting
+    // the cached summary forces the SQL-side reconciliation path and both must
+    // agree on every field (hard links, entry counts, shared/reclaimable bytes).
+    db.conn.execute("DELETE FROM index_accounting", []).unwrap();
+    let recomputed = query::summary(&db.conn, &spec.scope_fingerprint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&summary).unwrap(),
+        serde_json::to_value(&recomputed).unwrap(),
+        "hinted full-build accounting must match SQL reconciliation"
+    );
+
     let dirs = top_directories(&db.conn, &spec.scope_fingerprint, 10).unwrap();
     assert!(!dirs.is_empty());
     assert!(dirs[0].total_allocated >= 128 * 1024);
 
     let files = top_files(&db.conn, &spec.scope_fingerprint, 10).unwrap();
     assert_eq!(files.first().unwrap().name, "two.bin");
+    let linked = files
+        .iter()
+        .find(|f| f.nlink == 2)
+        .expect("hard-linked object present in top files");
+    assert_eq!(linked.entry_count, 2, "sparse link count must be populated");
+    assert!(linked.path.ends_with("one.bin") || linked.path.ends_with("one-hard.bin"));
 
     let scope = query::load_scope(&db.conn, &spec.scope_fingerprint)
         .unwrap()
@@ -167,7 +186,7 @@ fn migration_preserves_unrelated_tables_and_reset_only_clears_index() {
         .unwrap();
     }
     let mut db = IndexDb::open(&db_path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 3);
+    assert_eq!(db.schema_version().unwrap(), muxlayer_index::schema::SCHEMA_VERSION);
     let root = fixture(&tmp);
     let spec = ScopeSpec::for_root(&root);
     build_full_index(&mut db, &spec, 2, None, "{}", None).unwrap();
@@ -542,7 +561,7 @@ fn full_rebuild_publishes_via_staging_key_and_reclaims_old_rows() {
     let keys: i64 = db
         .conn
         .query_row(
-            "SELECT COUNT(DISTINCT scope_fingerprint) FROM index_file_objects",
+            "SELECT COUNT(DISTINCT scope_id) FROM index_file_objects",
             [],
             |r| r.get(0),
         )

@@ -919,6 +919,22 @@ pub struct ScanStats {
     pub metadata_failures: u64,
     pub rust_projects: u64,
     pub subprocess_commands: u64,
+    /// True when this result came from an object-level incremental project
+    /// refresh (only affected dependency closure re-analysed).
+    #[serde(default)]
+    pub incremental_projects: bool,
+    /// Projects invalidated by the change set for this incremental refresh.
+    #[serde(default)]
+    pub affected_projects: u64,
+    /// Projects actually re-analysed in this incremental refresh.
+    #[serde(default)]
+    pub reanalyzed_projects: u64,
+    /// Projects reused from the previous snapshot without re-analysis.
+    #[serde(default)]
+    pub reused_projects: u64,
+    /// Why the incremental path was used or rejected (diagnostics).
+    #[serde(default)]
+    pub project_reuse_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

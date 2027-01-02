@@ -1,12 +1,13 @@
 //! Full-scan index writer with transactional generation commit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, ErrorCode, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use muxlayer_cleanup::accounting::AccountingSummary;
@@ -14,6 +15,7 @@ use muxlayer_cleanup::inventory::{DirScanEntry, EntryKind};
 
 use crate::db::IndexDb;
 use crate::names::{encode_name, encode_path};
+use crate::preview::{PreviewAccumulator, ProvisionalPreview};
 use crate::{IndexError, Result};
 
 pub const SCANNER_VERSION: i64 = 1;
@@ -53,6 +55,29 @@ pub struct BuildCounters {
     pub other: u64,
     pub errors: u64,
     pub implicit_dirs: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HardlinkHint {
+    nlink: u64,
+    nlink_known: bool,
+    alloc: u64,
+    allocated_known: bool,
+    clone_known: bool,
+    ext_flags: u64,
+    clone_ref_count: u32,
+    occurrences: u64,
+}
+
+/// In-memory accounting inputs gathered by the full-scan writer while it
+/// already visits every entry. Lets `finish` classify hard links and count
+/// entry kinds without a second 5M-row scan of the entry table.
+#[derive(Debug, Default)]
+struct AccountingHints {
+    entries_files: u64,
+    dirs: u64,
+    symlinks: u64,
+    hardlinks: HashMap<i64, HardlinkHint>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +127,12 @@ pub struct WalkSummary {
     pub clone_attrs: bool,
 }
 
+struct PendingFile {
+    dir_id: i64,
+    name: Vec<u8>,
+    entry: DirScanEntry,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct DirMeta {
     identity_known: bool,
@@ -110,6 +141,25 @@ struct DirMeta {
     mtime_ns: Option<i64>,
     ctime_ns: Option<i64>,
     flags: u32,
+}
+
+/// Pack small per-file flags into the physically stored `meta` column;
+/// `index_file_objects` exposes the original names as virtual generated
+/// columns so queries keep the same schema surface without paying a byte per
+/// boolean in every row.
+pub(crate) fn file_object_meta(entry: &DirScanEntry) -> i64 {
+    let kind = entry.kind.as_u8() as i64 & 3;
+    ((entry.identity_known as i64) & 1)
+        | (kind << 1)
+        | (((entry.nlink_known as i64) & 1) << 3)
+        | (((entry.allocated_known as i64) & 1) << 4)
+        | (((entry.dataless as i64) & 1) << 5)
+        | (((entry.clone_known as i64) & 1) << 6)
+        | ((entry.clone_ref_count as i64 & 0xfffff) << 7)
+        | (((entry.flags as i64) & 0xffff_ffff) << 27)
+        | (if entry.ext_flags & 0x1 != 0 { 1i64 << 59 } else { 0 })
+        | (if entry.ext_flags & 0x10 != 0 { 1i64 << 60 } else { 0 })
+        | (if entry.ext_flags & 0x40 != 0 { 1i64 << 61 } else { 0 })
 }
 
 pub fn volume_id_for(path: &Path) -> String {
@@ -195,6 +245,16 @@ fn dir_meta(path: &Path) -> DirMeta {
     }
 }
 
+/// Objects that need a row in the sparse clone side table: anything with a
+/// clone id, or clone metadata in the shared/may-be-shared categories that
+/// accounting must classify without scanning every object's raw meta flags.
+pub(crate) fn needs_clone_side_row(entry: &DirScanEntry) -> bool {
+    entry.clone_id != 0
+        || (entry.clone_known
+            && ((entry.ext_flags & 0x1) != 0
+                || ((entry.ext_flags & 0x40) != 0 && entry.clone_ref_count > 1)))
+}
+
 pub(crate) fn dir_identity_of(path: &Path) -> (bool, u64, u64) {
     let m = dir_meta(path);
     (m.identity_known, m.ino_hi, m.ino_lo)
@@ -208,6 +268,7 @@ pub struct FullScanWriter<'a> {
     /// build; a unique staging key for a rebuild so the previous generation
     /// stays readable until the atomic publish switch in `finish`.
     data_scope: String,
+    data_scope_id: i64,
     volume_id: String,
     root_path: PathBuf,
     generation: i64,
@@ -220,9 +281,15 @@ pub struct FullScanWriter<'a> {
     tx_open: bool,
     chunk_entries: u64,
     old_data_key: Option<String>,
+    preview: PreviewAccumulator,
+    preview_seq: u64,
+    hardlink_hints: HashMap<i64, HardlinkHint>,
+    pending_files: Vec<PendingFile>,
+    pending_identities: HashSet<(u64, u64)>,
 }
 
-const CHUNK_ENTRIES: u64 = 100_000;
+const CHUNK_ENTRIES: u64 = 250_000;
+const PENDING_FLUSH_ROWS: usize = 2000;
 const DELETE_CHUNK: usize = 20_000;
 static BUILD_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -241,30 +308,54 @@ fn staging_key(public_scope: &str) -> String {
     )
 }
 
-fn delete_scope_rows_batch(conn: &Connection, table: &str, scope: &str) -> Result<usize> {
-    let sql = format!(
-        "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE scope_fingerprint = ?1 LIMIT {DELETE_CHUNK})"
-    );
+fn delete_scope_rows_batch(conn: &Connection, table: &str, scope_id: i64) -> Result<usize> {
+    let sql = match table {
+        // WITHOUT ROWID tables: delete by primary key in bounded batches.
+        "index_directory_entries" => format!(
+            "DELETE FROM index_directory_entries WHERE (scope_id, dir_id, name) IN (SELECT scope_id, dir_id, name FROM index_directory_entries WHERE scope_id = ?1 LIMIT {DELETE_CHUNK})"
+        ),
+        "index_directory_aggregates" => format!(
+            "DELETE FROM index_directory_aggregates WHERE (scope_id, dir_id) IN (SELECT scope_id, dir_id FROM index_directory_aggregates WHERE scope_id = ?1 LIMIT {DELETE_CHUNK})"
+        ),
+        _ => format!(
+            "DELETE FROM {table} WHERE rowid IN (SELECT rowid FROM {table} WHERE scope_id = ?1 LIMIT {DELETE_CHUNK})"
+        ),
+    };
     let mut stmt = conn.prepare(&sql)?;
-    Ok(stmt.execute([scope])?)
+    Ok(stmt.execute([scope_id])?)
 }
 
 /// Delete every row belonging to a storage key in bounded autocommit chunks so
 /// a crash or cancel never leaves a giant rollback journal.
-pub(crate) fn delete_scope_rows_chunked(conn: &Connection, scope: &str) -> Result<()> {
+pub(crate) fn delete_scope_rows_chunked(conn: &Connection, scope_key: &str) -> Result<()> {
+    let Some(scope_id) = crate::schema::scope_id_for_key(conn, scope_key)? else {
+        return Ok(());
+    };
+    delete_scope_rows_by_id(conn, scope_id)?;
     let mut stmt = conn.prepare(
-        "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
+        "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_id = ?1)",
     )?;
-    stmt.execute([scope])?;
+    stmt.execute([scope_id])?;
+    conn.execute(
+        "DELETE FROM index_accounting WHERE scope_fingerprint = ?1",
+        [scope_key],
+    )?;
+    Ok(())
+}
+
+fn delete_scope_rows_by_id(conn: &Connection, scope_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM index_file_clone WHERE scope_id = ?1",
+        [scope_id],
+    )?;
     for table in [
         "index_directory_entries",
         "index_directory_aggregates",
         "index_file_objects",
         "index_directories",
-        "index_accounting",
     ] {
         loop {
-            let n = delete_scope_rows_batch(conn, table, scope)?;
+            let n = delete_scope_rows_batch(conn, table, scope_id)?;
             if n < DELETE_CHUNK {
                 break;
             }
@@ -273,25 +364,35 @@ pub(crate) fn delete_scope_rows_chunked(conn: &Connection, scope: &str) -> Resul
     Ok(())
 }
 
-fn cleanup_staging_keys(conn: &Connection, public_scope: &str) -> Result<()> {
+fn cleanup_staging_keys(
+    conn: &Connection,
+    public_scope: &str,
+    keep_key: Option<&str>,
+) -> Result<()> {
     let prefix = format!("{public_scope}#stg-");
     let upper = format!("{public_scope}#stg.");
-    let mut keys: Vec<String> = Vec::new();
-    for table in ["index_directories", "index_file_objects"] {
-        let sql = format!(
-            "SELECT DISTINCT scope_fingerprint FROM {table} WHERE scope_fingerprint >= ?1 AND scope_fingerprint < ?2"
-        );
-        let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![&prefix, &upper], |r| r.get::<_, String>(0))?;
+    let mut keys: Vec<(i64, String)> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, key FROM index_storage_keys WHERE key >= ?1 AND key < ?2",
+        )?;
+        let rows = stmt.query_map(params![&prefix, &upper], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?;
         for row in rows {
-            let k = row?;
-            if !keys.contains(&k) {
-                keys.push(k);
-            }
+            keys.push(row?);
         }
     }
-    for key in keys {
-        delete_scope_rows_chunked(conn, &key)?;
+    for (id, key) in keys {
+        if keep_key == Some(key.as_str()) {
+            continue;
+        }
+        delete_scope_rows_by_id(conn, id)?;
+        let _ = conn.execute(
+            "DELETE FROM index_accounting WHERE scope_fingerprint = ?1",
+            [&key],
+        );
+        let _ = conn.execute("DELETE FROM index_storage_keys WHERE id = ?1", [id]);
     }
     conn.execute(
         "DELETE FROM index_generations WHERE scope_fingerprint = ?1 AND status = 'building'",
@@ -358,7 +459,7 @@ impl<'a> FullScanWriter<'a> {
                 sk.clone()
             }
         });
-        cleanup_staging_keys(conn, &public_scope)?;
+        cleanup_staging_keys(conn, &public_scope, old_data_key.as_deref())?;
         if !staging {
             // No valid generation exists: remove rows left by a failed fresh
             // build of this scope (or a retired storage key), then start clean.
@@ -373,6 +474,7 @@ impl<'a> FullScanWriter<'a> {
             public_scope.clone()
         };
         conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let data_scope_id = crate::schema::intern_scope_id(conn, &data_scope)?;
         // Only drop non-unique secondary indexes when the whole database has
         // no other active scope either; otherwise rebuilding one scope must
         // not degrade queries for unrelated live scopes.
@@ -403,28 +505,21 @@ impl<'a> FullScanWriter<'a> {
             .unwrap_or_else(|| encode_path(&spec.root));
         let root_meta = dir_meta(&spec.root);
         conn.execute(
-            "INSERT INTO index_directories(scope_fingerprint, volume_id, parent_id, depth, name,
-                identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags, generation)
-             VALUES (?1, ?2, 0, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO index_directories(scope_id, parent_id, depth, name,
+                identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags)
+             VALUES (?1, 0, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
-                &data_scope,
-                &volume_id,
+                data_scope_id,
                 root_name,
                 root_meta.identity_known as i64,
                 root_meta.ino_hi as i64,
                 root_meta.ino_lo as i64,
                 root_meta.mtime_ns,
                 root_meta.ctime_ns,
-                root_meta.flags,
-                generation
+                root_meta.flags
             ],
         )?;
         let root_dir_id = conn.last_insert_rowid();
-        conn.execute(
-            "INSERT INTO index_directory_aggregates(scope_fingerprint, dir_id, generation, depth)
-             VALUES (?1, ?2, ?3, 0)",
-            params![&data_scope, root_dir_id, generation],
-        )?;
         if !staging {
             conn.execute(
                 "INSERT INTO index_scopes(scope_fingerprint, root_path, volume_id, journal_kind, updated_ms, active_generation, root_dir_id, storage_key)
@@ -451,6 +546,7 @@ impl<'a> FullScanWriter<'a> {
             conn,
             public_scope,
             data_scope,
+            data_scope_id,
             volume_id,
             root_path: spec.root.clone(),
             generation,
@@ -463,6 +559,11 @@ impl<'a> FullScanWriter<'a> {
             tx_open: true,
             chunk_entries: 0,
             old_data_key,
+            preview: PreviewAccumulator::new(&spec.root),
+            preview_seq: 0,
+            hardlink_hints: HashMap::new(),
+            pending_files: Vec::new(),
+            pending_identities: HashSet::new(),
         })
     }
 
@@ -476,6 +577,7 @@ impl<'a> FullScanWriter<'a> {
 
     fn commit_chunk(&mut self) -> Result<()> {
         if self.tx_open {
+            self.flush_pending_files()?;
             self.conn.execute_batch("COMMIT;")?;
             self.tx_open = false;
             self.chunk_entries = 0;
@@ -484,6 +586,8 @@ impl<'a> FullScanWriter<'a> {
     }
 
     fn rollback_open_tx(&mut self) {
+        self.pending_files.clear();
+        self.pending_identities.clear();
         if self.tx_open {
             let _ = self.conn.execute_batch("ROLLBACK;");
             self.tx_open = false;
@@ -492,10 +596,10 @@ impl<'a> FullScanWriter<'a> {
 
     fn query_dir_id(&self, parent_id: i64, name: &[u8]) -> Result<Option<i64>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND parent_id = ?2 AND name = ?3",
+            "SELECT id FROM index_directories WHERE scope_id = ?1 AND parent_id = ?2 AND name = ?3",
         )?;
         Ok(stmt
-            .query_row(params![self.data_scope, parent_id, name], |r| r.get(0))
+            .query_row(params![self.data_scope_id, parent_id, name], |r| r.get(0))
             .optional()?)
     }
 
@@ -504,11 +608,11 @@ impl<'a> FullScanWriter<'a> {
             return Ok(None);
         }
         let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND identity_hi = ?2 AND identity_lo = ?3 AND identity_known = 1",
+            "SELECT id FROM index_directories WHERE scope_id = ?1 AND identity_hi = ?2 AND identity_lo = ?3 AND identity_known = 1",
         )?;
         Ok(stmt
             .query_row(
-                params![self.data_scope, entry.ino_hi as i64, entry.ino as i64],
+                params![self.data_scope_id, entry.ino_hi as i64, entry.ino as i64],
                 |r| r.get(0),
             )
             .optional()?)
@@ -520,10 +624,10 @@ impl<'a> FullScanWriter<'a> {
             let existing: Option<i64> = self
                 .conn
                 .prepare_cached(
-                    "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
+                    "SELECT id FROM index_directories WHERE scope_id = ?1 AND identity_known = 1 AND identity_hi = ?2 AND identity_lo = ?3",
                 )?
                 .query_row(
-                    params![self.data_scope, meta.ino_hi as i64, meta.ino_lo as i64],
+                    params![self.data_scope_id, meta.ino_hi as i64, meta.ino_lo as i64],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -537,12 +641,11 @@ impl<'a> FullScanWriter<'a> {
             .query_row([parent_id], |r| r.get(0))?;
         let name_bytes = encode_name(name);
         self.conn.execute(
-            "INSERT INTO index_directories(scope_fingerprint, volume_id, parent_id, depth, name,
-                identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags, generation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO index_directories(scope_id, parent_id, depth, name,
+                identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
-                self.data_scope,
-                self.volume_id,
+                self.data_scope_id,
                 parent_id,
                 depth + 1,
                 name_bytes,
@@ -551,16 +654,10 @@ impl<'a> FullScanWriter<'a> {
                 meta.ino_lo as i64,
                 meta.mtime_ns,
                 meta.ctime_ns,
-                meta.flags,
-                self.generation
+                meta.flags
             ],
         )?;
         let id = self.conn.last_insert_rowid();
-        self.conn.execute(
-            "INSERT OR IGNORE INTO index_directory_aggregates(scope_fingerprint, dir_id, generation, depth)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![self.data_scope, id, self.generation, depth + 1],
-        )?;
         self.counters.implicit_dirs += 1;
         Ok(id)
     }
@@ -617,92 +714,188 @@ impl<'a> FullScanWriter<'a> {
         self.dir_cache.insert(path, id);
     }
 
-    fn upsert_file_object(&mut self, entry: &DirScanEntry) -> Result<i64> {
-        let kind = entry.kind.as_u8() as i64;
+    /// Flush buffered plain (single-link, non-clone) file objects and their
+    /// directory entries as multi-row INSERT statements. SQLite opens a
+    /// statement journal for every individual INSERT into a table with a
+    /// unique index; batching amortizes that page copy across the whole chunk
+    /// instead of paying it once per file.
+    fn flush_pending_files(&mut self) -> Result<()> {
+        if self.pending_files.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.pending_files);
+        self.pending_identities.clear();
+        for chunk in pending.chunks(PENDING_FLUSH_ROWS) {
+            let base_id: i64 = self.conn.query_row(
+                "SELECT COALESCE(MAX(id), 0) FROM index_file_objects",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut ids: Vec<i64> = Vec::with_capacity(chunk.len());
+            let mut sql = String::with_capacity(
+                "INSERT INTO index_file_objects(scope_id, id, meta, identity_hi, identity_lo, nlink, logical_bytes, allocated_bytes, mtime_ns, ctime_ns, rep_dir_id, rep_name) VALUES ".len()
+                    + chunk.len() * 32,
+            );
+            sql.push_str(
+                "INSERT INTO index_file_objects(scope_id, id, meta, identity_hi, identity_lo, nlink, logical_bytes, allocated_bytes, mtime_ns, ctime_ns, rep_dir_id, rep_name) VALUES ",
+            );
+            let mut vals: Vec<Value> = Vec::with_capacity(chunk.len() * 12);
+            for (i, pf) in chunk.iter().enumerate() {
+                let id = base_id + 1 + i as i64;
+                ids.push(id);
+                if i > 0 {
+                    sql.push(',');
+                }
+                sql.push_str("(?,?,?,?,?,?,?,?,?,?,?,?)");
+                vals.push(Value::Integer(self.data_scope_id));
+                vals.push(Value::Integer(id));
+                vals.push(Value::Integer(file_object_meta(&pf.entry)));
+                vals.push(Value::Integer(pf.entry.ino_hi as i64));
+                vals.push(Value::Integer(pf.entry.ino as i64));
+                vals.push(Value::Integer(pf.entry.nlink as i64));
+                vals.push(Value::Integer(pf.entry.logical_bytes as i64));
+                vals.push(Value::Integer(pf.entry.allocated_bytes as i64));
+                vals.push(match pf.entry.mtime_ns { Some(v) => Value::Integer(v), None => Value::Null });
+                vals.push(match pf.entry.ctime_ns { Some(v) => Value::Integer(v), None => Value::Null });
+                vals.push(Value::Integer(pf.dir_id));
+                vals.push(Value::Blob(pf.name.clone()));
+            }
+            match self.conn.execute(&sql, params_from_iter(vals.iter())) {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == ErrorCode::ConstraintViolation =>
+                {
+                    // A surprising identity collision (e.g. a filesystem whose
+                    // nlink is inaccurate) rolled the multi-row statement back;
+                    // fall back to the per-row upsert path, which detects and
+                    // merges duplicate identities.
+                    for pf in chunk {
+                        let id = self.upsert_file_object(&pf.entry, pf.dir_id, &pf.name)?;
+                        self.upsert_entry(pf.dir_id, &pf.name, EntryKind::File, Some(id), None)?;
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            }
+            let mut esql = String::with_capacity(
+                "INSERT INTO index_directory_entries(scope_id, dir_id, name, kind, file_object_id, child_dir_id) VALUES ".len()
+                    + chunk.len() * 22,
+            );
+            esql.push_str(
+                "INSERT INTO index_directory_entries(scope_id, dir_id, name, kind, file_object_id, child_dir_id) VALUES ",
+            );
+            let mut evals: Vec<Value> = Vec::with_capacity(chunk.len() * 6);
+            for (i, pf) in chunk.iter().enumerate() {
+                if i > 0 { esql.push(','); }
+                esql.push_str("(?,?,?,?,?,NULL)");
+                evals.push(Value::Integer(self.data_scope_id));
+                evals.push(Value::Integer(pf.dir_id));
+                evals.push(Value::Blob(pf.name.clone()));
+                evals.push(Value::Integer(0));
+                evals.push(Value::Integer(ids[i]));
+            }
+            match self.conn.execute(&esql, params_from_iter(evals.iter())) {
+                Ok(_) => {}
+                Err(rusqlite::Error::SqliteFailure(err, _))
+                    if err.code == ErrorCode::ConstraintViolation =>
+                {
+                    for (i, pf) in chunk.iter().enumerate() {
+                        self.upsert_entry(pf.dir_id, &pf.name, EntryKind::File, Some(ids[i]), None)?;
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    fn upsert_file_object(&mut self, entry: &DirScanEntry, dir_id: i64, name: &[u8]) -> Result<i64> {
         if entry.identity_known {
             let mut stmt = self.conn.prepare_cached(
-                "INSERT INTO index_file_objects(scope_fingerprint, volume_id, identity_known,
-                    identity_hi, identity_lo, kind, nlink, nlink_known, logical_bytes,
-                    allocated_bytes, allocated_known, mtime_ns, ctime_ns, flags, dataless,
-                    clone_id, clone_known, clone_ref_count, ext_flags, generation)
-                 VALUES (?1, ?2, 1, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
-                 ON CONFLICT(scope_fingerprint, identity_known, identity_hi, identity_lo) WHERE identity_known = 1
+                "INSERT INTO index_file_objects(scope_id, meta,
+                    identity_hi, identity_lo, nlink, logical_bytes,
+                    allocated_bytes, mtime_ns, ctime_ns,
+                    rep_dir_id, rep_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(scope_id, identity_hi, identity_lo) WHERE identity_known = 1
                  DO UPDATE SET
-                    kind = excluded.kind,
+                    meta = excluded.meta,
                     nlink = excluded.nlink,
-                    nlink_known = excluded.nlink_known,
                     logical_bytes = excluded.logical_bytes,
                     allocated_bytes = excluded.allocated_bytes,
-                    allocated_known = excluded.allocated_known,
                     mtime_ns = excluded.mtime_ns,
                     ctime_ns = excluded.ctime_ns,
-                    flags = excluded.flags,
-                    dataless = excluded.dataless,
-                    clone_id = excluded.clone_id,
-                    clone_known = excluded.clone_known,
-                    clone_ref_count = excluded.clone_ref_count,
-                    ext_flags = excluded.ext_flags,
-                    generation = excluded.generation
+                    rep_dir_id = CASE WHEN index_file_objects.rep_dir_id = 0
+                        OR excluded.rep_dir_id < index_file_objects.rep_dir_id
+                        OR (excluded.rep_dir_id = index_file_objects.rep_dir_id AND excluded.rep_name < index_file_objects.rep_name)
+                        THEN excluded.rep_dir_id ELSE index_file_objects.rep_dir_id END,
+                    rep_name = CASE WHEN index_file_objects.rep_dir_id = 0
+                        OR excluded.rep_dir_id < index_file_objects.rep_dir_id
+                        OR (excluded.rep_dir_id = index_file_objects.rep_dir_id AND excluded.rep_name < index_file_objects.rep_name)
+                        THEN excluded.rep_name ELSE index_file_objects.rep_name END
                  RETURNING id",
             )?;
             let id: i64 = stmt.query_row(
                 params![
-                    self.data_scope,
-                    self.volume_id,
+                    self.data_scope_id,
+                    file_object_meta(entry),
                     entry.ino_hi as i64,
                     entry.ino as i64,
-                    kind,
                     entry.nlink as i64,
-                    entry.nlink_known as i64,
                     entry.logical_bytes as i64,
                     entry.allocated_bytes as i64,
-                    entry.allocated_known as i64,
                     entry.mtime_ns,
                     entry.ctime_ns,
-                    entry.flags as i64,
-                    entry.dataless as i64,
-                    entry.clone_id as i64,
-                    entry.clone_known as i64,
-                    entry.clone_ref_count as i64,
-                    entry.ext_flags as i64,
-                    self.generation
+                    dir_id,
+                    name
                 ],
                 |r| r.get(0),
             )?;
+            self.upsert_file_clone(id, entry)?;
             Ok(id)
         } else {
             let mut stmt = self.conn.prepare_cached(
-                "INSERT INTO index_file_objects(scope_fingerprint, volume_id, identity_known,
-                    identity_hi, identity_lo, kind, nlink, nlink_known, logical_bytes,
-                    allocated_bytes, allocated_known, mtime_ns, ctime_ns, flags, dataless,
-                    clone_id, clone_known, clone_ref_count, ext_flags, generation)
-                 VALUES (?1, ?2, 0, 0, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                "INSERT INTO index_file_objects(scope_id, meta,
+                    identity_hi, identity_lo, nlink, logical_bytes,
+                    allocated_bytes, mtime_ns, ctime_ns,
+                    rep_dir_id, rep_name)
+                 VALUES (?1, ?2, 0, 0, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  RETURNING id",
             )?;
             let id: i64 = stmt.query_row(
                 params![
-                    self.data_scope,
-                    self.volume_id,
-                    kind,
+                    self.data_scope_id,
+                    file_object_meta(entry),
                     entry.nlink as i64,
-                    entry.nlink_known as i64,
                     entry.logical_bytes as i64,
                     entry.allocated_bytes as i64,
-                    entry.allocated_known as i64,
                     entry.mtime_ns,
                     entry.ctime_ns,
-                    entry.flags as i64,
-                    entry.dataless as i64,
-                    entry.clone_id as i64,
-                    entry.clone_known as i64,
-                    entry.clone_ref_count as i64,
-                    entry.ext_flags as i64,
-                    self.generation
+                    dir_id,
+                    name
                 ],
                 |r| r.get(0),
             )?;
+            self.upsert_file_clone(id, entry)?;
             Ok(id)
         }
+    }
+
+    fn upsert_file_clone(&mut self, object_id: i64, entry: &DirScanEntry) -> Result<()> {
+        // Full builds write into a newly interned scope id, so there is never
+        // a pre-existing clone row to clear. Only rows that actually carry
+        // clone/extended attributes touch the sparse side table; this keeps
+        // the hot per-file path free of extra SQL statements.
+        if needs_clone_side_row(entry) {
+            self.conn.execute(
+                "INSERT INTO index_file_clone(scope_id, file_object_id, clone_id)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(scope_id, file_object_id) DO UPDATE SET
+                    clone_id = excluded.clone_id",
+                params![self.data_scope_id, object_id, entry.clone_id as i64],
+            )?;
+        }
+        Ok(())
     }
 
     fn upsert_entry(
@@ -717,17 +910,16 @@ impl<'a> FullScanWriter<'a> {
         // (the unique index still enforces correctness); avoid per-row
         // conflict-resolution work.
         let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO index_directory_entries(scope_fingerprint, dir_id, name, kind, file_object_id, child_dir_id, generation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO index_directory_entries(scope_id, dir_id, name, kind, file_object_id, child_dir_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )?;
         stmt.execute(params![
-            self.data_scope,
+            self.data_scope_id,
             dir_id,
             name,
             kind.as_u8() as i64,
             file_object_id,
-            child_dir_id,
-            self.generation
+            child_dir_id
         ])?;
         Ok(())
     }
@@ -757,12 +949,11 @@ impl<'a> FullScanWriter<'a> {
                 .prepare_cached("SELECT depth FROM index_directories WHERE id = ?1")?
                 .query_row([parent_id], |r| r.get(0))?;
             self.conn.execute(
-                "INSERT INTO index_directories(scope_fingerprint, volume_id, parent_id, depth, name,
-                    identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags, generation)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                "INSERT INTO index_directories(scope_id, parent_id, depth, name,
+                    identity_known, identity_hi, identity_lo, mtime_ns, ctime_ns, flags)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
-                    self.data_scope,
-                    self.volume_id,
+                    self.data_scope_id,
                     parent_id,
                     depth + 1,
                     name_bytes,
@@ -771,16 +962,10 @@ impl<'a> FullScanWriter<'a> {
                     entry.ino as i64,
                     entry.mtime_ns,
                     entry.ctime_ns,
-                    entry.flags as i64,
-                    self.generation
+                    entry.flags as i64
                 ],
             )?;
             let id = self.conn.last_insert_rowid();
-            self.conn.execute(
-                "INSERT OR IGNORE INTO index_directory_aggregates(scope_fingerprint, dir_id, generation, depth)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![self.data_scope, id, self.generation, depth + 1],
-            )?;
             id
         };
         self.cache_dir(child_path, id);
@@ -795,8 +980,7 @@ impl<'a> FullScanWriter<'a> {
                 identity_lo = CASE WHEN ?2 THEN ?4 ELSE identity_lo END,
                 mtime_ns = COALESCE(?5, mtime_ns),
                 ctime_ns = COALESCE(?6, ctime_ns),
-                flags = ?7,
-                generation = ?8
+                flags = ?7
              WHERE id = ?1",
         )?;
         stmt.execute(params![
@@ -806,8 +990,7 @@ impl<'a> FullScanWriter<'a> {
             entry.ino as i64,
             entry.mtime_ns,
             entry.ctime_ns,
-            entry.flags as i64,
-            self.generation
+            entry.flags as i64
         ])?;
         Ok(())
     }
@@ -815,6 +998,15 @@ impl<'a> FullScanWriter<'a> {
     /// Ingest one directory entry under `parent_path` (called from the
     /// streaming inventory sink; safe in any worker order).
     pub fn ingest(&mut self, parent_path: &Path, entry: &DirScanEntry) -> Result<()> {
+        self.ingest_entry(parent_path, entry, true)
+    }
+
+    fn ingest_entry(
+        &mut self,
+        parent_path: &Path,
+        entry: &DirScanEntry,
+        observe_preview: bool,
+    ) -> Result<()> {
         self.ensure_tx()?;
         let parent_id = self.resolve_dir_path(parent_path)?;
         let name_bytes = encode_name(&entry.name);
@@ -847,20 +1039,59 @@ impl<'a> FullScanWriter<'a> {
                     acc.unknown = acc.unknown.saturating_add(logical);
                 }
                 acc.logical = acc.logical.saturating_add(logical);
-                let object_id = self.upsert_file_object(entry)?;
-                self.upsert_entry(
-                    parent_id,
-                    &name_bytes,
-                    EntryKind::File,
-                    Some(object_id),
-                    None,
-                )?;
+                let can_buffer = entry.identity_known
+                    && entry.nlink_known
+                    && entry.nlink <= 1
+                    && !needs_clone_side_row(entry);
+                if can_buffer {
+                    self.pending_identities.insert((entry.ino_hi, entry.ino));
+                    self.pending_files.push(PendingFile {
+                        dir_id: parent_id,
+                        name: name_bytes,
+                        entry: entry.clone(),
+                    });
+                } else {
+                    // A later hard link (or inconsistent nlink) can reference
+                    // an identity still sitting in the pending buffer. Flush
+                    // first so the conflict is resolved against the real row.
+                    if entry.identity_known
+                        && self.pending_identities.contains(&(entry.ino_hi, entry.ino))
+                    {
+                        self.flush_pending_files()?;
+                    }
+                    let object_id = self.upsert_file_object(entry, parent_id, &name_bytes)?;
+                    if entry.nlink > 1 || self.hardlink_hints.contains_key(&object_id) {
+                        let hint = self.hardlink_hints.entry(object_id).or_default();
+                        if entry.nlink > 1 {
+                            // Latest metadata wins, matching the object row's
+                            // ON CONFLICT DO UPDATE meta assignment.
+                            *hint = HardlinkHint {
+                                nlink: entry.nlink.max(0),
+                                nlink_known: entry.nlink_known,
+                                alloc: entry.allocated_bytes.max(0),
+                                allocated_known: entry.allocated_known,
+                                clone_known: entry.clone_known,
+                                ext_flags: entry.ext_flags,
+                                clone_ref_count: entry.clone_ref_count.max(0),
+                                occurrences: hint.occurrences,
+                            };
+                        }
+                        hint.occurrences = hint.occurrences.saturating_add(1);
+                    }
+                    self.upsert_entry(
+                        parent_id,
+                        &name_bytes,
+                        EntryKind::File,
+                        Some(object_id),
+                        None,
+                    )?;
+                }
                 self.counters.files += 1;
             }
             EntryKind::Symlink => {
                 // Store symlink identity/mtime as a file object (kind=2) so
                 // inventory-derived tree snapshots can be verified at deletion.
-                let object_id = self.upsert_file_object(entry)?;
+                let object_id = self.upsert_file_object(entry, parent_id, &name_bytes)?;
                 self.upsert_entry(
                     parent_id,
                     &name_bytes,
@@ -877,6 +1108,12 @@ impl<'a> FullScanWriter<'a> {
         }
         self.counters.entries += 1;
         self.chunk_entries += 1;
+        if observe_preview {
+            self.preview.observe_batch(parent_path, std::slice::from_ref(entry));
+        }
+        if self.pending_files.len() >= PENDING_FLUSH_ROWS {
+            self.flush_pending_files()?;
+        }
         if self.chunk_entries >= CHUNK_ENTRIES {
             self.commit_chunk()?;
         }
@@ -885,9 +1122,25 @@ impl<'a> FullScanWriter<'a> {
 
     pub fn ingest_batch(&mut self, parent_path: &Path, entries: &[DirScanEntry]) -> Result<()> {
         for entry in entries {
-            self.ingest(parent_path, entry)?;
+            self.ingest_entry(parent_path, entry, false)?;
         }
+        // Preview is accumulated per directory batch so the root/top-level
+        // and cache-ancestor lookups happen once for the whole batch.
+        self.preview.observe_batch(parent_path, entries);
         Ok(())
+    }
+
+    /// Bounded provisional snapshot of what has been ingested so far. The
+    /// result is read-only and cannot authorize cleanup.
+    pub fn preview_snapshot(&mut self, permission_denied: u64) -> ProvisionalPreview {
+        self.preview_seq = self.preview_seq.saturating_add(1);
+        let scope = self.root_path.to_string_lossy().into_owned();
+        self.preview.snapshot(
+            &scope,
+            self.preview_seq,
+            self.started.elapsed().as_millis() as u64,
+            permission_denied,
+        )
     }
 
     fn compute_aggregates(&self) -> Result<()> {
@@ -906,9 +1159,9 @@ impl<'a> FullScanWriter<'a> {
         let mut dirs: Vec<(i64, Agg)> = Vec::new();
         {
             let mut stmt = self.conn.prepare_cached(
-                "SELECT id, parent_id, depth FROM index_directories NOT INDEXED WHERE scope_fingerprint = ?1",
+                "SELECT id, parent_id, depth FROM index_directories NOT INDEXED WHERE scope_id = ?1",
             )?;
-            let rows = stmt.query_map([&self.data_scope], |r| {
+            let rows = stmt.query_map([self.data_scope_id], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -970,26 +1223,15 @@ impl<'a> FullScanWriter<'a> {
             }
         }
         let mut stmt = self.conn.prepare_cached(
-            "INSERT INTO index_directory_aggregates(scope_fingerprint, dir_id, generation,
+            "INSERT INTO index_directory_aggregates(scope_id, dir_id,
                 total_allocated, total_logical, file_count, dir_count, direct_bytes, shared_bytes,
                 unknown_bytes, newest_mtime_ns, depth)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
-             ON CONFLICT(scope_fingerprint, dir_id) DO UPDATE SET
-                generation = excluded.generation,
-                total_allocated = excluded.total_allocated,
-                total_logical = excluded.total_logical,
-                file_count = excluded.file_count,
-                dir_count = excluded.dir_count,
-                direct_bytes = excluded.direct_bytes,
-                shared_bytes = excluded.shared_bytes,
-                unknown_bytes = excluded.unknown_bytes,
-                depth = excluded.depth",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10)",
         )?;
         for (id, agg) in &dirs {
             stmt.execute(params![
-                self.data_scope,
+                self.data_scope_id,
                 id,
-                self.generation,
                 agg.total_alloc as i64,
                 agg.total_logical as i64,
                 agg.file_count as i64,
@@ -1003,8 +1245,36 @@ impl<'a> FullScanWriter<'a> {
         Ok(())
     }
 
+    fn store_link_entries(&self) -> Result<()> {
+        if self.hardlink_hints.is_empty() {
+            return Ok(());
+        }
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO index_file_clone(scope_id, file_object_id, clone_id, link_entries)
+             VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT(scope_id, file_object_id) DO UPDATE SET
+                link_entries = excluded.link_entries",
+        )?;
+        for (id, hint) in &self.hardlink_hints {
+            if hint.nlink_known && hint.nlink > 1 {
+                stmt.execute(params![
+                    self.data_scope_id,
+                    *id,
+                    hint.occurrences.max(1) as i64
+                ])?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn compute_accounting(&self, errors: u64) -> Result<AccountingSummary> {
-        compute_accounting_for_scope(self.conn, &self.data_scope, errors)
+        let hints = AccountingHints {
+            entries_files: self.counters.files,
+            dirs: self.counters.dirs,
+            symlinks: self.counters.symlinks,
+            hardlinks: self.hardlink_hints.clone(),
+        };
+        compute_accounting_for_scope_inner(self.conn, self.data_scope_id, errors, Some(&hints))
     }
 
     /// Compute aggregates + accounting, mark generation completed, publish it
@@ -1018,6 +1288,7 @@ impl<'a> FullScanWriter<'a> {
         cursor: Option<CursorUpdate>,
     ) -> Result<BuildReport> {
         self.ensure_tx()?;
+        self.flush_pending_files()?;
         let profile = std::env::var_os("MUXLAYER_INDEX_PROFILE").is_some();
         let t_agg = Instant::now();
         self.compute_aggregates()?;
@@ -1028,6 +1299,7 @@ impl<'a> FullScanWriter<'a> {
         crate::schema::create_deferred_indexes(self.conn)?;
         let idx_ms = t_idx.elapsed().as_millis();
         let t_acct = Instant::now();
+        self.store_link_entries()?;
         let accounting = self.compute_accounting(self.counters.errors)?;
         let acct_ms = t_acct.elapsed().as_millis();
         if profile {
@@ -1177,141 +1449,417 @@ pub fn volume_details(root: &Path) -> (String, String) {
 }
 
 /// Shared accounting computation over the indexed file objects in a scope.
-pub fn compute_accounting_for_scope(
+
+/// Fast accounting path for a full build. Raw per-object sums come from one
+/// minimal SQLite scan (no per-row CASE trees or virtual-column re-evaluation);
+/// clone/may-be-shared classification comes from the sparse clone side table,
+/// and hard-link + entry-kind facts come from the writer's in-memory hints.
+fn compute_hinted_accounting(
     conn: &Connection,
-    scope: &str,
+    scope: i64,
     errors: u64,
+    hints: &AccountingHints,
 ) -> Result<AccountingSummary> {
-    let mut summary = AccountingSummary::default();
     let mut estimated = false;
-    let entries_files: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 AND kind = 0",
+    // Allocation-known bit is meta bit 4; nlink-known bit is meta bit 3;
+    // file kind 0 is meta bits 1..2 == 0. Computing with raw meta avoids the
+    // virtual generated-column expression being re-evaluated per CASE arm.
+    let (object_count, logical_total, unknown_alloc_logical, alloc_known_count, naive_allocated, unknown_nlink_alloc_all, unknown_nlink_count_all): (i64, i64, i64, i64, i64, i64, i64) = conn.query_row(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(logical_bytes), 0),
+            COALESCE(SUM(logical_bytes * (1 - ((meta >> 4) & 1))), 0),
+            COALESCE(SUM((meta >> 4) & 1), 0),
+            COALESCE(SUM(allocated_bytes * ((meta >> 4) & 1)), 0),
+            COALESCE(SUM(allocated_bytes * ((meta >> 4) & 1) * (1 - ((meta >> 3) & 1))), 0),
+            COALESCE(SUM(((meta >> 4) & 1) * (1 - ((meta >> 3) & 1))), 0)
+         FROM index_file_objects NOT INDEXED
+         WHERE scope_id = ?1 AND ((meta >> 1) & 3) = 0",
         [scope],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
     )?;
-    let _ = entries_files;
-    let mut object_count: u64 = 0;
-    let mut naive_allocated: u64 = 0;
-    let mut logical_total: u64 = 0;
-    let mut simple_reclaimable: u64 = 0;
-    let mut hardlinked_alloc: u64 = 0;
-    let mut partial_shared_alloc: u64 = 0;
-    let mut unknown_alloc_logical: u64 = 0;
-    let mut allocated_unknown_count: u64 = 0;
-    let mut dirs: u64 = 0;
-    let mut symlinks: u64 = 0;
-    let mut entries_files_count: u64 = 0;
+    let object_count = object_count.max(0) as u64;
+    let logical_total = logical_total.max(0) as u64;
+    let unknown_alloc_logical = unknown_alloc_logical.max(0) as u64;
+    let alloc_known_count = alloc_known_count.max(0) as u64;
+    let naive_allocated = naive_allocated.max(0) as u64;
+    let unknown_nlink_alloc_all = unknown_nlink_alloc_all.max(0) as u64;
+    let unknown_nlink_count_all = unknown_nlink_count_all.max(0) as u64;
+    let allocated_unknown_count = object_count.saturating_sub(alloc_known_count);
+
+    // Sparse side-table rows cover exactly clone/may-be-shared objects (plus
+    // hard-link-only rows whose clone flags are all false). Classify those in
+    // Rust instead of adding more per-row SQL expressions.
+    let mut cs_alloc: u64 = 0;
+    let mut ms_alloc: u64 = 0;
+    let mut ms_count: u64 = 0;
+    let mut overlap_unknown_alloc: u64 = 0;
+    let mut overlap_unknown_count: u64 = 0;
     {
         let mut stmt = conn.prepare_cached(
-            "SELECT
-                CASE WHEN allocated_known = 1 THEN allocated_bytes ELSE 0 END,
-                logical_bytes,
-                allocated_known,
-                identity_known,
-                kind,
-                clone_known,
-                ext_flags,
-                clone_ref_count,
-                nlink_known,
-                nlink
-             FROM index_file_objects NOT INDEXED WHERE scope_fingerprint = ?1 AND kind = 0",
+            "SELECT f.meta, f.allocated_bytes
+             FROM index_file_clone c
+             CROSS JOIN index_file_objects f
+               ON f.scope_id = c.scope_id AND f.id = c.file_object_id
+             WHERE c.scope_id = ?1 AND ((f.meta >> 1) & 3) = 0",
         )?;
         let rows = stmt.query_map([scope], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-                r.get::<_, i64>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, i64>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, i64>(9)?,
-            ))
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
         })?;
         for row in rows {
-            let (alloc, logical, alloc_known, _ident_known, _kind, clone_known, ext_flags, refcnt, nlink_known, nlink) = row?;
-            object_count += 1;
-            logical_total = logical_total.saturating_add(logical.max(0) as u64);
+            let (meta, alloc) = row?;
             let alloc = alloc.max(0) as u64;
-            let clone_shared = clone_known != 0 && ext_flags as u64 & 0x40 != 0 && refcnt > 1;
-            if alloc_known == 0 {
-                unknown_alloc_logical = unknown_alloc_logical.saturating_add(logical.max(0) as u64);
-                allocated_unknown_count += 1;
-                estimated = true;
-                continue;
+            let ak = (meta >> 4) & 1;
+            let nk = (meta >> 3) & 1;
+            let clone_known = (meta >> 6) & 1;
+            let refcnt = (meta >> 7) & 0xfffff;
+            let ext_may = (meta >> 59) & 1;
+            let ext_shared = (meta >> 61) & 1;
+            let cs = clone_known == 1 && ext_shared == 1 && refcnt > 1;
+            let ms = !cs && clone_known == 1 && ext_may == 1;
+            if ak == 1 {
+                if cs {
+                    cs_alloc = cs_alloc.saturating_add(alloc);
+                } else if ms {
+                    ms_alloc = ms_alloc.saturating_add(alloc);
+                }
             }
-            naive_allocated = naive_allocated.saturating_add(alloc);
-            if clone_shared {
-                // Handled by clone groups below; do not count as simple.
-                continue;
-            }
-            let maybe_shared = clone_known != 0
-                && ext_flags as u64 & 0x1 != 0
-                && !(ext_flags as u64 & 0x40 != 0 && refcnt > 1);
-            if maybe_shared {
-                partial_shared_alloc = partial_shared_alloc.saturating_add(alloc);
-                estimated = true;
-            } else if nlink_known == 0 {
-                // Link count unavailable: allocation is known, but sharing and
-                // reclaimability cannot be proven; keep out of shared/unknown
-                // byte totals and out of reclaimable, mark estimated.
-                estimated = true;
-            } else if nlink > 1 {
-                hardlinked_alloc = hardlinked_alloc.saturating_add(alloc);
-            } else {
-                simple_reclaimable = simple_reclaimable.saturating_add(alloc);
+            if cs || ms {
+                if ms {
+                    ms_count = ms_count.saturating_add(1);
+                }
+                if ak == 1 && nk == 0 {
+                    overlap_unknown_alloc = overlap_unknown_alloc.saturating_add(alloc);
+                    overlap_unknown_count = overlap_unknown_count.saturating_add(1);
+                }
             }
         }
     }
-    // Hardlink objects: reclaimable only when all links are inside this scope.
-    // Driven by the small partial index of hardlinked objects; each object's
-    // entry count uses the entry-object index (no scan of all entries).
+    let unknown_nlink_alloc = unknown_nlink_alloc_all.saturating_sub(overlap_unknown_alloc);
+    let unknown_nlink_count = unknown_nlink_count_all.saturating_sub(overlap_unknown_count);
+    if allocated_unknown_count > 0 || ms_count > 0 || unknown_nlink_count > 0 {
+        estimated = true;
+    }
+
+    // Hard links come from the writer's in-memory hints (latest object meta
+    // wins, matching the object row upsert), so no second table scan is needed.
+    let mut hardlinked_alloc: u64 = 0;
     let mut hardlinked_reclaimable: u64 = 0;
     let mut hardlink_attributed_extra: u64 = 0;
-    {
-        let mut stmt = conn.prepare_cached(
-            "SELECT f.nlink, f.allocated_bytes,
-                    (SELECT COUNT(*) FROM index_directory_entries e
-                      WHERE e.scope_fingerprint = ?1 AND e.file_object_id = f.id)
-             FROM index_file_objects f
-             WHERE f.scope_fingerprint = ?1 AND f.kind = 0
-               AND f.allocated_known = 1 AND f.nlink_known = 1 AND f.nlink > 1
-               AND NOT (f.clone_known = 1 AND (f.ext_flags & 64) != 0 AND f.clone_ref_count > 1)",
-        )?;
-        let rows = stmt.query_map([scope], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-            ))
-        })?;
-        for row in rows {
-            let (nlink, alloc, occurrences) = row?;
-            let alloc = alloc.max(0) as u64;
-            let occ = occurrences.max(0) as u64;
-            if occ > 1 {
-                hardlink_attributed_extra = hardlink_attributed_extra
-                    .saturating_add((occ - 1).saturating_mul(alloc));
-            }
-            if occ >= nlink.max(0) as u64 {
-                hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(alloc);
-            }
+    for hint in hints.hardlinks.values() {
+        if !hint.allocated_known || !hint.nlink_known || hint.nlink <= 1 {
+            continue;
+        }
+        let cs = hint.clone_known
+            && (hint.ext_flags & 0x40) != 0
+            && hint.clone_ref_count > 1;
+        if cs {
+            continue;
+        }
+        let ms = hint.clone_known && (hint.ext_flags & 0x1) != 0;
+        if ms {
+            continue;
+        }
+        hardlinked_alloc = hardlinked_alloc.saturating_add(hint.alloc);
+        let occ = hint.occurrences;
+        if occ > 1 {
+            hardlink_attributed_extra = hardlink_attributed_extra
+                .saturating_add((occ - 1).saturating_mul(hint.alloc));
+        }
+        if occ >= hint.nlink {
+            hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(hint.alloc);
         }
     }
-    // APFS full clone groups: physical allocation once per clone_id.
+    let _ = unknown_nlink_alloc;
+    let simple_reclaimable = naive_allocated
+        .saturating_sub(cs_alloc)
+        .saturating_sub(ms_alloc)
+        .saturating_sub(unknown_nlink_alloc)
+        .saturating_sub(hardlinked_alloc);
+
+    // APFS full clone groups: one physical allocation per clone_id.
     let mut clone_dedupe: u64 = 0;
     let mut clone_shared: u64 = 0;
     let mut clone_reclaimable: u64 = 0;
     let mut clone_aliases: u64 = 0;
     {
         let mut stmt = conn.prepare_cached(
-            "SELECT COUNT(*), MIN(allocated_bytes), MAX(clone_ref_count)
-             FROM index_file_objects
-             WHERE scope_fingerprint = ?1 AND kind = 0 AND allocated_known = 1 AND clone_known = 1
-               AND (ext_flags & 64) != 0 AND clone_ref_count > 1
-             GROUP BY volume_id, clone_id",
+            "SELECT COUNT(*), MIN(f.allocated_bytes), MAX(f.clone_ref_count)
+             FROM index_file_clone c
+             CROSS JOIN index_file_objects f
+               ON f.scope_id = c.scope_id AND f.id = c.file_object_id
+             WHERE c.scope_id = ?1 AND (f.ext_flags & 64) != 0
+               AND f.kind = 0 AND f.allocated_known = 1
+               AND f.clone_known = 1 AND f.clone_ref_count > 1
+             GROUP BY c.clone_id",
+        )?;
+        let rows = stmt.query_map([scope], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        })?;
+        for row in rows {
+            let (n, alloc, refcnt) = row?;
+            let n = n.max(0) as u64;
+            let alloc = alloc.max(0) as u64;
+            if n == 0 {
+                continue;
+            }
+            if n > 1 {
+                clone_dedupe = clone_dedupe.saturating_add((n - 1).saturating_mul(alloc));
+                clone_aliases = clone_aliases.saturating_add(n - 1);
+            }
+            clone_shared = clone_shared.saturating_add(alloc);
+            if n >= refcnt.max(0) as u64 {
+                clone_reclaimable = clone_reclaimable.saturating_add(alloc);
+            } else {
+                estimated = true;
+            }
+        }
+    }
+    let entries_files_count = hints.entries_files;
+    let attributed = naive_allocated.saturating_add(hardlink_attributed_extra) as i64;
+    let allocated = naive_allocated.saturating_sub(clone_dedupe);
+    let unknown = unknown_alloc_logical.saturating_add(ms_alloc);
+    let shared = hardlinked_alloc
+        .saturating_add(clone_shared)
+        .saturating_add(ms_alloc);
+    let mut reclaimable = simple_reclaimable
+        .saturating_add(hardlinked_reclaimable)
+        .saturating_add(clone_reclaimable);
+    reclaimable = reclaimable.saturating_sub(unknown.min(reclaimable));
+    if errors > 0 {
+        estimated = true;
+    }
+    let confidence = if object_count == 0 && errors > 0 {
+        "unknown"
+    } else if estimated || allocated_unknown_count > 0 {
+        "estimated"
+    } else {
+        "observed"
+    };
+    let mut summary = AccountingSummary::default();
+    summary.logical_bytes = logical_total;
+    summary.attributed_bytes = attributed.max(0) as u64;
+    summary.allocated_bytes = allocated;
+    summary.shared_bytes = shared;
+    summary.unknown_bytes = unknown;
+    summary.estimated_reclaimable_bytes = reclaimable;
+    summary.confidence = confidence.to_string();
+    summary.files = object_count;
+    summary.dirs = hints.dirs;
+    summary.symlinks = hints.symlinks;
+    summary.clone_aliases = clone_aliases;
+    summary.hardlinks_deduped = entries_files_count.saturating_sub(object_count);
+    Ok(summary)
+}
+
+pub fn compute_accounting_for_scope(
+    conn: &Connection,
+    scope: i64,
+    errors: u64,
+) -> Result<AccountingSummary> {
+    compute_accounting_for_scope_inner(conn, scope, errors, None)
+}
+
+fn compute_accounting_for_scope_inner(
+    conn: &Connection,
+    scope: i64,
+    errors: u64,
+    hints: Option<&AccountingHints>,
+) -> Result<AccountingSummary> {
+    if let Some(h) = hints {
+        return compute_hinted_accounting(conn, scope, errors, h);
+    }
+    let mut summary = AccountingSummary::default();
+    let mut estimated = false;
+    // Aggregate the per-object categories in one C-level pass. SQLite scans
+    // the scope's objects sequentially; doing the classification in SQL avoids
+    // materializing millions of rows through the Rust driver.
+    let clone_shared_sql = "f.clone_known = 1 AND (f.ext_flags & 64) != 0 AND f.clone_ref_count > 1";
+    let maybe_shared_sql = format!(
+        "NOT ({clone_shared_sql}) AND f.clone_known = 1 AND (f.ext_flags & 1) != 0"
+    );
+    let sql = format!(
+        "SELECT
+            COUNT(*),
+            COALESCE(SUM(f.logical_bytes), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 0 THEN f.logical_bytes ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 0 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 THEN f.allocated_bytes ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND {maybe} THEN f.allocated_bytes ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND {maybe} THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND NOT ({clone_shared}) AND NOT ({maybe})
+                              AND f.nlink_known = 0 THEN f.allocated_bytes ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND NOT ({clone_shared}) AND NOT ({maybe})
+                              AND f.nlink_known = 0 THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND NOT ({clone_shared}) AND NOT ({maybe})
+                              AND f.nlink_known = 1 AND f.nlink <= 1 THEN f.allocated_bytes ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN f.allocated_known = 1 AND NOT ({clone_shared}) AND NOT ({maybe})
+                              AND f.nlink_known = 1 AND f.nlink > 1 THEN f.allocated_bytes ELSE 0 END), 0)
+         FROM index_file_objects f NOT INDEXED
+         WHERE f.scope_id = ?1 AND f.kind = 0",
+        clone_shared = clone_shared_sql,
+        maybe = maybe_shared_sql
+    );
+    let (
+        object_count,
+        logical_total,
+        unknown_alloc_logical,
+        allocated_unknown_count,
+        naive_allocated,
+        partial_shared_alloc,
+        maybe_shared_count,
+        unknown_nlink_alloc,
+        unknown_nlink_count,
+        simple_reclaimable,
+        hardlinked_alloc,
+    ): (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = conn.query_row(
+        &sql,
+        [scope],
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+                r.get(9)?,
+                r.get(10)?,
+            ))
+        },
+    )?;
+    let object_count = object_count.max(0) as u64;
+    let logical_total = logical_total.max(0) as u64;
+    let unknown_alloc_logical = unknown_alloc_logical.max(0) as u64;
+    let allocated_unknown_count = allocated_unknown_count.max(0) as u64;
+    let naive_allocated = naive_allocated.max(0) as u64;
+    let partial_shared_alloc = partial_shared_alloc.max(0) as u64;
+    let unknown_nlink_count = unknown_nlink_count.max(0) as u64;
+    let _ = unknown_nlink_alloc;
+    let simple_reclaimable = simple_reclaimable.max(0) as u64;
+    let hardlinked_alloc = hardlinked_alloc.max(0) as u64;
+    if allocated_unknown_count > 0 || maybe_shared_count > 0 || unknown_nlink_count > 0 {
+        estimated = true;
+    }
+
+    // Hardlink objects: reclaimable only when all links are inside this scope.
+    let mut hardlinked_reclaimable: u64 = 0;
+    let mut hardlink_attributed_extra: u64 = 0;
+    let mut dirs: u64;
+    let mut symlinks: u64;
+    let mut entries_files_count: u64;
+    if let Some(h) = hints {
+        dirs = h.dirs;
+        symlinks = h.symlinks;
+        entries_files_count = h.entries_files;
+        for hint in h.hardlinks.values() {
+            if !hint.allocated_known || !hint.nlink_known || hint.nlink <= 1 {
+                continue;
+            }
+            let clone_shared = hint.clone_known
+                && (hint.ext_flags & 0x40) != 0
+                && hint.clone_ref_count > 1;
+            if clone_shared {
+                continue;
+            }
+            let maybe_shared = hint.clone_known && (hint.ext_flags & 0x1) != 0;
+            if maybe_shared {
+                continue;
+            }
+            let occ = hint.occurrences;
+            if occ > 1 {
+                hardlink_attributed_extra = hardlink_attributed_extra
+                    .saturating_add((occ - 1).saturating_mul(hint.alloc));
+            }
+            if occ >= hint.nlink {
+                hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(hint.alloc);
+            }
+        }
+    } else {
+        let hardlink_filter = format!(
+            "f.scope_id = ?1 AND f.kind = 0 AND f.allocated_known = 1
+             AND NOT ({clone_shared}) AND NOT ({maybe})
+             AND f.nlink_known = 1 AND f.nlink > 1",
+            clone_shared = clone_shared_sql,
+            maybe = maybe_shared_sql
+        );
+        let mut hardlinked_objects: HashMap<i64, (u64, u64)> = HashMap::new();
+        {
+            let q = format!(
+                "SELECT f.id, f.nlink, f.allocated_bytes FROM index_file_objects f NOT INDEXED WHERE {hardlink_filter}"
+            );
+            let mut stmt = conn.prepare_cached(&q)?;
+            let rows = stmt.query_map([scope], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (id, nlink, alloc) = row?;
+                hardlinked_objects.insert(id, (nlink.max(0) as u64, alloc.max(0) as u64));
+            }
+        }
+
+        // One sequential pass over directory entries counts entry kinds and
+        // in-scope occurrences for the (typically few) hard-linked objects.
+        dirs = 0;
+        symlinks = 0;
+        entries_files_count = 0;
+        let mut occurrences: HashMap<i64, u64> = HashMap::new();
+        let mut stmt = conn.prepare_cached(
+            "SELECT kind, file_object_id FROM index_directory_entries WHERE scope_id = ?1",
+        )?;
+        let rows = stmt.query_map([scope], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
+        })?;
+        for row in rows {
+            let (kind, object_id) = row?;
+            match kind {
+                0 => entries_files_count = entries_files_count.saturating_add(1),
+                1 => dirs = dirs.saturating_add(1),
+                2 => symlinks = symlinks.saturating_add(1),
+                _ => {}
+            }
+            if let Some(id) = object_id {
+                if !hardlinked_objects.is_empty() && hardlinked_objects.contains_key(&id) {
+                    *occurrences.entry(id).or_insert(0) += 1;
+                }
+            }
+        }
+        for (id, (nlink, alloc)) in &hardlinked_objects {
+            let occ = occurrences.get(id).copied().unwrap_or(0);
+            if occ > 1 {
+                hardlink_attributed_extra = hardlink_attributed_extra
+                    .saturating_add((occ - 1).saturating_mul(*alloc));
+            }
+            if occ >= *nlink {
+                hardlinked_reclaimable = hardlinked_reclaimable.saturating_add(*alloc);
+            }
+        }
+    }
+    // APFS full clone groups: physical allocation once per clone_id. The
+    // sparse clone side table is the outer loop so non-clone objects are never
+    // scanned; CROSS JOIN pins that join order (SQLite otherwise prefers the
+    // larger file_objects table as the outer loop for a multi-second regression).
+    let mut clone_dedupe: u64 = 0;
+    let mut clone_shared: u64 = 0;
+    let mut clone_reclaimable: u64 = 0;
+    let mut clone_aliases: u64 = 0;
+    {
+        let mut stmt = conn.prepare_cached(
+            "SELECT COUNT(*), MIN(f.allocated_bytes), MAX(f.clone_ref_count)
+             FROM index_file_clone c
+             CROSS JOIN index_file_objects f
+               ON f.scope_id = c.scope_id AND f.id = c.file_object_id
+             WHERE c.scope_id = ?1 AND (f.ext_flags & 64) != 0
+               AND f.kind = 0 AND f.allocated_known = 1
+               AND f.clone_known = 1 AND f.clone_ref_count > 1
+             GROUP BY c.clone_id",
         )?;
         let rows = stmt.query_map([scope], |r| {
             Ok((
@@ -1335,8 +1883,6 @@ pub fn compute_accounting_for_scope(
             if n >= refcnt.max(0) as u64 {
                 clone_reclaimable = clone_reclaimable.saturating_add(alloc);
             } else {
-                // Includes single in-scope member whose clone sibling lives
-                // outside the scope: shared + uncertain, never reclaimable.
                 estimated = true;
             }
         }
@@ -1344,23 +1890,6 @@ pub fn compute_accounting_for_scope(
     // Entry-level attributed bytes: unique file objects (naive_allocated) plus
     // duplicate directory entries of hardlinked objects.
     let attributed = naive_allocated.saturating_add(hardlink_attributed_extra) as i64;
-    {
-        let mut stmt = conn.prepare_cached(
-            "SELECT kind, COUNT(*) FROM index_directory_entries WHERE scope_fingerprint = ?1 GROUP BY kind",
-        )?;
-        let rows = stmt.query_map([scope], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        })?;
-        for row in rows {
-            let (kind, count) = row?;
-            match kind {
-                0 => entries_files_count = count.max(0) as u64,
-                1 => dirs = count.max(0) as u64,
-                2 => symlinks = count.max(0) as u64,
-                _ => {}
-            }
-        }
-    }
     let allocated = naive_allocated.saturating_sub(clone_dedupe);
     let unknown = unknown_alloc_logical.saturating_add(partial_shared_alloc);
     let shared = hardlinked_alloc
@@ -1397,68 +1926,43 @@ pub fn compute_accounting_for_scope(
     Ok(summary)
 }
 
-
 /// Remove all rows belonging to a retired scope fingerprint. Used when the
 /// scope settings change (new fingerprint for the same root).
 pub fn delete_scope_data(conn: &Connection, scope: &str) -> Result<()> {
-    let data_key: String = conn
+    let storage_key: Option<String> = conn
         .query_row(
             "SELECT storage_key FROM index_scopes WHERE scope_fingerprint = ?1",
             [scope],
             |r| r.get::<_, String>(0),
         )
         .optional()?
-        .filter(|k| !k.is_empty())
-        .unwrap_or_else(|| scope.to_string());
+        .filter(|k| !k.is_empty());
     let tx = conn.unchecked_transaction()?;
-    if data_key != scope {
-        for table in [
-            "index_projects",
-            "index_directory_entries",
-            "index_directory_aggregates",
-            "index_file_objects",
-            "index_directories",
-            "index_accounting",
-        ] {
-            if table == "index_projects" {
-                tx.execute(
-                    "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
-                    [&data_key],
-                )?;
-            } else {
-                tx.execute(
-                    &format!("DELETE FROM {table} WHERE scope_fingerprint = ?1"),
-                    [&data_key],
-                )?;
-            }
+    let mut keys: Vec<String> = vec![scope.to_string()];
+    if let Some(k) = storage_key {
+        if k != scope {
+            keys.push(k);
         }
     }
+    for key in &keys {
+        if let Some(id) = crate::schema::scope_id_for_key(&tx, key)? {
+            delete_scope_rows_by_id(&tx, id)?;
+            tx.execute(
+                "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_id = ?1)",
+                [id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM index_accounting WHERE scope_fingerprint = ?1",
+            [key],
+        )?;
+    }
     tx.execute(
-        "DELETE FROM index_projects WHERE root_dir_id IN (SELECT id FROM index_directories WHERE scope_fingerprint = ?1)",
+        "DELETE FROM index_scopes WHERE scope_fingerprint = ?1",
         [scope],
     )?;
     tx.execute(
-        "DELETE FROM index_directory_entries WHERE scope_fingerprint = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_directory_aggregates WHERE scope_fingerprint = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_file_objects WHERE scope_fingerprint = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_directories WHERE scope_fingerprint = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_dirty_directories WHERE root_key = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_accounting WHERE scope_fingerprint = ?1",
+        "DELETE FROM index_generations WHERE scope_fingerprint = ?1",
         [scope],
     )?;
     tx.execute(
@@ -1466,11 +1970,7 @@ pub fn delete_scope_data(conn: &Connection, scope: &str) -> Result<()> {
         [scope],
     )?;
     tx.execute(
-        "DELETE FROM index_scopes WHERE scope_fingerprint = ?1",
-        [scope],
-    )?;
-    tx.execute(
-        "DELETE FROM index_generations WHERE scope_fingerprint = ?1",
+        "DELETE FROM index_dirty_directories WHERE root_key = ?1",
         [scope],
     )?;
     tx.commit()?;

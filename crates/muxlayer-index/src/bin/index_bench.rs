@@ -483,7 +483,7 @@ fn run_child(scale: u64, work_dir: &Path, crash_child: bool) -> Result<(), Strin
     // independent child, terminate with the sentinel exit code, then verify
     // the previous committed generation remains intact.
     let mut crash_matrix: Vec<serde_json::Value> = Vec::new();
-    if scale >= 1_000_000 {
+    if scale >= 1_000_000 && std::env::var_os("BENCH_SKIP_CRASH").is_none() {
         let _ = db.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         let previous_files = report.accounting.files;
         for phase in ["write_1", "write_25", "write_50", "write_90", "staging_complete"] {

@@ -8,6 +8,7 @@ pub mod diskj;
 pub mod dupesj;
 pub mod events;
 pub mod fileplans;
+pub mod global_candidates;
 pub mod largej;
 pub mod manager;
 pub mod overview;

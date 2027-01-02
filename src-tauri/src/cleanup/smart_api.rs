@@ -10,8 +10,10 @@ use crate::errors::AppError;
 
 use muxlayer_cleanup::inventory_source::InventorySource;
 use muxlayer_cleanup::rules::{
-    scan_smart_with_source, smart_rule_defs, RuleDef, SmartInput, SmartScan, SmartScope, TrashInfo,
+    scan_smart_with_source_reuse, smart_rule_defs, smart_rules_for_path, RuleDef, SmartInput,
+    SmartRuleCache, SmartScan, SmartScope, TrashInfo, SMART_RULE_IDS,
 };
+use std::collections::HashSet;
 use muxlayer_index::db::IndexDb;
 use muxlayer_index::inventory_source::IndexInventorySource;
 
@@ -36,6 +38,11 @@ pub struct SmartScanCache {
     pub scope: SmartScope,
     pub protection_revision: u64,
     pub configuration_revision: u64,
+    /// Per-rule dependency cache for the next rule-level incremental scan.
+    pub rule_cache: Arc<SmartRuleCache>,
+    pub running_signature: String,
+    pub installed_signature: String,
+    pub day_bucket: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -79,6 +86,33 @@ fn parse_scope(shared: &CleanupShared) -> SmartScope {
             }
         })
         .unwrap_or_default()
+}
+
+fn running_signature(running_known: bool, running: &[muxlayer_cleanup::app::RunningApp]) -> String {
+    let mut parts: Vec<String> = running
+        .iter()
+        .map(|r| format!("{}:{}", r.bundle_id.clone().unwrap_or_default(), r.path.clone().unwrap_or_default()))
+        .collect();
+    parts.sort();
+    let mut refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    refs.insert(0, if running_known { "known" } else { "unknown" });
+    muxlayer_cleanup::util::fnv1a_hex(&refs)
+}
+
+fn installed_signature(installed: &[muxlayer_cleanup::app::AppInfo]) -> String {
+    let mut parts: Vec<String> = installed
+        .iter()
+        .map(|a| {
+            format!(
+                "{}|{:?}",
+                a.bundle_id.clone().unwrap_or_default(),
+                a.version.clone()
+            )
+        })
+        .collect();
+    parts.sort();
+    let refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
+    muxlayer_cleanup::util::fnv1a_hex(&refs)
 }
 
 /// Open a fixed-snapshot index source for the coordinator's resolved scope.
@@ -286,29 +320,137 @@ pub fn start_smart_scan_scoped(
             }
         };
         let source_version = source.inventory_version();
-        let scan = muxlayer_cleanup::access::with_consumer(
+        let now_ms = muxlayer_cleanup::util::now_ms();
+        let day_bucket = now_ms.div_euclid(86_400_000);
+        let running_sig = running_signature(running_known, &running);
+        let installed_sig = installed_signature(&installed);
+        // Rule-level incremental dependency decision (A3.2): reuse only rules
+        // whose inputs are provably unchanged; everything else re-executes.
+        let previous_scan = {
+            let guard = shared.smart.lock().ok();
+            guard.as_ref().and_then(|g| g.as_ref()).and_then(|c| {
+                c.slot.result.lock().ok().and_then(|r| r.clone())
+            })
+        };
+        let prev_scope_ok = shared
+            .smart
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|c| {
+                c.scope_fingerprint.lock().ok().and_then(|s| s.clone())
+            }))
+            .zip(scope_fp_for_cache.clone())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+        let changes = shared.pending_changes_snapshot();
+        let mut reusable: HashSet<String> = HashSet::new();
+        let mut reused_rule_cache: Option<Arc<SmartRuleCache>> = None;
+        if let Some(prev) = previous_scan.as_ref() {
+            let base_valid = prev_scope_ok
+                && prev.protection_revision == protection_revision
+                && prev.configuration_revision == configuration_revision
+                && prev.installed_signature == installed_sig
+                && !changes.truncated;
+            if base_valid {
+                let mut affected: HashSet<String> = HashSet::new();
+                let installed_lower: HashSet<String> = installed
+                    .iter()
+                    .filter_map(|a| a.bundle_id.as_ref().map(|b| b.to_ascii_lowercase()))
+                    .collect();
+                let entries = changes
+                    .added_entries
+                    .iter()
+                    .chain(changes.removed_entries.iter())
+                    .chain(changes.updated_entries.iter());
+                for entry in entries {
+                    for rule in smart_rules_for_path(
+                        std::path::Path::new(&entry.path),
+                        &shared.home,
+                        &temp,
+                        &entry.kind,
+                        &installed_lower,
+                    ) {
+                        affected.insert(rule.to_string());
+                    }
+                }
+                for subtree in &changes.invalidated_subtrees {
+                    for rule in smart_rules_for_path(
+                        subtree,
+                        &shared.home,
+                        &temp,
+                        "subtree",
+                        &installed_lower,
+                    ) {
+                        affected.insert(rule.to_string());
+                    }
+                }
+                if prev.running_signature != running_sig {
+                    for rule in [
+                        "smart.app_cache.v1",
+                        "smart.app_logs.v1",
+                        "smart.browser_cache.chrome.v1",
+                        "smart.browser_cache.chromium.v1",
+                        "smart.browser_cache.edge.v1",
+                        "smart.browser_cache.brave.v1",
+                        "smart.browser_cache.firefox.v1",
+                    ] {
+                        affected.insert(rule.to_string());
+                    }
+                }
+                if prev.installed_signature != installed_sig {
+                    for rule in [
+                        "smart.app_cache.v1",
+                        "smart.app_logs.v1",
+                        "smart.leftovers.v1",
+                    ] {
+                        affected.insert(rule.to_string());
+                    }
+                }
+                if prev.day_bucket != day_bucket {
+                    for rule in [
+                        "smart.app_logs.v1",
+                        "smart.crash_reports.v1",
+                        "smart.user_temp.files.v1",
+                        "smart.user_temp.dirs.v1",
+                    ] {
+                        affected.insert(rule.to_string());
+                    }
+                }
+                for rule in SMART_RULE_IDS {
+                    if !affected.contains(*rule) {
+                        reusable.insert((*rule).to_string());
+                    }
+                }
+                reused_rule_cache = Some(Arc::clone(&prev.rule_cache));
+            }
+        }
+        let (scan, rule_cache) = muxlayer_cleanup::access::with_consumer(
             muxlayer_cleanup::access::ScanConsumer::Smart,
-            || scan_smart_with_source(
-                &SmartInput {
-                    home: &shared.home,
-                    temp_dir: &temp,
-                    installed_apps: &installed,
-                    running: &running,
-                    running_known,
-                    policy: &policy,
-                    now_ms: muxlayer_cleanup::util::now_ms(),
-                    // Hard safety minimums from the rule definitions (7d logs/temp
-                    // files/crash reports, 30d temp dirs) always apply; keep_days can
-                    // only make rules stricter, never younger.
-                    temp_min_age_days: settings.keep_days.max(7),
-                    temp_dir_min_age_days: 30,
-                    log_min_age_days: settings.keep_days.max(7),
-                    crash_min_age_days: settings.keep_days.max(7),
-                    scope: &scope,
-                },
-                &source,
-                &cancel_fn,
-            ),
+            || {
+                scan_smart_with_source_reuse(
+                    &SmartInput {
+                        home: &shared.home,
+                        temp_dir: &temp,
+                        installed_apps: &installed,
+                        running: &running,
+                        running_known,
+                        policy: &policy,
+                        now_ms,
+                        // Hard safety minimums from the rule definitions (7d logs/temp
+                        // files/crash reports, 30d temp dirs) always apply; keep_days can
+                        // only make rules stricter, never younger.
+                        temp_min_age_days: settings.keep_days.max(7),
+                        temp_dir_min_age_days: 30,
+                        log_min_age_days: settings.keep_days.max(7),
+                        crash_min_age_days: settings.keep_days.max(7),
+                        scope: &scope,
+                    },
+                    &source,
+                    &cancel_fn,
+                    &reusable,
+                    reused_rule_cache.as_deref(),
+                )
+            },
         );
         let revisions_changed = match (
             super::unified::current_protection_revision(shared),
@@ -355,6 +497,10 @@ pub fn start_smart_scan_scoped(
                             scope: scope.clone(),
                             protection_revision,
                             configuration_revision,
+                            rule_cache: Arc::new(rule_cache),
+                            running_signature: running_sig.clone(),
+                            installed_signature: installed_sig.clone(),
+                            day_bucket,
                         });
                     }
                     if let Ok(mut g) = cache.generation.lock() {
@@ -453,6 +599,21 @@ pub fn rebase_generation(shared: &CleanupShared, generation: u64) -> bool {
         v.stale = false;
     });
     true
+}
+
+/// All smart items from the last completed scan (for global registry).
+pub fn all_items(shared: &CleanupShared) -> Option<Vec<muxlayer_cleanup::rules::SmartItem>> {
+    let guard = shared.smart.lock().ok()?;
+    let cache = guard.as_ref()?;
+    if cache.slot.view_snapshot().state != "completed" {
+        return None;
+    }
+    let result = cache.slot.result.lock().ok()?;
+    let cached = result.as_ref()?;
+    if cached.generation != 0 && shared.is_stale(cached.generation) {
+        return None;
+    }
+    Some(cached.scan.items.clone())
 }
 
 pub fn smart_status(shared: &CleanupShared) -> Result<JobView, AppError> {

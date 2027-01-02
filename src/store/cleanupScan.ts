@@ -8,7 +8,11 @@
 // cancelled states faithfully (R9-039), and cancels through the backend.
 
 import { create } from "zustand";
-import { cleanupUnifiedApi, type UnifiedScanStatus } from "@/lib/cleanupUnifiedApi";
+import {
+  cleanupUnifiedApi,
+  type ProvisionalPreview,
+  type UnifiedScanStatus,
+} from "@/lib/cleanupUnifiedApi";
 import { cleanupErrorCode, cleanupErrorText } from "@/lib/cleanupApi";
 import { useCleanup } from "@/store/cleanup";
 import { useCleanupR3 } from "@/store/cleanupR3";
@@ -35,6 +39,8 @@ interface FullScanStatus {
 
 interface ScanCoordinatorState extends FullScanStatus {
   cancelRequested: boolean;
+  /** Live provisional preview from the running scan; cleared on completion. */
+  provisional: ProvisionalPreview | null;
   startFullScan(): Promise<void>;
   cancelFullScan(): Promise<void>;
 }
@@ -117,6 +123,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
   finishedAtMs: null,
   cancelRequested: false,
   modules: {},
+  provisional: null,
 
   async startFullScan() {
     if (get().state === "running") return;
@@ -131,6 +138,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       finishedAtMs: null,
       cancelRequested: false,
       modules: {},
+      provisional: null,
     });
 
     const finish = (
@@ -150,6 +158,7 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
         errorMessage: message,
         finishedAtMs: Date.now(),
         cancelRequested: false,
+        provisional: null,
       });
     };
 
@@ -159,6 +168,9 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
       // disk → large → dupes → dev → smart phases.
       let status = await cleanupUnifiedApi.start(null, false);
       if (token !== runToken) return finish("cancelled");
+      if (status.provisional) {
+        set({ provisional: status.provisional });
+      }
 
       const refreshedModules = new Set<string>();
       let lastGeneration: number | null = null;
@@ -176,7 +188,13 @@ export const useCleanupScan = create<ScanCoordinatorState>((set, get) => ({
           modules[name] = mod.state;
         }
         if (token === runToken) {
-          set({ phase: mapPhase(status), modules });
+          set({
+            phase: mapPhase(status),
+            modules,
+            // Provisional data is only shown while the backend reports the
+            // scan as running; it is never promoted to a final result.
+            provisional: status.provisional ?? null,
+          });
         }
         // The index generation is published before modules complete: refresh
         // the overview so space totals appear as early as possible and each
@@ -263,5 +281,6 @@ export function resetFullScanForTests() {
     finishedAtMs: null,
     cancelRequested: false,
     modules: {},
+    provisional: null,
   });
 }

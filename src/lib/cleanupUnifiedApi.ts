@@ -42,6 +42,119 @@ async function callJson<T>(
   }
 }
 
+export interface PreviewDirectory {
+  path: string;
+  allocatedBytes: number;
+  logicalBytes: number;
+  files: number;
+  dirs: number;
+}
+
+export interface PreviewFile {
+  path: string;
+  allocatedBytes: number;
+  logicalBytes: number;
+  modifiedMs: number | null;
+}
+
+export interface PreviewProject {
+  path: string;
+  markers: string[];
+}
+
+export interface PreviewCategory {
+  key: string;
+  allocatedBytes: number;
+  logicalBytes: number;
+  files: number;
+}
+
+/** Bounded preview of entries observed during the current real scan. */
+export interface ProvisionalPreview {
+  scope: string;
+  state: string;
+  sequence: number;
+  updatedAtMs: number;
+  elapsedMs: number;
+  entries: number;
+  files: number;
+  dirs: number;
+  symlinks: number;
+  other: number;
+  logicalBytes: number;
+  allocatedBytes: number;
+  unknownFiles: number;
+  permissionDenied: number;
+  topDirectories: PreviewDirectory[];
+  topFiles: PreviewFile[];
+  projectCount: number;
+  projectCountCapped: boolean;
+  projects: PreviewProject[];
+  cacheCategories: PreviewCategory[];
+}
+
+export interface GlobalCandidateAccounting {
+  logicalBytes: number;
+  attributedBytes: number;
+  allocatedBytes: number;
+  sharedBytes: number;
+  unknownBytes: number;
+  protectedBytes: number;
+  eligibleBytes: number;
+  recommendedBytes: number;
+  selectedBytes: number;
+  estimatedReclaimableBytes: number;
+  filesSelected: number;
+  selectedCandidates: number;
+  blockedCandidates: string[];
+  confidence: string;
+}
+
+export interface GlobalCandidateView {
+  candidateId: string;
+  sourceModules: string[];
+  matchedRules: string[];
+  path: string;
+  kind: "file" | "dir";
+  risk: "low" | "medium" | "high";
+  protection: "allowed" | "protected";
+  eligible: boolean;
+  defaultSelected: boolean;
+  accounting: {
+    logicalBytes: number;
+    allocatedBytes: number;
+    estimatedReclaimableBytes: number;
+    files: number;
+    confidence: string;
+  };
+}
+
+export interface GlobalCandidatesView {
+  candidates: GlobalCandidateView[];
+  accounting: GlobalCandidateAccounting;
+  selectedIds: string[];
+  sourceCounts: Record<string, number>;
+  loadedSources: string[];
+}
+
+export async function globalCandidatesView(
+  selectedIds?: string[]
+): Promise<GlobalCandidatesView> {
+  const raw = await call<string>("cleanup_global_candidates_view", {
+    selectedIdsJson: selectedIds ? JSON.stringify(selectedIds) : null,
+  });
+  return JSON.parse(raw) as GlobalCandidatesView;
+}
+
+export async function globalSelectionSet(
+  selectedIds: string[]
+): Promise<GlobalCandidatesView> {
+  const raw = await call<string>("cleanup_global_selection_set", {
+    selectedIdsJson: JSON.stringify(selectedIds),
+  });
+  return JSON.parse(raw) as GlobalCandidatesView;
+}
+
 export type UnifiedModuleState =
   | "pending"
   | "running"
@@ -67,6 +180,8 @@ export interface ScanMetrics {
   modulesSkippedUnchanged?: boolean;
   diskDerivedFromIndex?: boolean;
   firstResultMs?: number | null;
+  firstProvisionalMs?: number | null;
+  provisionalUpdates?: number;
   moduleMs?: Record<string, number>;
   filesystemAccess?: Record<string, unknown> | null;
   phaseMs?: Record<string, number>;
@@ -111,6 +226,7 @@ export interface UnifiedScanStatus {
   watcherError?: string | null;
   coverage?: unknown[];
   metrics?: ScanMetrics;
+  provisional?: ProvisionalPreview | null;
   cancelRequested?: boolean;
 }
 

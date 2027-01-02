@@ -29,13 +29,13 @@ pub struct IndexInventorySource {
     scopes: Vec<ScopeInfo>,
     version: InventoryVersion,
     dir_cache: Mutex<HashMap<PathBuf, Option<ResolvedDir>>>,
-    /// Storage keys whose active published coverage is partial/cancelled/missing.
-    partial_keys: HashSet<String>,
+    /// Storage ids whose active published coverage is partial/cancelled/missing.
+    partial_keys: HashSet<i64>,
 }
 
 #[derive(Clone)]
 struct ResolvedDir {
-    data_scope: String,
+    data_scope: i64,
     path: PathBuf,
     dir_id: i64,
     volume_id: String,
@@ -150,17 +150,19 @@ impl IndexInventorySource {
                 let _ = conn.execute_batch("ROLLBACK");
                 return Err(IndexError::Invalid("no_active_index".to_string()));
             };
-            let data_scope = query::data_scope_key(&conn, fp)?;
+            let data_key = query::data_scope_key(&conn, fp)?;
             let storage_key = if info.storage_key.is_empty() {
-                data_scope.clone()
+                data_key.clone()
             } else {
                 info.storage_key.clone()
             };
+            let data_scope = crate::schema::scope_id_for_key(&conn, &data_key)?
+                .ok_or_else(|| IndexError::Invalid("scope_storage_missing".to_string()))?;
             let partial = crate::sync::load_coverage(&conn, fp)
                 .map(|c| c.coverage_state != "complete")
                 .unwrap_or(true);
             if partial {
-                partial_keys.insert(data_scope.clone());
+                partial_keys.insert(data_scope);
             }
             versions.push(InventoryScopeVersion {
                 scope_fingerprint: info.scope_fingerprint.clone(),
@@ -186,8 +188,8 @@ impl IndexInventorySource {
         })
     }
 
-    fn is_partial(&self, data_scope: &str) -> bool {
-        self.partial_keys.contains(data_scope)
+    fn is_partial(&self, data_scope: i64) -> bool {
+        self.partial_keys.contains(&data_scope)
     }
 
     fn scope_for(&self, path: &Path) -> Option<&ScopeInfo> {
@@ -219,7 +221,7 @@ impl IndexInventorySource {
 
     fn resolve_dir_uncached(&self, conn: &Connection, path: &Path) -> Option<ResolvedDir> {
         let scope = self.scope_for(path)?;
-        let data_scope = query::data_scope_key(conn, &scope.scope_fingerprint).ok()?;
+        let data_scope = query::data_scope_id(conn, &scope.scope_fingerprint).ok()?;
         let volume_id = scope.volume_id.clone();
         let dev = parse_dev(&volume_id);
         // Build ancestor chain from scope root down to the target path, reusing
@@ -247,11 +249,11 @@ impl IndexInventorySource {
             let dir_id = if idx == 0 {
                 scope.root_dir_id
             } else {
-                let key = data_scope_opt.as_deref()?;
+                let key = *data_scope_opt.as_ref()?;
                 let raw = encode_name(name.as_ref()?);
                 access::record_index_read(1, 1);
                 conn.query_row(
-                    "SELECT id FROM index_directories WHERE scope_fingerprint = ?1 AND parent_id = ?2 AND name = ?3",
+                    "SELECT id FROM index_directories WHERE scope_id = ?1 AND parent_id = ?2 AND name = ?3",
                     params![key, parent_dir_id, raw],
                     |r| r.get::<_, i64>(0),
                 )
@@ -298,8 +300,8 @@ impl IndexInventorySource {
                         d.mtime_ns, d.identity_known, d.identity_hi, d.identity_lo
                  FROM index_directories d
                  LEFT JOIN index_directory_aggregates a
-                   ON a.dir_id = d.id AND a.scope_fingerprint = d.scope_fingerprint
-                 WHERE d.id = ?1 AND d.scope_fingerprint = ?2",
+                   ON a.dir_id = d.id AND a.scope_id = d.scope_id
+                 WHERE d.id = ?1 AND d.scope_id = ?2",
                 params![rd.dir_id, rd.data_scope],
                 |r| {
                     Ok((
@@ -371,8 +373,8 @@ impl IndexInventorySource {
                         f.allocated_known, f.mtime_ns, f.identity_known, f.identity_hi, f.identity_lo
                  FROM index_directory_entries e
                  LEFT JOIN index_file_objects f
-                   ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
-                 WHERE e.scope_fingerprint = ?1 AND e.dir_id = ?2 AND e.name = ?3",
+                   ON f.id = e.file_object_id AND f.scope_id = e.scope_id
+                 WHERE e.scope_id = ?1 AND e.dir_id = ?2 AND e.name = ?3",
                 params![rd.data_scope, rd.dir_id, raw],
                 |r| {
                     Ok((
@@ -417,12 +419,12 @@ impl IndexInventorySource {
                         d.mtime_ns, a.total_allocated, a.total_logical, a.file_count, a.newest_mtime_ns
                  FROM index_directory_entries e
                  LEFT JOIN index_file_objects f
-                   ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
+                   ON f.id = e.file_object_id AND f.scope_id = e.scope_id
                  LEFT JOIN index_directories d
-                   ON d.id = e.child_dir_id AND d.scope_fingerprint = e.scope_fingerprint
+                   ON d.id = e.child_dir_id AND d.scope_id = e.scope_id
                  LEFT JOIN index_directory_aggregates a
-                   ON a.dir_id = e.child_dir_id AND a.scope_fingerprint = e.scope_fingerprint
-                 WHERE e.scope_fingerprint = ?1 AND e.dir_id = ?2
+                   ON a.dir_id = e.child_dir_id AND a.scope_id = e.scope_id
+                 WHERE e.scope_id = ?1 AND e.dir_id = ?2
                  ORDER BY e.name ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -508,7 +510,7 @@ impl IndexInventorySource {
             if facts.mtime_ms.is_none() {
                 facts.mtime_ms = dir_mtime_ns.map(ns_to_ms);
             }
-            if self.is_partial(&rd.data_scope) {
+            if self.is_partial(rd.data_scope) {
                 facts.accessible = false;
                 facts.size_known = false;
                 facts.error = Some("inventory_partial".to_string());
@@ -537,7 +539,7 @@ impl IndexInventorySource {
         let Some(root_rd) = self.resolve_dir_with(conn, root) else {
             return Ok(Vec::new());
         };
-        let data_scope = root_rd.data_scope.clone();
+        let data_scope = root_rd.data_scope;
         let encoded: Vec<Vec<u8>> = names
             .iter()
             .map(|n| encode_name(OsStr::new(n)))
@@ -567,26 +569,26 @@ impl IndexInventorySource {
         let sql = format!(
             "WITH RECURSIVE sub(id, parent_id, name, depth) AS (
                 SELECT id, parent_id, name, 0 FROM index_directories
-                 WHERE id = ? AND scope_fingerprint = ?
+                 WHERE id = ? AND scope_id = ?
                 UNION ALL
                 SELECT d.id, d.parent_id, d.name, sub.depth + 1
                   FROM sub CROSS JOIN index_directories d
-                 WHERE d.parent_id = sub.id AND d.scope_fingerprint = ?
+                 WHERE d.parent_id = sub.id AND d.scope_id = ?
                    AND (sub.depth = 0 OR sub.name NOT IN ({prune_placeholders}))
              )
              SELECT e.dir_id, e.name, e.kind, e.child_dir_id
              FROM sub CROSS JOIN index_directory_entries e
-             WHERE e.dir_id = sub.id AND e.scope_fingerprint = ?
+             WHERE e.dir_id = sub.id AND e.scope_id = ?
                AND e.kind IN (0, 1) AND e.name IN ({placeholders})"
         );
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
         args.push(rusqlite::types::Value::Integer(root_rd.dir_id));
-        args.push(rusqlite::types::Value::Text(data_scope.clone()));
-        args.push(rusqlite::types::Value::Text(data_scope.clone()));
+        args.push(rusqlite::types::Value::Integer(data_scope));
+        args.push(rusqlite::types::Value::Integer(data_scope));
         for n in prune_names {
             args.push(rusqlite::types::Value::Blob(encode_name(OsStr::new(n))));
         }
-        args.push(rusqlite::types::Value::Text(data_scope.clone()));
+        args.push(rusqlite::types::Value::Integer(data_scope));
         for n in &encoded {
             args.push(rusqlite::types::Value::Blob(n.clone()));
         }
@@ -617,21 +619,21 @@ impl IndexInventorySource {
             let sql = format!(
                 "WITH RECURSIVE ancestors(target, id, parent_id, name, lvl) AS (
                     SELECT id, id, parent_id, name, 0 FROM index_directories
-                     WHERE scope_fingerprint = ? AND id IN ({ph})
+                     WHERE scope_id = ? AND id IN ({ph})
                     UNION ALL
                     SELECT a.target, d.id, d.parent_id, d.name, a.lvl + 1
                       FROM ancestors a JOIN index_directories d
-                        ON d.id = a.parent_id AND d.scope_fingerprint = ?
+                        ON d.id = a.parent_id AND d.scope_id = ?
                      WHERE a.parent_id != 0
                  )
                  SELECT target, name, lvl FROM ancestors
                   WHERE parent_id != 0 ORDER BY target, lvl DESC"
             );
-            let mut args: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Text(data_scope.clone())];
+            let mut args: Vec<rusqlite::types::Value> = vec![rusqlite::types::Value::Integer(data_scope)];
             for id in chunk {
                 args.push(rusqlite::types::Value::Integer(*id));
             }
-            args.push(rusqlite::types::Value::Text(data_scope.clone()));
+            args.push(rusqlite::types::Value::Integer(data_scope));
             let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map(params_from_iter(args.iter()), |r| {
@@ -717,7 +719,7 @@ impl IndexInventorySource {
             let Some(scope) = scope_info.get(&public_scope) else {
                 continue;
             };
-            let data_scope = query::data_scope_key(conn, &public_scope).map_err(|e| e.to_string())?;
+            let data_scope = query::data_scope_id(conn, &public_scope).map_err(|e| e.to_string())?;
             // Resolve request root dir ids.
             let mut root_ids: HashMap<i64, usize> = HashMap::new();
             for &ri in &req_indices {
@@ -737,11 +739,11 @@ impl IndexInventorySource {
             let mut stmt = conn
                 .prepare(
                     "SELECT id, parent_id, name, mtime_ns FROM index_directories
-                     WHERE scope_fingerprint = ?1 ORDER BY depth ASC, id ASC",
+                     WHERE scope_id = ?1 ORDER BY depth ASC, id ASC",
                 )
                 .map_err(|e| e.to_string())?;
             let dir_rows = stmt
-                .query_map([&data_scope], |r| {
+                .query_map([data_scope], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, i64>(1)?,
@@ -814,13 +816,13 @@ impl IndexInventorySource {
                             f.nlink, f.nlink_known
                      FROM index_directory_entries e
                      JOIN index_file_objects f
-                       ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
-                     WHERE e.scope_fingerprint = ?1 AND e.kind = 0",
+                       ON f.id = e.file_object_id AND f.scope_id = e.scope_id
+                     WHERE e.scope_id = ?1 AND e.kind = 0",
                 )
                 .map_err(|e| e.to_string())?;
             let mut row_count = 0u64;
             let rows = stmt
-                .query_map([&data_scope], |r| {
+                .query_map([data_scope], |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
                         r.get::<_, Vec<u8>>(1)?,
@@ -931,13 +933,13 @@ impl IndexInventorySource {
         let rd = self
             .resolve_dir_with(conn, path)
             .ok_or_else(|| "not_in_inventory".to_string())?;
-        if self.is_partial(&rd.data_scope) {
+        if self.is_partial(rd.data_scope) {
             return Err("inventory_partial".to_string());
         }
         let root_row: (Option<i64>, i64, i64, i64) = conn
             .query_row(
                 "SELECT mtime_ns, identity_known, identity_hi, identity_lo
-                 FROM index_directories WHERE id = ?1 AND scope_fingerprint = ?2",
+                 FROM index_directories WHERE id = ?1 AND scope_id = ?2",
                 params![rd.dir_id, rd.data_scope],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -948,12 +950,12 @@ impl IndexInventorySource {
             .prepare(
                 "WITH RECURSIVE sub(id, parent_id, name, depth, mtime_ns, identity_known, identity_hi, identity_lo) AS (
                     SELECT id, parent_id, name, 0, mtime_ns, identity_known, identity_hi, identity_lo
-                      FROM index_directories WHERE id = ?1 AND scope_fingerprint = ?2
+                      FROM index_directories WHERE id = ?1 AND scope_id = ?2
                     UNION ALL
                     SELECT d.id, d.parent_id, d.name, sub.depth + 1,
                            d.mtime_ns, d.identity_known, d.identity_hi, d.identity_lo
                       FROM sub CROSS JOIN index_directories d
-                     WHERE d.parent_id = sub.id AND d.scope_fingerprint = ?2
+                     WHERE d.parent_id = sub.id AND d.scope_id = ?2
                  )
                  SELECT id, parent_id, name, depth, mtime_ns, identity_known, identity_hi, identity_lo
                    FROM sub",
@@ -1020,18 +1022,18 @@ impl IndexInventorySource {
             .prepare(
                 "WITH RECURSIVE sub(id) AS (
                     SELECT id FROM index_directories
-                     WHERE id = ?1 AND scope_fingerprint = ?2
+                     WHERE id = ?1 AND scope_id = ?2
                     UNION ALL
                     SELECT d.id FROM sub CROSS JOIN index_directories d
-                     WHERE d.parent_id = sub.id AND d.scope_fingerprint = ?2
+                     WHERE d.parent_id = sub.id AND d.scope_id = ?2
                  )
                  SELECT e.dir_id, e.name, e.kind, COALESCE(f.logical_bytes,0),
                         COALESCE(f.allocated_bytes,0), f.mtime_ns, f.identity_known,
                         f.identity_hi, f.identity_lo, f.nlink
                  FROM sub CROSS JOIN index_directory_entries e
                  LEFT JOIN index_file_objects f
-                   ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
-                 WHERE e.dir_id = sub.id AND e.scope_fingerprint = ?2 AND e.kind IN (0, 2)",
+                   ON f.id = e.file_object_id AND f.scope_id = e.scope_id
+                 WHERE e.dir_id = sub.id AND e.scope_id = ?2 AND e.kind IN (0, 2)",
             )
             .map_err(|e| e.to_string())?;
         let file_rows = stmt
@@ -1150,7 +1152,7 @@ impl InventorySource for IndexInventorySource {
             };
         }
         if let Some(rd) = self.resolve_dir_with(&conn, path) {
-            if self.is_partial(&rd.data_scope) {
+            if self.is_partial(rd.data_scope) {
                 return PathFacts {
                     kind: "dir".to_string(),
                     accessible: false,
@@ -1165,7 +1167,7 @@ impl InventorySource for IndexInventorySource {
         if let Some(mut facts) = self.file_facts_by_path(&conn, path) {
             if let Some(parent) = path.parent() {
                 if let Some(rd) = self.resolve_dir_with(&conn, parent) {
-                    if self.is_partial(&rd.data_scope) {
+                    if self.is_partial(rd.data_scope) {
                         facts.accessible = false;
                         facts.size_known = false;
                         facts.error = Some("inventory_partial".to_string());
@@ -1194,11 +1196,11 @@ impl InventorySource for IndexInventorySource {
             .prepare(
                 "WITH RECURSIVE sub(id, parent_id, name, depth) AS (
                     SELECT id, parent_id, name, 0 FROM index_directories
-                     WHERE id = ?1 AND scope_fingerprint = ?2
+                     WHERE id = ?1 AND scope_id = ?2
                     UNION ALL
                     SELECT d.id, d.parent_id, d.name, sub.depth + 1
                       FROM sub CROSS JOIN index_directories d
-                     WHERE d.parent_id = sub.id AND d.scope_fingerprint = ?2
+                     WHERE d.parent_id = sub.id AND d.scope_id = ?2
                        AND sub.depth + 1 < ?3
                  )
                  SELECT id, parent_id, name, depth FROM sub",
@@ -1245,8 +1247,8 @@ impl InventorySource for IndexInventorySource {
                         f.allocated_known, f.mtime_ns, f.identity_known, f.identity_hi, f.identity_lo
                  FROM index_directory_entries e
                  JOIN index_file_objects f
-                   ON f.id = e.file_object_id AND f.scope_fingerprint = e.scope_fingerprint
-                 WHERE e.scope_fingerprint = ?1 AND e.kind = 0 AND e.dir_id = ?2
+                   ON f.id = e.file_object_id AND f.scope_id = e.scope_id
+                 WHERE e.scope_id = ?1 AND e.kind = 0 AND e.dir_id = ?2
                  ORDER BY e.name ASC",
             )
             .map_err(|e| e.to_string())?;
@@ -1275,7 +1277,7 @@ impl InventorySource for IndexInventorySource {
                 let name = display_name(&name_raw);
                 let full_path = parent_path.join(&name_os);
                 let mut facts = file_facts(0, logical, allocated, known, mtime, ik, hi, lo, &rd.volume_id);
-                if self.is_partial(&rd.data_scope) {
+                if self.is_partial(rd.data_scope) {
                     facts.accessible = false;
                     facts.size_known = false;
                     facts.error = Some("inventory_partial".to_string());

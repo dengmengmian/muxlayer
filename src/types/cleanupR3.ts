@@ -476,6 +476,20 @@ export interface LargeView {
   coverage?: ScanCoverage | null;
   counters?: ScanCounters;
   scope?: ResolvedScope | null;
+  fingerprintStats?: DupFingerprintStats;
+}
+
+export interface DupFingerprintStats {
+  cacheUsed: boolean;
+  sampleHits: number;
+  sampleMisses: number;
+  fullHits: number;
+  fullMisses: number;
+  fullHashReads: number;
+  bytesHashed: number;
+  bytesReusedEstimate: number;
+  bytesSkippedCompare: number;
+  entriesUpdated: number;
 }
 
 export interface LargeQuery {

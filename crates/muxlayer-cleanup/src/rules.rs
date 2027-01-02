@@ -9,7 +9,7 @@
 //! auto-selected. Never scans `/Library`, `/System`, `/tmp` (shared), user
 //! documents, keychains, agent data or developer build directories.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -347,6 +347,184 @@ pub struct SmartScan {
     pub selectable_bytes: u64,
     pub total_bytes: u64,
     pub trash: TrashInfo,
+    /// Rule ids evaluated by collectors in this scan (object-level work bound).
+    #[serde(default)]
+    pub rules_evaluated: Vec<String>,
+    /// Rule ids reused from the previous scan's dependency cache.
+    #[serde(default)]
+    pub rules_reused: Vec<String>,
+}
+
+/// Per-rule cached output used for rule-level incremental smart scans.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartRuleCacheEntry {
+    pub items: Vec<SmartItem>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartRuleCache {
+    pub entries: HashMap<String, SmartRuleCacheEntry>,
+}
+
+pub const SMART_RULE_IDS: &[&str] = &[
+    "smart.app_cache.v1",
+    "smart.cache_generic.v1",
+    "smart.app_logs.v1",
+    "smart.crash_reports.v1",
+    "smart.user_temp.files.v1",
+    "smart.user_temp.dirs.v1",
+    "smart.browser_cache.chrome.v1",
+    "smart.browser_cache.chromium.v1",
+    "smart.browser_cache.edge.v1",
+    "smart.browser_cache.brave.v1",
+    "smart.browser_cache.firefox.v1",
+    "smart.installers.v1",
+    "smart.leftovers.v1",
+];
+
+/// Map a changed filesystem path to the smart rule ids whose inputs depend on
+/// it. Used by the rule-level incremental engine to decide which rules must
+/// re-run; paths outside every rule root produce an empty list.
+pub fn smart_rules_for_path(
+    path: &Path,
+    home: &Path,
+    temp_dir: &Path,
+    kind: &str,
+    installed_lower: &HashSet<String>,
+) -> Vec<&'static str> {
+    let within = |p: &Path, r: &Path| p == r || p.starts_with(r);
+    let lib = home.join("Library");
+    // If the changed path is home/Library or an ancestor, every rule may be
+    // affected (conservative full invalidation).
+    if within(home, path) || within(&lib, path) {
+        return SMART_RULE_IDS.to_vec();
+    }
+    // Temporary directory rules. A file directly under the temp root only
+    // affects the root-file rule; a file inside a temp subdirectory also
+    // changes that subdirectory's aggregate summary read by the dir rule.
+    if within(path, temp_dir) || within(temp_dir, path) {
+        let inside_temp = within(path, temp_dir);
+        if kind == "file" && inside_temp && path.parent() == Some(temp_dir) {
+            return vec!["smart.user_temp.files.v1"];
+        }
+        return vec!["smart.user_temp.files.v1", "smart.user_temp.dirs.v1"];
+    }
+    // Browser profile caches (check before broad Caches/Application Support).
+    for vendor in VENDORS {
+        let base = lib.join(vendor.base_rel).join(vendor.profiles_rel);
+        if within(path, &base) || within(&base, path) {
+            return vec![vendor.rule_id];
+        }
+    }
+    // Leftover rules directly list these top-level Library/system locations.
+    for dir in [
+        lib.join("Saved Application State"),
+        lib.join("Preferences"),
+        lib.join("LaunchAgents"),
+        PathBuf::from("/Library/LaunchAgents"),
+        PathBuf::from("/Library/LaunchDaemons"),
+    ] {
+        if within(path, &dir) || within(&dir, path) {
+            return vec!["smart.leftovers.v1"];
+        }
+    }
+    let caches = lib.join("Caches");
+    if within(path, &caches) {
+        if path == caches {
+            return vec![
+                "smart.app_cache.v1",
+                "smart.cache_generic.v1",
+                "smart.browser_cache.firefox.v1",
+                "smart.leftovers.v1",
+            ];
+        }
+        if within(path, &caches.join("Homebrew")) {
+            return vec!["smart.cache_generic.v1"];
+        }
+        if within(path, &caches.join("Firefox")) {
+            return vec!["smart.browser_cache.firefox.v1"];
+        }
+        let first = path
+            .strip_prefix(&caches)
+            .ok()
+            .and_then(|r| r.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lower = first.to_ascii_lowercase();
+        if installed_lower.contains(&lower) {
+            return vec!["smart.app_cache.v1"];
+        }
+        return vec!["smart.leftovers.v1"];
+    }
+    let logs = lib.join("Logs");
+    if within(path, &logs) {
+        if path == logs {
+            return vec!["smart.app_logs.v1", "smart.crash_reports.v1", "smart.leftovers.v1"];
+        }
+        if within(path, &logs.join("DiagnosticReports")) {
+            return vec!["smart.crash_reports.v1"];
+        }
+        let first = path
+            .strip_prefix(&logs)
+            .ok()
+            .and_then(|r| r.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if installed_lower.contains(&first.to_ascii_lowercase()) {
+            return vec!["smart.app_logs.v1"];
+        }
+        return vec!["smart.leftovers.v1"];
+    }
+    let support = lib.join("Application Support");
+    if within(path, &support) {
+        if path == support {
+            return vec![
+                "smart.leftovers.v1",
+                "smart.browser_cache.chrome.v1",
+                "smart.browser_cache.chromium.v1",
+                "smart.browser_cache.edge.v1",
+                "smart.browser_cache.brave.v1",
+            ];
+        }
+        let first = path
+            .strip_prefix(&support)
+            .ok()
+            .and_then(|r| r.components().next())
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .unwrap_or_default();
+        // Vendor directories handled above; installed-bundle data is not a
+        // smart rule input unless caught by a browser/app rule.
+        if installed_lower.contains(&first.to_ascii_lowercase()) {
+            return Vec::new();
+        }
+        return vec!["smart.leftovers.v1"];
+    }
+    for dir in [
+        "HTTPStorages",
+        "WebKit",
+        "Application Scripts",
+        "Containers",
+    ] {
+        let base = lib.join(dir);
+        if within(path, &base) {
+            return vec!["smart.leftovers.v1"];
+        }
+    }
+    let downloads = home.join("Downloads");
+    if within(path, &downloads) {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "dmg" | "pkg" | "mpkg") {
+            return vec!["smart.installers.v1"];
+        }
+        return Vec::new();
+    }
+    Vec::new()
 }
 
 pub struct SmartInput<'a> {
@@ -800,6 +978,8 @@ fn collect_temp(
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     cancel: &dyn Fn() -> bool,
+    skip_files: bool,
+    skip_dirs: bool,
 ) {
     if shared_temp_guard(input) {
         warnings.push("跳过共享临时目录 /tmp 或无效的临时目录范围".to_string());
@@ -822,7 +1002,7 @@ fn collect_temp(
         let path = entry.path.clone();
         let mtime = entry.mtime_ms.or(entry.facts.mtime_ms).unwrap_or(0);
         if entry.is_file() {
-            if mtime > file_cutoff {
+            if skip_files || mtime > file_cutoff {
                 continue;
             }
             let mut item = make_item_with_facts(
@@ -848,7 +1028,7 @@ fn collect_temp(
             }
             items.push(item);
         } else if entry.is_dir() {
-            if mtime > dir_cutoff {
+            if skip_dirs || mtime > dir_cutoff {
                 continue;
             }
             let ps = source.summary(&path);
@@ -956,8 +1136,12 @@ fn collect_browser_caches(
     items: &mut Vec<SmartItem>,
     warnings: &mut Vec<String>,
     cancel: &dyn Fn() -> bool,
+    skip_rule: &dyn Fn(&str) -> bool,
 ) {
     for vendor in VENDORS {
+        if skip_rule(vendor.rule_id) {
+            continue;
+        }
         let brand_running = input.running.iter().any(|r| {
             r.bundle_id
                 .as_deref()
@@ -1174,32 +1358,192 @@ pub fn scan_smart_with_source(
     source: &dyn InventorySource,
     cancel: &dyn Fn() -> bool,
 ) -> SmartScan {
+    let reusable = HashSet::new();
+    let (scan, _) = scan_smart_with_source_reuse(input, source, cancel, &reusable, None);
+    scan
+}
+
+/// Inventory-backed smart scan with rule-level incremental reuse: rules in
+/// `reusable` reuse their cached items/warnings; all others execute their
+/// collector. The returned cache can be handed to the next scan.
+pub fn scan_smart_with_source_reuse(
+    input: &SmartInput<'_>,
+    source: &dyn InventorySource,
+    cancel: &dyn Fn() -> bool,
+    reusable: &HashSet<String>,
+    previous: Option<&SmartRuleCache>,
+) -> (SmartScan, SmartRuleCache) {
     let mut items: Vec<SmartItem> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
-    if input.scope.app_cache && !cancel() {
-        collect_app_caches(input, source, &mut items, &mut warnings, cancel);
+    let mut cache = SmartRuleCache::default();
+    let mut evaluated: Vec<String> = Vec::new();
+    let mut reused_ids: Vec<String> = Vec::new();
+    let reuse_entry = |id: &str| -> Option<SmartRuleCacheEntry> {
+        if !reusable.contains(id) {
+            return None;
+        }
+        previous.and_then(|c| c.entries.get(id)).cloned()
+    };
+    macro_rules! single_rule {
+        ($id:expr, $enabled:expr, $collector:expr) => {{
+            if !$enabled {
+                cache.entries.insert(
+                    $id.to_string(),
+                    SmartRuleCacheEntry {
+                        items: Vec::new(),
+                        warnings: Vec::new(),
+                    },
+                );
+            } else if let Some(entry) = reuse_entry($id) {
+                items.extend(entry.items.iter().cloned());
+                warnings.extend(entry.warnings.iter().cloned());
+                cache.entries.insert($id.to_string(), entry);
+                reused_ids.push($id.to_string());
+            } else if !cancel() {
+                let start = items.len();
+                let mut w: Vec<String> = Vec::new();
+                $collector(&mut items, &mut w);
+                warnings.extend(w.iter().cloned());
+                cache.entries.insert(
+                    $id.to_string(),
+                    SmartRuleCacheEntry {
+                        items: items[start..].to_vec(),
+                        warnings: w,
+                    },
+                );
+                evaluated.push($id.to_string());
+            }
+        }};
     }
-    if input.scope.cache_generic && !cancel() {
-        collect_generic_caches(input, source, &mut items, cancel);
+    single_rule!("smart.app_cache.v1", input.scope.app_cache, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| {
+        collect_app_caches(input, source, itms, w, cancel)
+    });
+    single_rule!("smart.cache_generic.v1", input.scope.cache_generic, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
+        collect_generic_caches(input, source, itms, cancel)
+    });
+    single_rule!("smart.app_logs.v1", input.scope.logs, |itms: &mut Vec<SmartItem>, w: &mut Vec<String>| {
+        collect_app_logs(input, source, itms, w, cancel)
+    });
+    single_rule!("smart.crash_reports.v1", input.scope.crash_reports, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
+        collect_crash_reports(input, source, itms, cancel)
+    });
+
+    // Temp has two rules sharing one collector; skip only the reused part.
+    {
+        let files_id = "smart.user_temp.files.v1";
+        let dirs_id = "smart.user_temp.dirs.v1";
+        let files_cached = reuse_entry(files_id);
+        let dirs_cached = reuse_entry(dirs_id);
+        if let Some(entry) = files_cached.as_ref() {
+            items.extend(entry.items.iter().cloned());
+            warnings.extend(entry.warnings.iter().cloned());
+            cache.entries.insert(files_id.to_string(), entry.clone());
+            reused_ids.push(files_id.to_string());
+        }
+        if let Some(entry) = dirs_cached.as_ref() {
+            items.extend(entry.items.iter().cloned());
+            warnings.extend(entry.warnings.iter().cloned());
+            cache.entries.insert(dirs_id.to_string(), entry.clone());
+            reused_ids.push(dirs_id.to_string());
+        }
+        if input.scope.temp && (files_cached.is_none() || dirs_cached.is_none()) && !cancel() {
+            let start = items.len();
+            let mut w: Vec<String> = Vec::new();
+            collect_temp(
+                input,
+                source,
+                &mut items,
+                &mut w,
+                cancel,
+                files_cached.is_some(),
+                dirs_cached.is_some(),
+            );
+            warnings.extend(w.iter().cloned());
+            let mut file_items = Vec::new();
+            let mut dir_items = Vec::new();
+            for item in items[start..].iter() {
+                if item.rule_id == files_id {
+                    file_items.push(item.clone());
+                } else if item.rule_id == dirs_id {
+                    dir_items.push(item.clone());
+                }
+            }
+            if files_cached.is_none() {
+                cache.entries.insert(
+                    files_id.to_string(),
+                    SmartRuleCacheEntry {
+                        items: file_items,
+                        warnings: if dirs_cached.is_none() { w.clone() } else { Vec::new() },
+                    },
+                );
+                evaluated.push(files_id.to_string());
+            }
+            if dirs_cached.is_none() {
+                cache.entries.insert(
+                    dirs_id.to_string(),
+                    SmartRuleCacheEntry {
+                        items: dir_items,
+                        warnings: if files_cached.is_none() { w } else { Vec::new() },
+                    },
+                );
+                evaluated.push(dirs_id.to_string());
+            }
+        }
     }
-    if input.scope.logs && !cancel() {
-        collect_app_logs(input, source, &mut items, &mut warnings, cancel);
+
+    // Browser vendors share one collector; skip vendors whose rule is reusable.
+    {
+        let mut cached_entries: Vec<(&str, SmartRuleCacheEntry)> = Vec::new();
+        for vendor in VENDORS {
+            if let Some(entry) = reuse_entry(vendor.rule_id) {
+                items.extend(entry.items.iter().cloned());
+                warnings.extend(entry.warnings.iter().cloned());
+                cache.entries.insert(vendor.rule_id.to_string(), entry.clone());
+                reused_ids.push(vendor.rule_id.to_string());
+                cached_entries.push((vendor.rule_id, entry));
+            }
+        }
+        let execute = |rule_id: &str| reuse_entry(rule_id).is_none();
+        if input.scope.browser_cache && VENDORS.iter().any(|v| execute(v.rule_id)) && !cancel() {
+            let start = items.len();
+            let mut w: Vec<String> = Vec::new();
+            collect_browser_caches(
+                input,
+                source,
+                &mut items,
+                &mut w,
+                cancel,
+                &|rule_id| reuse_entry(rule_id).is_some(),
+            );
+            warnings.extend(w.iter().cloned());
+            for vendor in VENDORS {
+                if reuse_entry(vendor.rule_id).is_some() {
+                    continue;
+                }
+                let vendor_items: Vec<SmartItem> = items[start..]
+                    .iter()
+                    .filter(|i| i.rule_id == vendor.rule_id)
+                    .cloned()
+                    .collect();
+                cache.entries.insert(
+                    vendor.rule_id.to_string(),
+                    SmartRuleCacheEntry {
+                        items: vendor_items,
+                        warnings: w.clone(),
+                    },
+                );
+                evaluated.push(vendor.rule_id.to_string());
+            }
+        }
+        let _ = cached_entries;
     }
-    if input.scope.crash_reports && !cancel() {
-        collect_crash_reports(input, source, &mut items, cancel);
-    }
-    if input.scope.temp && !cancel() {
-        collect_temp(input, source, &mut items, &mut warnings, cancel);
-    }
-    if input.scope.browser_cache && !cancel() {
-        collect_browser_caches(input, source, &mut items, &mut warnings, cancel);
-    }
-    if input.scope.installers && !cancel() {
-        collect_installers(input, source, &mut items, cancel);
-    }
-    if input.scope.leftovers && !cancel() {
-        collect_leftovers(input, source, &mut items, cancel);
-    }
+
+    single_rule!("smart.installers.v1", input.scope.installers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
+        collect_installers(input, source, itms, cancel)
+    });
+    single_rule!("smart.leftovers.v1", input.scope.leftovers, |itms: &mut Vec<SmartItem>, _w: &mut Vec<String>| {
+        collect_leftovers(input, source, itms, cancel)
+    });
     if cancel() {
         warnings.push("已取消".to_string());
     }
@@ -1276,7 +1620,10 @@ pub fn scan_smart_with_source(
     let blocked_count = items.iter().filter(|i| i.blocked).count() as u32;
     let trash = trash_info_with_source(source, input.home);
     let scanned_at_ms = now_ms();
-    SmartScan {
+    // Normalize report order to the declarative rule table.
+    evaluated.sort_by_key(|id| SMART_RULE_IDS.iter().position(|r| *r == id.as_str()).unwrap_or(99));
+    reused_ids.sort_by_key(|id| SMART_RULE_IDS.iter().position(|r| *r == id.as_str()).unwrap_or(99));
+    let scan = SmartScan {
         scan_id: fnv1a_hex(&["smartscan", &scanned_at_ms.to_string()]),
         scanned_at_ms,
         rules_version: SMART_RULES_VERSION.to_string(),
@@ -1291,7 +1638,10 @@ pub fn scan_smart_with_source(
         selectable_bytes,
         total_bytes,
         trash,
-    }
+        rules_evaluated: evaluated,
+        rules_reused: reused_ids,
+    };
+    (scan, cache)
 }
 
 // ---------------------------------------------------------------------------
